@@ -115,7 +115,7 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel
           version=${{ needs.version.outputs.version }}
           useradd -m builder
-          mkdir /tmp/pkg && cp packaging/arch/PKGBUILD /tmp/pkg/
+          mkdir /tmp/pkg && cp packaging/arch/PKGBUILD packaging/arch/mcos-local-ai.install /tmp/pkg/
           sed -i "s/^pkgver=.*/pkgver=$version/" /tmp/pkg/PKGBUILD
           chown -R builder /tmp/pkg
           # nodeps: python-pyqt6 etc. are only needed to run it, not to pack it

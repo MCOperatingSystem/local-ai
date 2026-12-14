@@ -103,7 +103,10 @@ def pick_file(files, quants):
             hits = plain or hits
         if hits:
             p, s = min(hits, key=lambda h: len(h[0]))
-            return q, p, s
+            # Ollama's tag is the quant as the file names it ("UD-Q4_K_M" when only that exists)
+            m = re.search(r"((?:UD-)?" + re.escape(q.upper().replace("UD-", "")) + r")\.gguf$",
+                          os.path.basename(p), re.I)
+            return (m.group(1) if m else q), p, s
     return None
 
 

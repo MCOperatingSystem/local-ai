@@ -171,7 +171,9 @@ class Catalog(unittest.TestCase):
         self.assertEqual(catalog.pick_file(files, ["UD-Q4_K_XL"])[1],
                          "gemma-4-E4B-it-UD-Q4_K_XL.gguf")
         self.assertIsNone(catalog.pick_file(files, ["Q8_0"]))   # split: Ollama can't load it
-        self.assertEqual(catalog.pick_file([("a-q4_k_m.gguf", 3)], ["Q4_K_M"])[0], "Q4_K_M")
+        self.assertEqual(catalog.pick_file([("a-q4_k_m.gguf", 3)], ["Q4_K_M"])[0], "q4_k_m")
+        # only the UD file: Ollama must be asked for that one
+        self.assertEqual(catalog.pick_file([("a-UD-Q4_K_M.gguf", 3)], ["Q4_K_M"])[0], "UD-Q4_K_M")
 
     def test_ollama_name(self):
         r = catalog.Resolved({"repo": "unsloth/gemma-4-E4B-it-GGUF"}, "Q4_K_M", "x.gguf", 1)

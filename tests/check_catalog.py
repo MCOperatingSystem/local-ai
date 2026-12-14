@@ -5,6 +5,7 @@
 import json
 import os
 import sys
+import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcos_local_ai import catalog, fit  # noqa: E402
@@ -24,6 +25,18 @@ for m in models:
             files = [f"(can't list: {e})"]
         print(f"MISSING {m['id']}: {m['repo']} {m['quants']}\n   files: {files[:30]}")
         continue
+    # what Ollama asks Hugging Face for when it pulls hf.co/<repo>:<tag>
+    if not m.get("ollama"):
+        req = urllib.request.Request(f"https://huggingface.co/v2/{m['repo']}/manifests/{r.quant}",
+                                     headers={"Accept": "application/vnd.docker.distribution"
+                                                        ".manifest.v2+json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                layers = json.load(resp).get("layers", [])
+            print(f"        Ollama manifest ok ({len(layers)} layers)")
+        except Exception as e:  # noqa: BLE001
+            bad += 1
+            print(f"BAD TAG {m['id']}: Ollama can't pull {r.ollama_name}: {e}")
     est = fit.estimate_size(m["params_b"], r.quant)
     print(f"ok      {m['id']}: {r.path} {r.size / GB:.2f} GB (estimate {est / GB:.2f} GB) "
           f"-> {r.ollama_name}")
