@@ -310,6 +310,49 @@ class PrivateTalk(unittest.TestCase):
         self.assertIn("988", support.HELP_CRISIS)
 
 
+class Helper(unittest.TestCase):
+    def resolve(self, m):
+        q = m["quants"][0]
+        return catalog.Resolved(m, q, f"x-{q}.gguf", fit.estimate_size(m["params_b"], q))
+
+    def test_big_computer_gets_a_small_helper(self):
+        good, _ = picker.recommend(models(), specs(ram=64, vram=24), "coding", resolve=self.resolve)
+        best = good[0]
+        self.assertIsNotNone(best.helper)
+        self.assertLessEqual(best.helper.model["params_b"], picker.HELPER_MAX_PARAMS)
+        self.assertGreaterEqual(best.helper.fit.speed, picker.HELPER_MIN_SPEED)
+
+    def test_no_helper_when_there_is_no_room(self):
+        good, _ = picker.recommend(models(), specs(ram=8), "coding", resolve=self.resolve)
+        self.assertTrue(good)
+        self.assertIsNone(good[0].helper)
+
+    def test_helper_only_for_coding(self):
+        good, _ = picker.recommend(models(), specs(ram=64, vram=24), "chat", resolve=self.resolve)
+        self.assertIsNone(good[0].helper)
+
+    def test_big_model_hands_work_to_helper(self):
+        from mcos_local_ai import agent
+        seen = []
+
+        def chat(model, messages, tools=None, **kw):
+            seen.append(model)
+            if model == "small":
+                return {"content": "def add(a, b): return a + b"}
+            if len(seen) == 1:
+                return {"tool_calls": [{"function": {"name": "ask_helper",
+                                                     "arguments": {"task": "write add()"}}}]}
+            return {"content": "done"}
+
+        a = agent.Agent("big", helper="small")
+        self.assertIn("ask_helper", [t["function"]["name"] for t in a.tools])
+        events = []
+        a.ask("make add", lambda k, d: events.append((k, d)), chat=chat)
+        self.assertEqual(seen, ["big", "small", "big"])
+        self.assertIn(("output", "def add(a, b): return a + b"), events)
+        self.assertNotIn("ask_helper", [t["function"]["name"] for t in agent.Agent("big").tools])
+
+
 class LocalCoding(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

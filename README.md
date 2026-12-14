@@ -38,6 +38,10 @@ copies its work folder to `~/Local AI projects/`.
 
 Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. Fast with KVM.
 
+When the computer has room for it, coding profiles also get a small, fast helper model next to
+the big one. The big model hands it easy jobs (boilerplate, a simple function, a summary) with
+an `ask_helper` tool, so it doesn't spend heavy compute on trivial work.
+
 ## Coding on this computer
 
 A second coding option works on your real computer instead of a VM. It may read any file

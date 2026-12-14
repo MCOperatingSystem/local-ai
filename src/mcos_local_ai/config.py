@@ -42,7 +42,8 @@ def remember_model(name):
 
 # --- profiles: several setups side by side (Homework, Coding, Minecraft, ...) ---------------
 
-PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label", "folder")
+PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label", "folder",
+                "helper_ollama_name", "helper_label")
 DEFAULT_NAMES = {"chat": "Chat", "coding": "Coding", "coding_local": "Coding on this PC", "writing": "Writing",
                  "learning": "Homework", "game": "Minecraft",
                  "support": "Private talk"}

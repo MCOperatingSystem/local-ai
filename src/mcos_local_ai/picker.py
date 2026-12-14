@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Turns the answers to a few questions plus this computer's specs into the best model."""
 
+import copy
 import re
 from dataclasses import dataclass
 
@@ -30,6 +31,7 @@ class Choice:
     fit: fit.Fit
     score: float
     resolved: object = None     # catalog.Resolved once looked up on Hugging Face
+    helper: object = None       # coding: a small model for easy jobs (another Choice)
 
     @property
     def size(self):
@@ -80,4 +82,47 @@ def recommend(models, specs, use, prefer="smart", ctx=8192, resolve=catalog.reso
         c = Choice(c.model, f, score(c.model, f, use, prefer), r)
         (checked if f.ok else bad).append(c)
     checked.sort(key=lambda c: -c.score)
+    if use in ("coding", "coding_local"):
+        for c in checked:
+            c.helper = helper_for(models, specs, c, resolve)
     return checked, bad
+
+
+# --- the coding helper's helper: "no tractor for a gram of sugar" -------------------------
+
+HELPER_MAX_PARAMS = 8      # billions
+HELPER_MIN_SPEED = 15      # it's only worth it if it's really quick
+HELPER_CTX = 8192
+
+
+def leftover(specs, f):
+    """This computer's specs minus what the main model `f` (a fit.Fit) takes."""
+    s = copy.copy(specs)
+    s.gpus = [copy.copy(g) for g in specs.gpus]
+    if s.gpu and f.need_vram:
+        s.gpu.vram = max(0, s.gpu.vram - f.need_vram)
+    s.ram_total = max(0, s.ram_total - f.need_ram)
+    return s
+
+
+def helper_for(models, specs, main, resolve=catalog.resolve):
+    """A small, fast coding model that fits next to `main` (a Choice), or None."""
+    if main.model["params_b"] <= HELPER_MAX_PARAMS:
+        return None                       # the main model is already a small one
+    room = leftover(specs, main.fit)
+    picks = []
+    for m in models:
+        if (m["id"] == main.model["id"] or not m.get("tools")
+                or m["params_b"] > HELPER_MAX_PARAMS or not m.get("uses", {}).get("coding")):
+            continue
+        f = fit.check(m, catalog.estimated_size(m), room, HELPER_CTX)
+        if f.ok and f.speed >= HELPER_MIN_SPEED:
+            picks.append(Choice(m, f, m["uses"]["coding"] + min(f.speed, 60) * 0.2))
+    for c in sorted(picks, key=lambda c: -c.score):
+        r = resolve(c.model)
+        if r is None:
+            continue
+        f = fit.check(c.model, r.size, room, HELPER_CTX)
+        if f.ok and f.speed >= HELPER_MIN_SPEED:
+            return Choice(c.model, f, c.score, r)
+    return None

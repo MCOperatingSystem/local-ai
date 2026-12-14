@@ -61,10 +61,11 @@ When you're done, tell them in a few simple sentences what changed."""
 class LocalAgent(agent.Agent):
     tools = TOOLS
 
-    def __init__(self, model, ctx=16384, folder=None, approve=None, clock=time.monotonic):
+    def __init__(self, model, ctx=16384, folder=None, approve=None, clock=time.monotonic,
+                 helper=None):
         self.folder = os.path.abspath(folder or os.path.expanduser("~"))
         self.system = system_prompt(self.folder)
-        super().__init__(model, ctx)
+        super().__init__(model, ctx, helper)
         # approve(kind, detail) -> bool, asked on the window's side
         self.approve = approve or (lambda kind, detail: False)
         self.allowed = {}           # command -> time its 30 minutes end

@@ -32,6 +32,19 @@ TOOLS = [
             "path": {"type": "string"}}}}},
 ]
 
+HELPER_TOOL = {"type": "function", "function": {
+    "name": "ask_helper",
+    "description": ("Give an easy, self-contained job to your small, fast helper model "
+                    "(boilerplate, a simple function, a regex, summarising text you paste in, "
+                    "renaming, a commit message). It can't see files or run anything: put "
+                    "everything it needs in the task. Use it to save time; do hard thinking "
+                    "yourself."),
+    "parameters": {"type": "object", "required": ["task"], "properties": {
+        "task": {"type": "string"}}}}}
+
+HELPER_SYSTEM = ("You are a fast helper for a bigger coding assistant. Do exactly the small "
+                 "job you're given and answer with just the result (code or text), no chat.")
+
 MAX_STEPS = 40
 MAX_OUTPUT = 6000
 
@@ -60,17 +73,31 @@ class Agent:
     """The coding helper in its own computer (the VM)."""
     system, tools = SYSTEM, TOOLS
 
-    def __init__(self, model, ctx=16384):
-        self.model, self.ctx = model, ctx
+    def __init__(self, model, ctx=16384, helper=None):
+        self.model, self.ctx, self.helper = model, ctx, helper
+        if helper:
+            self.tools = list(self.tools) + [HELPER_TOOL]
         self.messages = [{"role": "system", "content": self.system}]
+
+    def ask_helper(self, task):
+        chat = getattr(self, "_chat", None) or ollama.chat
+        msg = chat(self.helper, [{"role": "system", "content": HELPER_SYSTEM},
+                                 {"role": "user", "content": str(task)}], ctx=8192)
+        return _clip(msg.get("content") or "(no answer)")
 
     def run_tool(self, name, args):
         return run_tool(name, args)
+
+    def tool(self, name, args):
+        if name == "ask_helper" and self.helper:
+            return self.ask_helper(args.get("task", ""))
+        return self.run_tool(name, args)
 
     def ask(self, text, event=lambda kind, data: None, cancelled=lambda: False,
             chat=ollama.chat):
         """Works on the request; event("tool", "$ command") / ("output", text) /
         ("text", final answer) tell the window what's happening."""
+        self._chat = chat
         self.messages.append({"role": "user", "content": text})
         for _ in range(MAX_STEPS):
             if cancelled():
@@ -94,9 +121,11 @@ class Agent:
                         args = {}
                 if name == "run_command":
                     event("tool", "$ " + str(args.get("command", "")))
+                elif name == "ask_helper":
+                    event("tool", "helper model: " + str(args.get("task", ""))[:120])
                 elif name in ("write_file", "read_file"):
                     event("tool", f"{name.replace('_', ' ')}: {args.get('path', '')}")
-                result = self.run_tool(name, args)
+                result = self.tool(name, args)
                 event("output", result)
                 self.messages.append({"role": "tool", "tool_name": name, "content": result})
         event("text", "I stopped after many steps. Tell me how to continue.")

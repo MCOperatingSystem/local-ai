@@ -272,6 +272,12 @@ class Window(QMainWindow):
         text.addWidget(label(c.model.get("about", "")))
         text.addWidget(label(f"{c.fit.label} here (about {c.fit.speed:.0f} words per second). "
                              f"{c.fit.reason}. Download: {c.size / GB:.1f} GB.", muted=True))
+        if c.helper:
+            text.addWidget(label(f"Plus a small, fast helper for easy jobs: "
+                                 f"{c.helper.model['name']} ({c.helper.size / GB:.1f} GB, about "
+                                 f"{c.helper.fit.speed:.0f} words per second). The big model "
+                                 "hands it simple work so it doesn't waste time on it.",
+                                 muted=True))
         lay.addLayout(text, 1)
         lay.addWidget(button("Get this one" if best else "Use this instead",
                              lambda _=False, ch=c: self.download(ch), primary=best,
@@ -290,21 +296,28 @@ class Window(QMainWindow):
                                   muted=True), status, bar, cancel))
         amd = bool(self.specs and self.specs.gpu and self.specs.gpu.vendor == "amd")
         name = c.model.get("ollama") or c.resolved.ollama_name
+        helper = c.helper and (c.helper.model.get("ollama") or c.helper.resolved.ollama_name)
 
         def work(w):
             ollama.start(lambda s: w.progress.emit((s, 0, 0)), amd=amd)
-            ok = ollama.pull(name, lambda done, total, st: w.progress.emit((st, done, total)),
-                             cancelled=lambda: w.stop)
-            if ok:
-                config.remember_model(name)
-            return ok
+            for n, what in ((name, "the model"), (helper, "the helper model")):
+                if not n:
+                    continue
+                ok = ollama.pull(n, lambda done, total, st, what=what:
+                                 w.progress.emit((st, done, total, what)),
+                                 cancelled=lambda: w.stop)
+                if not ok:
+                    return False
+                config.remember_model(n)
+            return True
 
         def progress(p):
-            text, done, total = p
+            text, done, total = p[:3]
+            what = p[3] if len(p) > 3 else "the model"
             if total:
                 bar.setRange(0, 1000)
                 bar.setValue(int(done * 1000 / total))
-                status.setText(f"Downloading the model… {done / GB:.1f} of {total / GB:.1f} GB")
+                status.setText(f"Downloading {what}… {done / GB:.1f} of {total / GB:.1f} GB")
             elif text:
                 status.setText(text if not text.startswith("pulling") else "Downloading…")
 
@@ -313,7 +326,9 @@ class Window(QMainWindow):
                 return self.checked((self.specs, self.choices, self.refused))
             fields = dict(use=self.answers["use"], prefer=self.answers["prefer"],
                           ctx=self.answers["ctx"], model_id=c.model["id"],
-                          ollama_name=name, model_label=c.model["name"])
+                          ollama_name=name, model_label=c.model["name"],
+                          helper_ollama_name=helper or None,
+                          helper_label=c.helper.model["name"] if c.helper else None)
             self.cfg = config.save_profile(fields, self.editing)
             self.editing = None
             self.open_chat()
@@ -365,9 +380,11 @@ class Window(QMainWindow):
             return
         gone = self.cfg
         config.delete_profile(gone["id"])
-        if not any(p.get("ollama_name") == gone.get("ollama_name") for p in config.profiles()):
+        still = {n for p in config.profiles()
+                 for n in (p.get("ollama_name"), p.get("helper_ollama_name")) if n}
+        for n in {gone.get("ollama_name"), gone.get("helper_ollama_name")} - still - {None}:
             try:
-                ollama.delete(gone["ollama_name"])
+                ollama.delete(n)
             except ollama.OllamaError:
                 pass
         self.cfg = config.active()
@@ -470,8 +487,9 @@ class ChatPage(QWidget):
         top.addStretch(1)
         top.addWidget(button("New chat", self.new_chat, icon="document-new"))
         lay.addLayout(top)
-        lay.addWidget(label(f"{cfg.get('model_label', self.model)} · "
-                            f"{picker.USES.get(cfg.get('use'), '')}", muted=True))
+        lay.addWidget(label(f"{cfg.get('model_label', self.model)}"
+                            + (f" + helper {cfg['helper_label']}" if cfg.get("helper_label") else "")
+                            + f" · {picker.USES.get(cfg.get('use'), '')}", muted=True))
 
         if self.local:
             box = QFrame()
@@ -536,10 +554,11 @@ class ChatPage(QWidget):
         self.prepare()
 
     def make_agent(self):
+        helper = self.cfg.get("helper_ollama_name")
         if self.local:
             return local_agent.LocalAgent(self.model, self.ctx, folder=self.cfg.get("folder"),
-                                          approve=self.approve)
-        return agent.Agent(self.model, self.ctx)
+                                          approve=self.approve, helper=helper)
+        return agent.Agent(self.model, self.ctx, helper=helper)
 
     def show_folder(self):
         f = self.cfg.get("folder") or os.path.expanduser("~")
@@ -652,9 +671,10 @@ class ChatPage(QWidget):
             specs = hardware.detect(paths.root())
             amd = bool(specs.gpu and specs.gpu.vendor == "amd")
             ollama.start(lambda s: w.progress.emit(s), amd=amd)
-            if not ollama.has(self.model):
-                w.progress.emit("Downloading the model again…")
-                ollama.pull(self.model)
+            for n in (self.model, self.cfg.get("helper_ollama_name")):
+                if n and not ollama.has(n):
+                    w.progress.emit("Downloading the model again…")
+                    ollama.pull(n)
             if coding:
                 if vm.missing_tools():
                     return "missing:" + ", ".join(vm.missing_tools())
