@@ -1,0 +1,603 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Local AI's window: a few questions, the best model for this computer, then chat."""
+
+import os
+import subprocess
+import sys
+
+from PyQt6.QtCore import QThread, Qt, pyqtSignal
+from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame,
+                             QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+                             QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
+
+from . import agent, block, catalog, config, hardware, ollama, paths, picker, vm
+from .hardware import GB
+
+STYLE = """
+QWidget { font-size: 11pt; }
+QLabel[title="true"] { font-size: 18pt; font-weight: bold; }
+QLabel[muted="true"] { color: palette(placeholder-text); }
+QPushButton { padding: 8px 16px; border-radius: 6px; border: 1px solid palette(mid);
+              background: palette(button); }
+QPushButton:hover { background: palette(midlight); }
+QPushButton:focus { border: 2px solid palette(highlight); }
+QPushButton[choice="true"] { text-align: left; padding: 14px 18px; font-size: 13pt; }
+QPushButton[primary="true"] { background: #2e7d32; color: white; font-weight: bold;
+                              border: 1px solid #1b5e20; }
+QPushButton[primary="true"]:hover { background: #388e3c; }
+QPushButton[primary="true"]:disabled { background: #6c8f6e; color: #e0e0e0; }
+QPushButton[danger="true"] { background: #c62828; color: white; font-weight: bold; }
+QFrame[card="true"] { border: 1px solid palette(mid); border-radius: 10px; }
+"""
+
+
+class Worker(QThread):
+    """Runs fn(progress) in the background so the window never freezes."""
+    progress = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    done = pyqtSignal(object)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        self.stop = False
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(self))
+        except Exception as e:  # noqa: BLE001 — shown to the person
+            self.failed.emit(str(e) or e.__class__.__name__)
+
+
+_workers = set()
+
+
+def background(fn, done=None, failed=None, progress=None):
+    w = Worker(fn)
+    for sig, cb in ((w.done, done), (w.failed, failed), (w.progress, progress)):
+        if cb:
+            sig.connect(cb)
+    _workers.add(w)
+    w.finished.connect(lambda: _workers.discard(w))
+    w.start()
+    return w
+
+
+def label(text, *, title=False, muted=False, wrap=True):
+    lab = QLabel(text)
+    lab.setWordWrap(wrap)
+    lab.setTextFormat(Qt.TextFormat.PlainText if "<" not in text else Qt.TextFormat.RichText)
+    if title:
+        lab.setProperty("title", True)
+    if muted:
+        lab.setProperty("muted", True)
+    return lab
+
+
+def button(text, slot=None, *, primary=False, choice=False, danger=False, icon=None):
+    b = QPushButton(text)
+    if primary:
+        b.setProperty("primary", True)
+    if choice:
+        b.setProperty("choice", True)
+    if danger:
+        b.setProperty("danger", True)
+    if icon:
+        b.setIcon(QIcon.fromTheme(icon))
+    if slot:
+        b.clicked.connect(slot)
+    return b
+
+
+def page(*widgets, stretch=True):
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(40, 30, 40, 30)
+    lay.setSpacing(12)
+    for x in widgets:
+        lay.addWidget(x)
+    if stretch:
+        lay.addStretch(1)
+    return w
+
+
+USE_ICONS = {"chat": "dialog-messages", "coding": "utilities-terminal", "writing": "document-edit",
+             "learning": "accessories-dictionary", "game": "applications-games",
+             "art": "image-x-generic"}
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Local AI")
+        self.setWindowIcon(QIcon.fromTheme("applications-science"))
+        self.resize(980, 720)
+        self.cfg = config.load()
+        self.answers = {}
+        self.specs = None
+        self.choices, self.refused = [], []
+        self.stack = QStackedWidget()
+        self.setCentralWidget(self.stack)
+        self.chat_page = None
+        if block.blocked():
+            self.show_page(page(label("Local AI was removed from this computer", title=True),
+                                label("It was asked to make AI art, which it doesn't do.")))
+        elif self.cfg.get("ollama_name"):
+            self.open_chat()
+        else:
+            self.ask_use()
+
+    def show_page(self, w):
+        old = self.stack.currentWidget()
+        self.stack.addWidget(w)
+        self.stack.setCurrentWidget(w)
+        if old is not None and old is not self.chat_page:
+            self.stack.removeWidget(old)
+            old.deleteLater()
+
+    # --- the questions ------------------------------------------------------------------
+
+    def ask_use(self):
+        items = [label("What do you want to do with your AI?", title=True),
+                 label("Pick one. Local AI then finds the best AI model for this computer and "
+                       "sets everything up. The AI runs on this computer: your chats never "
+                       "leave it.", muted=True)]
+        for key, text in picker.USES.items():
+            items.append(button(text, lambda _=False, k=key: self.picked_use(k), choice=True,
+                                icon=USE_ICONS.get(key)))
+        self.show_page(page(*items))
+
+    def picked_use(self, use):
+        if use == "art":
+            return self.art_asked()
+        self.answers = {"use": use}
+        if use in ("coding", "game"):
+            self.answers["ctx"] = 16384 if use == "coding" else 8192
+        self.ask_priority()
+
+    def ask_priority(self):
+        self.show_page(page(
+            label("What matters more to you?", title=True),
+            button("Quick answers\nIt answers fast, but it's a bit less smart.",
+                   lambda: self.picked_priority("fast"), choice=True, icon="media-seek-forward"),
+            button("The smartest answers\nThe smartest AI this computer can still run well.",
+                   lambda: self.picked_priority("smart"), choice=True,
+                   icon="help-hint"),
+            button("Back", self.ask_use, icon="go-previous")))
+
+    def picked_priority(self, prefer):
+        self.answers["prefer"] = prefer
+        if "ctx" in self.answers:
+            return self.check()
+        self.show_page(page(
+            label("Will you paste long texts or have very long chats?", title=True),
+            label("Remembering more needs more memory, which can mean a smaller model.",
+                  muted=True),
+            button("No, normal chats", lambda: self.picked_ctx("normal"), choice=True,
+                   icon="dialog-messages"),
+            button("Yes, long texts and long chats", lambda: self.picked_ctx("long"), choice=True,
+                   icon="document-multiple"),
+            button("Back", self.ask_priority, icon="go-previous")))
+
+    def picked_ctx(self, kind):
+        self.answers["ctx"] = picker.CONTEXT[kind]
+        self.check()
+
+    # --- picking the model --------------------------------------------------------------
+
+    def check(self):
+        status = label("Looking at this computer and finding the best AI model…")
+        bar = QProgressBar()
+        bar.setRange(0, 0)
+        self.show_page(page(label("One moment", title=True), status, bar))
+        a = self.answers
+
+        def work(w):
+            specs = hardware.detect(paths.root())
+            models = catalog.load()
+            if not models:
+                raise RuntimeError("Couldn't load the list of AI models. Check the internet.")
+            good, bad = picker.recommend(models, specs, a["use"], a["prefer"], a["ctx"])
+            return specs, good, bad
+
+        background(work, self.checked, self.failed)
+
+    def checked(self, result):
+        self.specs, self.choices, self.refused = result
+        spec_box = QFrame()
+        spec_box.setProperty("card", True)
+        sl = QVBoxLayout(spec_box)
+        sl.addWidget(label("<b>This computer</b>"))
+        for line in self.specs.summary():
+            sl.addWidget(label(line, muted=True))
+        items = [label("Here's your AI", title=True), spec_box]
+        if not self.choices:
+            items.append(label("This computer can't run any AI model well enough for this. "
+                               "Local AI won't download one that would be slow or crash."
+                               + (" (It also couldn't reach Hugging Face: check the internet.)"
+                                  if not self.refused else "")))
+        else:
+            best = self.choices[0]
+            items.append(self.choice_card(best, best=True))
+            if len(self.choices) > 1:
+                items.append(label("<b>Other models that run well here</b>"))
+                for c in self.choices[1:]:
+                    items.append(self.choice_card(c))
+        if self.refused:
+            items.append(label("<b>Too big or too slow for this computer</b> "
+                               "(Local AI won't download these)"))
+            lst = QListWidget()
+            lst.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+            for c in self.refused:
+                it = QListWidgetItem(QIcon.fromTheme("dialog-cancel"),
+                                     f"{c.model['name']}: {c.fit.reason}")
+                it.setFlags(Qt.ItemFlag.NoItemFlags)
+                lst.addItem(it)
+            lst.setMaximumHeight(150)
+            items.append(lst)
+        items.append(button("Start over", self.ask_use, icon="go-previous"))
+        inner = page(*items)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(inner)
+        self.show_page(scroll)
+
+    def choice_card(self, c, best=False):
+        card = QFrame()
+        card.setProperty("card", True)
+        lay = QHBoxLayout(card)
+        text = QVBoxLayout()
+        head = ("Best for you: " if best else "") + f"{c.model['name']} by {c.model['maker']}"
+        text.addWidget(label(f"<b>{head}</b>"))
+        text.addWidget(label(c.model.get("about", "")))
+        text.addWidget(label(f"{c.fit.label} here (about {c.fit.speed:.0f} words per second). "
+                             f"{c.fit.reason}. Download: {c.size / GB:.1f} GB.", muted=True))
+        lay.addLayout(text, 1)
+        lay.addWidget(button("Get this one" if best else "Use this instead",
+                             lambda _=False, ch=c: self.download(ch), primary=best,
+                             icon="download"))
+        return card
+
+    # --- downloading --------------------------------------------------------------------
+
+    def download(self, c):
+        status = label("Getting ready…")
+        bar = QProgressBar()
+        bar.setRange(0, 0)
+        cancel = button("Cancel", icon="dialog-cancel")
+        self.show_page(page(label(f"Getting {c.model['name']}", title=True),
+                            label("This can take a while. You can keep using the computer.",
+                                  muted=True), status, bar, cancel))
+        amd = bool(self.specs and self.specs.gpu and self.specs.gpu.vendor == "amd")
+        name = c.model.get("ollama") or c.resolved.ollama_name
+
+        def work(w):
+            ollama.start(lambda s: w.progress.emit((s, 0, 0)), amd=amd)
+            ok = ollama.pull(name, lambda done, total, st: w.progress.emit((st, done, total)),
+                             cancelled=lambda: w.stop)
+            if ok:
+                config.remember_model(name)
+            return ok
+
+        def progress(p):
+            text, done, total = p
+            if total:
+                bar.setRange(0, 1000)
+                bar.setValue(int(done * 1000 / total))
+                status.setText(f"Downloading the model… {done / GB:.1f} of {total / GB:.1f} GB")
+            elif text:
+                status.setText(text if not text.startswith("pulling") else "Downloading…")
+
+        def done(ok):
+            if not ok:
+                return self.checked((self.specs, self.choices, self.refused))
+            self.cfg = config.update(use=self.answers["use"], prefer=self.answers["prefer"],
+                                     ctx=self.answers["ctx"], model_id=c.model["id"],
+                                     ollama_name=name, model_label=c.model["name"])
+            self.open_chat()
+
+        w = background(work, done, self.failed, progress)
+        cancel.clicked.connect(lambda: setattr(w, "stop", True))
+
+    def failed(self, msg):
+        self.show_page(page(label("Something went wrong", title=True), label(msg),
+                            button("Try again", self.ask_use, primary=True,
+                                   icon="view-refresh")))
+
+    # --- chatting -----------------------------------------------------------------------
+
+    def open_chat(self):
+        if self.chat_page is not None:
+            self.stack.removeWidget(self.chat_page)
+            self.chat_page.deleteLater()
+        self.chat_page = ChatPage(self, self.cfg)
+        self.show_page(self.chat_page)
+
+    def change_model(self):
+        self.ask_use()
+
+    # --- AI art: the app leaves ---------------------------------------------------------
+
+    def art_asked(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Local AI doesn't make AI art")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(label("Local AI doesn't make AI art", title=True))
+        lay.addWidget(label(
+            "If you continue, Local AI uninstalls itself right now and blocks itself from "
+            "being installed on this computer again (also from the MCOS Store).\n\n"
+            "Only Local AI is removed. Nothing else on this computer is changed."))
+        size = block.data_size()
+        wipe = QCheckBox(f"Also delete the AI models Local AI downloaded ({size / GB:.1f} GB)")
+        wipe.setChecked(True)
+        lay.addWidget(wipe)
+        bb = QDialogButtonBox()
+        back = bb.addButton("Go back", QDialogButtonBox.ButtonRole.RejectRole)
+        go = bb.addButton("Uninstall Local AI for good",
+                          QDialogButtonBox.ButtonRole.DestructiveRole)
+        go.setProperty("danger", True)
+        back.setDefault(True)
+        back.clicked.connect(dlg.reject)
+        go.clicked.connect(dlg.accept)
+        lay.addWidget(bb)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        ok, msg = block.uninstall(delete_data=wipe.isChecked())
+        QMessageBox.information(self, "Local AI", msg)
+        if ok:
+            QApplication.quit()
+
+    def closeEvent(self, ev):
+        if self.chat_page is not None:
+            self.chat_page.shutdown()
+        super().closeEvent(ev)
+
+
+class ChatPage(QWidget):
+    def __init__(self, win, cfg):
+        super().__init__()
+        self.win, self.cfg = win, cfg
+        self.model = cfg["ollama_name"]
+        self.ctx = int(cfg.get("ctx") or 8192)
+        self.coding = cfg.get("use") == "coding"
+        self.messages = []           # ollama chat history
+        self.shown = []              # (who, markdown) for the view
+        self.worker = None
+        self.agent = agent.Agent(self.model, self.ctx) if self.coding else None
+
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        top.addWidget(label(f"<b>{cfg.get('model_label', self.model)}</b>"
+                            f" · {picker.USES.get(cfg.get('use'), '')}"), 1)
+        top.addWidget(button("New chat", self.new_chat, icon="document-new"))
+        top.addWidget(button("Change what it's for / model", win.change_model,
+                             icon="configure"))
+        lay.addLayout(top)
+
+        if self.coding:
+            box = QFrame()
+            box.setProperty("card", True)
+            bl = QHBoxLayout(box)
+            self.vm_status = label("The AI's own computer is off.")
+            bl.addWidget(self.vm_status, 1)
+            bl.addWidget(button("Copy the AI's files here", self.copy_out, icon="folder-download"))
+            bl.addWidget(button("Open a terminal in it", self.terminal, icon="utilities-terminal"))
+            bl.addWidget(button("Fresh computer", self.reset_vm, icon="view-refresh"))
+            lay.addWidget(box)
+        if cfg.get("use") == "game":
+            lay.addWidget(label("Games with the Local AI mod connect by themselves while "
+                                "Local AI is installed. You can also chat here.", muted=True))
+
+        self.view = QTextBrowser()
+        self.view.setOpenExternalLinks(True)
+        lay.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        self.input = QPlainTextEdit()
+        self.input.setPlaceholderText("Type your message… (Ctrl+Enter sends)")
+        self.input.setMaximumHeight(110)
+        row.addWidget(self.input, 1)
+        col = QVBoxLayout()
+        self.send_btn = button("Send", self.send, primary=True, icon="mail-send")
+        self.stop_btn = button("Stop", self.stop, icon="process-stop")
+        self.stop_btn.setEnabled(False)
+        col.addWidget(self.send_btn)
+        col.addWidget(self.stop_btn)
+        row.addLayout(col)
+        lay.addLayout(row)
+        for keys in ("Ctrl+Return", "Ctrl+Enter"):
+            QShortcut(QKeySequence(keys), self.input, activated=self.send)
+        self.render()
+        self.prepare()
+
+    def prepare(self):
+        """Starts the runner (and the AI's computer for coding) in the background."""
+        self.set_busy(True, "Starting the AI…")
+        coding = self.coding
+
+        def work(w):
+            specs = hardware.detect(paths.root())
+            amd = bool(specs.gpu and specs.gpu.vendor == "amd")
+            ollama.start(lambda s: w.progress.emit(s), amd=amd)
+            if not ollama.has(self.model):
+                w.progress.emit("Downloading the model again…")
+                ollama.pull(self.model)
+            if coding:
+                if vm.missing_tools():
+                    return "missing:" + ", ".join(vm.missing_tools())
+                # what's left after the model, between 2 and 4 GB
+                left = specs.ram_total - 4 * GB
+                mem = int(max(2048, min(4096, left // (1024 * 1024) - 4096)))
+                vm.start(memory_mb=mem, cpus=max(1, (os.cpu_count() or 2) // 2),
+                         progress=lambda s: w.progress.emit(s))
+            return "ok"
+
+        def done(r):
+            self.set_busy(False)
+            if self.coding:
+                if r.startswith("missing:"):
+                    self.vm_status.setText("The AI's computer needs these programs: " + r[8:])
+                else:
+                    net = ("can use the internet" if vm.network_mode() == "internet"
+                           else "has no internet (install passt to give it internet)")
+                    self.vm_status.setText(f"The AI's own computer is running and {net}. "
+                                           "It can't touch your files.")
+            self.status_line = ""
+            self.render()
+
+        def progress(s):
+            self.status_line = s
+            if self.coding:
+                self.vm_status.setText(s)
+            self.render()
+
+        background(work, done, self.failed, progress)
+
+    status_line = ""
+
+    def failed(self, msg):
+        self.set_busy(False)
+        self.shown.append(("error", msg))
+        self.render()
+
+    def set_busy(self, busy, text=""):
+        self.send_btn.setEnabled(not busy)
+        self.stop_btn.setEnabled(busy and self.worker is not None)
+        self.status_line = text
+
+    def render(self):
+        md = []
+        if not self.shown:
+            md.append("*Say hi, ask a question or describe what you need.*")
+        for who, text in self.shown:
+            if who == "you":
+                md.append(f"**You:**\n\n{text}")
+            elif who == "ai":
+                md.append(f"**AI:**\n\n{text}")
+            elif who == "tool":
+                md.append(f"`{text}`")
+            elif who == "output":
+                md.append("```\n" + text.strip()[-1500:] + "\n```")
+            elif who == "error":
+                md.append(f"**Problem:** {text}")
+        if self.status_line:
+            md.append(f"*{self.status_line}*")
+        self.view.setMarkdown("\n\n---\n\n".join(md) if md else "")
+        sb = self.view.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def new_chat(self):
+        self.stop()
+        self.messages, self.shown = [], []
+        if self.coding:
+            self.agent = agent.Agent(self.model, self.ctx)
+        self.render()
+
+    def send(self):
+        text = self.input.toPlainText().strip()
+        if not text or not self.send_btn.isEnabled():
+            return
+        self.input.clear()
+        self.shown.append(("you", text))
+        if self.coding:
+            return self.send_coding(text)
+        self.messages.append({"role": "user", "content": text})
+        self.shown.append(("ai", ""))
+        model, msgs, ctx = self.model, list(self.messages), self.ctx
+
+        def work(w):
+            for kind, piece in ollama.chat_stream(model, msgs, ctx, cancelled=lambda: w.stop):
+                w.progress.emit((kind, piece))
+            return True
+
+        def progress(p):
+            kind, piece = p
+            if kind == "thinking":
+                self.status_line = "Thinking…"
+            else:
+                self.status_line = ""
+                self.shown[-1] = ("ai", self.shown[-1][1] + piece)
+            self.render()
+
+        def done(_):
+            self.messages.append({"role": "assistant", "content": self.shown[-1][1]})
+            self.worker = None
+            self.set_busy(False)
+            self.render()
+
+        self.worker = background(work, done, self.failed, progress)
+        self.set_busy(True, "Thinking…")
+        self.render()
+
+    def send_coding(self, text):
+        ag = self.agent
+
+        def work(w):
+            ag.ask(text, lambda kind, data: w.progress.emit((kind, data)),
+                   cancelled=lambda: w.stop)
+            return True
+
+        def progress(p):
+            kind, data = p
+            who = {"note": "ai", "text": "ai", "tool": "tool"}.get(kind, "output")
+            self.shown.append((who, data))
+            self.status_line = "Working…" if kind != "text" else ""
+            self.render()
+
+        def done(_):
+            self.worker = None
+            self.set_busy(False)
+            self.render()
+
+        self.worker = background(work, done, self.failed, progress)
+        self.set_busy(True, "Working…")
+        self.render()
+
+    def stop(self):
+        if self.worker is not None:
+            self.worker.stop = True
+
+    # coding computer buttons
+    def copy_out(self):
+        dest = os.path.join(paths.projects(), "work")
+        try:
+            vm.copy_out(dest)
+        except (vm.VmError, OSError, subprocess.SubprocessError) as e:
+            return QMessageBox.warning(self, "Local AI", str(e))
+        subprocess.Popen(["xdg-open", dest], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def terminal(self):
+        cmd = vm.terminal_command() if vm.running() else None
+        if not cmd:
+            return QMessageBox.information(self, "Local AI",
+                                           "The AI's computer isn't running yet, or no "
+                                           "terminal app was found.")
+        subprocess.Popen(cmd, start_new_session=True)
+
+    def reset_vm(self):
+        if QMessageBox.question(self, "Local AI", "Throw away the AI's computer and everything "
+                                "in it, and start with a fresh one?") != \
+                QMessageBox.StandardButton.Yes:
+            return
+        vm.reset()
+        self.prepare()
+
+    def shutdown(self):
+        self.stop()
+        if self.coding:
+            try:
+                vm.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Local AI")
+    app.setDesktopFileName("mcos-local-ai")
+    app.setStyleSheet(STYLE)
+    w = Window()
+    w.show()
+    return app.exec()

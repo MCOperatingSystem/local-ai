@@ -1,0 +1,59 @@
+Name:           mcos-local-ai
+Version:        %{?app_version}%{!?app_version:0.1.0}
+Release:        1%{?dist}
+Summary:        The best AI model your computer can run, picked for you
+License:        GPL-3.0-or-later
+URL:            https://github.com/MCOperatingSystem/local-ai
+Source0:        %{name}-%{version}.tar.gz
+BuildArch:      noarch
+BuildRequires:  desktop-file-utils
+BuildRequires:  systemd-rpm-macros
+Requires:       python3
+Requires:       python3-pyqt6
+Requires:       polkit
+Requires:       tar
+Requires:       zstd
+# the coding helper's own computer
+Recommends:     qemu-system-x86
+Recommends:     qemu-img
+Recommends:     passt
+Recommends:     xorriso
+Recommends:     openssh-clients
+Recommends:     ollama
+
+%description
+Answer a few questions (chat, coding, writing...) and Local AI picks the best AI model
+from Hugging Face that runs well on this computer's graphics card, memory and processor,
+and runs it with Ollama. It refuses models that would run badly. The coding helper gets
+its own isolated Linux virtual machine. Games (the Minecraft AI mod) connect to it at
+http://127.0.0.1:11450.
+
+%prep
+%autosetup
+
+%build
+
+%install
+packaging/install.sh %{buildroot} %{version}
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-local-ai.desktop
+
+%pre
+# Shared by the packages' pre-install scripts: Local AI removed itself after being asked for
+# AI art, and must not be installed on this computer again.
+if [ -e /var/lib/mcos-blocked/local-ai ]; then
+    echo "Local AI can't be installed on this computer: it removed itself after being asked" >&2
+    echo "to make AI art (see /var/lib/mcos-blocked/local-ai)." >&2
+    exit 1
+fi
+
+%files
+%license LICENSE
+%{_bindir}/mcos-local-ai
+%{_prefix}/lib/mcos-local-ai/
+%{_userunitdir}/mcos-local-ai-bridge.service
+%{_userunitdir}/default.target.wants/mcos-local-ai-bridge.service
+%{_datadir}/polkit-1/actions/org.mcos.local-ai.block.policy
+%{_datadir}/applications/mcos-local-ai.desktop
+%{_datadir}/mcos-local-ai/

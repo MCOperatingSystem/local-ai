@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Local AI
+GenericName=AI chat on this computer
+Comment=Answer a few questions and get the best AI model your computer can run
+Exec=mcos-local-ai
+Icon=applications-science
+Terminal=false
+Categories=Utility;Development;
+Keywords=ai;llm;chat;ollama;huggingface;gemma;qwen;coding;assistant;

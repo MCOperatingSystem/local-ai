@@ -1,0 +1,25 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run as root (pkexec) when someone asks Local AI for AI art. It does exactly two things:
+#   1. writes /var/lib/mcos-blocked/local-ai, which stops Local AI's packages, the MCOS Store
+#      and the app itself from installing / running it again;
+#   2. removes the mcos-local-ai package.
+# Nothing else on the computer is touched.
+set -u
+dir=/var/lib/mcos-blocked
+mkdir -p "$dir"
+cat > "$dir/local-ai" <<MARK
+Local AI removed itself on $(date -u +%Y-%m-%d) because it was asked to make AI art.
+It can't be installed on this computer again.
+MARK
+chmod 644 "$dir/local-ai"
+
+pkg=mcos-local-ai
+if command -v pacman >/dev/null && pacman -Q "$pkg" >/dev/null 2>&1; then
+    pacman -R --noconfirm "$pkg"
+elif command -v dpkg-query >/dev/null && dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg" || dpkg -r "$pkg"
+elif command -v rpm >/dev/null && rpm -q "$pkg" >/dev/null 2>&1; then
+    if command -v dnf >/dev/null; then dnf remove -y "$pkg"; else rpm -e "$pkg"; fi
+fi
+exit 0

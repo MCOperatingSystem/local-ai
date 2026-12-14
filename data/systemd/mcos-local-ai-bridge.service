@@ -1,0 +1,11 @@
+[Unit]
+Description=Local AI bridge for games (http://127.0.0.1:11450)
+ConditionPathExists=!/var/lib/mcos-blocked/local-ai
+
+[Service]
+ExecStart=/usr/bin/mcos-local-ai --bridge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
