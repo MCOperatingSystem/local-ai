@@ -57,9 +57,15 @@ def run_tool(name, args):
 
 
 class Agent:
+    """The coding helper in its own computer (the VM)."""
+    system, tools = SYSTEM, TOOLS
+
     def __init__(self, model, ctx=16384):
         self.model, self.ctx = model, ctx
-        self.messages = [{"role": "system", "content": SYSTEM}]
+        self.messages = [{"role": "system", "content": self.system}]
+
+    def run_tool(self, name, args):
+        return run_tool(name, args)
 
     def ask(self, text, event=lambda kind, data: None, cancelled=lambda: False,
             chat=ollama.chat):
@@ -69,7 +75,7 @@ class Agent:
         for _ in range(MAX_STEPS):
             if cancelled():
                 return
-            msg = chat(self.model, self.messages, tools=TOOLS, ctx=self.ctx)
+            msg = chat(self.model, self.messages, tools=self.tools, ctx=self.ctx)
             calls = msg.get("tool_calls") or []
             self.messages.append({k: v for k, v in msg.items()
                                   if k in ("role", "content", "tool_calls")} | {"role": "assistant"})
@@ -90,7 +96,7 @@ class Agent:
                     event("tool", "$ " + str(args.get("command", "")))
                 elif name in ("write_file", "read_file"):
                     event("tool", f"{name.replace('_', ' ')}: {args.get('path', '')}")
-                result = run_tool(name, args)
+                result = self.run_tool(name, args)
                 event("output", result)
                 self.messages.append({"role": "tool", "tool_name": name, "content": result})
         event("text", "I stopped after many steps. Tell me how to continue.")

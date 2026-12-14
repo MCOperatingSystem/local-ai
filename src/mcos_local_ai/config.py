@@ -42,9 +42,10 @@ def remember_model(name):
 
 # --- profiles: several setups side by side (Homework, Coding, Minecraft, ...) ---------------
 
-PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label")
-DEFAULT_NAMES = {"chat": "Chat", "coding": "Coding", "writing": "Writing",
-                 "learning": "Homework", "game": "Minecraft"}
+PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label", "folder")
+DEFAULT_NAMES = {"chat": "Chat", "coding": "Coding", "coding_local": "Coding on this PC", "writing": "Writing",
+                 "learning": "Homework", "game": "Minecraft",
+                 "support": "Private talk"}
 
 
 def _migrate(data):

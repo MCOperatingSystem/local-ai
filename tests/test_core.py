@@ -12,7 +12,8 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import block, bridge, catalog, config, fit, hardware, picker  # noqa: E402
+from mcos_local_ai import (block, bridge, catalog, config, fit, hardware, local_agent,  # noqa: E402
+                           picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -270,6 +271,102 @@ class Profiles(unittest.TestCase):
         config.save_profile({"use": "game", "ollama_name": "game-model", "model_label": "G"})
         config.save_profile({"use": "chat", "ollama_name": "chat-model"})
         self.assertEqual(bridge.Bridge(chat=None, start=None).model()[0], "game-model")
+
+
+class PrivateTalk(unittest.TestCase):
+    def test_vault_round_trip_and_wrong_passphrase(self):
+        v = secure.Vault.create("pv", "correct horse")
+        v.save({"messages": [{"role": "user", "content": "secret feeling"}], "shown": []})
+        with open(secure.vault_path("pv")) as f:
+            self.assertNotIn("secret", f.read())
+        _, data = secure.Vault.open("pv", "correct horse")
+        self.assertEqual(data["messages"][0]["content"], "secret feeling")
+        with self.assertRaises(secure.WrongPassphrase):
+            secure.Vault.open("pv", "wrong horse")
+        self.assertEqual(oct(os.stat(secure.vault_path("pv")).st_mode & 0o777), "0o600")
+        secure.forget("pv")
+        self.assertFalse(secure.exists("pv"))
+
+    def test_crisis_words(self):
+        for t in ("I want to die", "thinking about suicide", "i keep cutting myself",
+                  "I don't want to be alive anymore", "I'm better off dead"):
+            self.assertTrue(support.mentions_crisis(t), t)
+        for t in ("I killed a zombie", "I died in minecraft", "homework is hard"):
+            self.assertFalse(support.mentions_crisis(t), t)
+
+    def test_only_careful_models(self):
+        ms = models() + [{"id": "bad", "name": "Evil", "repo": "x/Llama-3-8B-abliterated-GGUF",
+                          "quants": ["Q4_K_M"], "params_b": 8, "uses": {"support": 99}}]
+        good, bad = picker.rank(ms, specs(ram=64, vram=24), "support")
+        ids = {c.model["id"] for c in good + bad}
+        self.assertNotIn("bad", ids)
+        self.assertNotIn("qwen3-1.7b", ids)          # too small for this
+        self.assertNotIn("qwen3-coder-30b-a3b", ids)
+        self.assertTrue(good)
+
+    def test_prompt_never_refuses_and_points_to_help(self):
+        self.assertIn("Do NOT refuse", support.SYSTEM)
+        self.assertIn("Never give methods", support.SYSTEM)
+        self.assertIn("988", support.HELP_CRISIS)
+
+
+class LocalCoding(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.asked = []
+        self.answer = True
+        self.now = [1000.0]
+
+        def approve(kind, detail):
+            self.asked.append((kind, detail))
+            return self.answer
+
+        self.a = local_agent.LocalAgent("m", folder=self.dir, approve=approve,
+                                        clock=lambda: self.now[0])
+
+    def test_reads_without_asking(self):
+        with open(os.path.join(self.dir, "a.txt"), "w") as f:
+            f.write("hello")
+        self.assertEqual(self.a.run_tool("read_file", {"path": "a.txt"}), "hello")
+        self.assertIn("a.txt", self.a.run_tool("list_dir", {"path": "."}))
+        self.assertEqual(self.asked, [])
+
+    def test_writes_need_a_yes_every_time(self):
+        self.answer = False
+        r = self.a.run_tool("write_file", {"path": "b.txt", "content": "x"})
+        self.assertIn("said no", r)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "b.txt")))
+        self.answer = True
+        self.a.run_tool("write_file", {"path": "b.txt", "content": "x"})
+        self.a.run_tool("write_file", {"path": "b.txt", "content": "y"})
+        self.assertEqual(len(self.asked), 3)
+        with open(os.path.join(self.dir, "b.txt")) as f:
+            self.assertEqual(f.read(), "y")
+
+    def test_allowed_command_runs_again_for_30_minutes(self):
+        cmd = "echo hi >> log.txt"
+        self.a.run_tool("run_command", {"command": cmd})
+        self.now[0] += 29 * 60
+        self.a.run_tool("run_command", {"command": cmd})
+        self.assertEqual(len(self.asked), 1)               # asked once
+        self.a.run_tool("run_command", {"command": "echo other"})
+        self.assertEqual(len(self.asked), 2)               # another command: asked
+        self.now[0] += 2 * 60
+        self.a.run_tool("run_command", {"command": cmd})
+        self.assertEqual(len(self.asked), 3)               # 30 minutes over: asked again
+        with open(os.path.join(self.dir, "log.txt")) as f:
+            self.assertEqual(f.read(), "hi\nhi\nhi\n")
+
+    def test_refused_command_does_not_run(self):
+        self.answer = False
+        r = self.a.run_tool("run_command", {"command": "touch z"})
+        self.assertIn("said no", r)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "z")))
+        self.assertFalse(self.a.command_allowed("touch z"))
+
+    def test_picks_a_coding_model(self):
+        good, _ = picker.rank(models(), specs(ram=32, vram=12), "coding_local")
+        self.assertGreaterEqual(good[0].model["uses"]["coding"], 60)
 
 
 class Block(unittest.TestCase):

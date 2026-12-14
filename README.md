@@ -38,6 +38,24 @@ copies its work folder to `~/Local AI projects/`.
 
 Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. Fast with KVM.
 
+## Coding on this computer
+
+A second coding option works on your real computer instead of a VM. It may read any file
+without asking, but every file it wants to write is shown to you first, and every command is
+shown complete (e.g. `sudo pacman -U ./mcos-store-0.1.6-1-any.pkg.tar.zst`) and only runs if
+you allow it. An allowed command may run again for the next 30 minutes without asking.
+Commands starting with `sudo` ask for your password through polkit.
+
+## Private talk
+
+A profile for talking about how you feel, for people who'd rather not put that in a cloud
+chat. The chat is saved only encrypted (AES-256-GCM, key from your passphrase with scrypt);
+without the passphrase nobody can read it, not even Local AI. Only mainstream models with
+their normal safety training are offered (never "uncensored" or "abliterated" ones, never
+tiny ones): they talk about hard topics, suicide included, with care instead of refusing,
+and never encourage harm. Help lines are always on screen, and shown again in the chat when
+suicide or self-harm comes up. It is not a replacement for a therapist or doctor.
+
 ## Games (Minecraft AI control mod)
 
 A small user service (`mcos-local-ai-bridge`, on at login) answers on

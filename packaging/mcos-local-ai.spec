@@ -13,6 +13,7 @@ Requires:       python3-pyqt6
 Requires:       polkit
 Requires:       tar
 Requires:       zstd
+Requires:       python3-cryptography
 # the coding helper's own computer
 Recommends:     qemu-system-x86
 Recommends:     qemu-img
