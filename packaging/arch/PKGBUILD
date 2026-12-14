@@ -1,0 +1,22 @@
+# Arch package of Local AI. Built by .github/workflows/build.yml from the repository's
+# files (MCOS_LOCAL_AI_SRC).
+pkgname=mcos-local-ai
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="The best AI model your computer can run, picked for you (Hugging Face + Ollama)"
+arch=(any)
+url="https://github.com/MCOperatingSystem/local-ai"
+license=(GPL-3.0-or-later)
+depends=(python python-pyqt6 polkit tar zstd)
+optdepends=('ollama: use the system Ollama (else Local AI downloads it)'
+            'qemu-base: the coding helper'"'"'s own computer'
+            'passt: internet for the coding helper'"'"'s computer'
+            'libisoburn: sets up the coding helper'"'"'s computer (xorriso)'
+            'openssh: talks to the coding helper'"'"'s computer')
+install=mcos-local-ai.install
+
+package() {
+    local src=${MCOS_LOCAL_AI_SRC:-$startdir/../..}
+    "$src/packaging/install.sh" "$pkgdir" "$pkgver"
+    install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

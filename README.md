@@ -1,0 +1,59 @@
+# Local AI
+
+Run a good AI model on your own computer without knowing anything about AI models.
+
+1. Say what you want to do: chat, write code, write stories, homework, or let it play
+   Minecraft (with the AI control mod).
+2. Say what matters more: quick answers or the smartest answers (and if you paste long texts).
+3. Local AI looks at your graphics card (VRAM), memory (RAM), processor and free disk space,
+   and picks the best model from Hugging Face that runs **well** here. Models that would be
+   too big or too slow are shown greyed out with the reason, and can't be downloaded.
+
+Models run with [Ollama](https://ollama.com): the system's one if it's installed, otherwise
+Local AI downloads Ollama's official Linux build into its own folder. Your chats never leave
+your computer.
+
+## How "runs well" is decided
+
+A model must sit in memory while it runs, and every word it writes reads all its active
+weights once. Local AI uses the real file size on Hugging Face (so quantization, e.g. Q4 at
+~4.8 bits per weight, is included), adds the conversation memory (KV cache) and working space,
+and places it on the graphics card first, the rest in normal memory. Speed is estimated from
+memory bandwidth (graphics memory is ~10x faster than normal memory). Anything that doesn't
+fit, or would write fewer than 6 words per second, is refused. See
+[`fit.py`](src/mcos_local_ai/fit.py). The model list is [`data/catalog.json`](data/catalog.json);
+the app reads it from this repository, so new models reach everyone without an update.
+
+## Coding
+
+When you pick coding, the AI gets its own computer: an Arch Linux virtual machine (QEMU) where
+it has full access (root) to install things, write files, run and fix code. It can't see your
+files, and its network (through passt with `--no-map-gw`) reaches the internet but not your
+computer's own services. Without passt it has no network at all. "Copy the AI's files here"
+copies its work folder to `~/Local AI projects/`.
+
+Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. Fast with KVM.
+
+## Games (Minecraft AI control mod)
+
+A small user service (`mcos-local-ai-bridge`, on at login) answers on
+`http://127.0.0.1:11450` (also written to `~/.local/share/mcos-local-ai/bridge.json`).
+Games declare their actions, send what they see, get actions back and report points. In
+watch mode the AI only watches the player and learns from the points. Every step is logged
+under `~/.local/share/mcos-local-ai/training/<game>/` and turned into lessons (which actions
+won or lost points) that go into later prompts. API: see [`bridge.py`](src/mcos_local_ai/bridge.py).
+
+## AI art
+
+Local AI doesn't make AI art and never downloads image models. Picking "Make pictures"
+shows a warning, and if you continue, Local AI uninstalls itself and writes
+`/var/lib/mcos-blocked/local-ai`. With that file there, its packages refuse to install, the
+app refuses to run and the MCOS Store doesn't list it. Nothing else on the computer is touched.
+
+## Packages
+
+Every merge to `main` releases `.deb`, `.rpm` and Arch packages (see
+[`.github/workflows/build.yml`](.github/workflows/build.yml)); the MCOS Store installs the one
+for your system.
+
+The app icon is a theme icon (`applications-science`) for now.

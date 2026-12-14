@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""End to end with a real small model (run by CI, needs internet): installs Ollama into a
+temporary Local AI folder, downloads the catalog's smallest model from Hugging Face through
+it, chats, and plays a step through the game bridge."""
+
+import json
+import os
+import sys
+import tempfile
+
+os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
+os.environ["MCOS_BLOCK_DIR"] = tempfile.mkdtemp()
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from mcos_local_ai import bridge, catalog, config, ollama  # noqa: E402
+
+with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:
+    models = json.load(f)["models"]
+small = min(models, key=lambda m: m["params_b"])
+r = catalog.resolve(small)
+assert r, f"{small['repo']} not found on Hugging Face"
+name = small.get("ollama") or r.ollama_name
+print("model:", name, r.size)
+
+ollama.start(print)
+print("ollama", ollama.running())
+last = [0]
+
+
+def progress(done, total, status):
+    if total and done * 10 // total != last[0]:
+        last[0] = done * 10 // total
+        print(f"  {status} {done * 100 // total}%", flush=True)
+
+
+assert ollama.pull(name, progress), "pull failed"
+assert ollama.has(name), ollama.installed_models()
+
+text = "".join(p for k, p in ollama.chat_stream(name, [
+    {"role": "user", "content": "Say hello in five words or fewer."}]) if k == "text")
+print("chat:", text)
+assert text.strip()
+
+config.save({"ollama_name": name, "model_label": small["name"]})
+b = bridge.Bridge()
+code, s = b.handle("/v1/session", {"game": "minecraft", "actions": [
+    {"name": "attack", "description": "hit what you look at"},
+    {"name": "jump", "description": "jump"}]})
+code, act = b.handle("/v1/act", {"session": s["session"],
+                                 "observation": {"health": 20, "looking_at": "zombie"}})
+print("act:", code, act)
+assert code == 200 and all(a["name"] in ("attack", "jump") for a in act["actions"])
+print("all good")

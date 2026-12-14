@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs the models with Ollama (https://ollama.com): the system's one if it's installed,
+otherwise Ollama's official Linux build, downloaded into Local AI's own folder."""
+
+import json
+import os
+import platform
+import shutil
+import subprocess
+import tarfile
+import time
+import urllib.error
+import urllib.request
+
+from . import paths
+
+HOST = os.environ.get("MCOS_OLLAMA_HOST", "127.0.0.1:11434")
+API = f"http://{HOST}"
+RELEASE = "https://github.com/ollama/ollama/releases/latest/download/"
+
+
+class OllamaError(Exception):
+    pass
+
+
+def _arch():
+    return {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "amd64")
+
+
+def own_dir():
+    return os.path.join(paths.runtime(), "ollama")
+
+
+def binary():
+    own = os.path.join(own_dir(), "bin", "ollama")
+    if os.access(own, os.X_OK):
+        return own
+    return shutil.which("ollama")
+
+
+def request(path, body=None, timeout=30, method=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(API + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def call(path, body=None, timeout=30, method=None):
+    try:
+        with request(path, body, timeout, method) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise OllamaError(_error_text(e)) from e
+    except (OSError, ValueError) as e:
+        raise OllamaError(f"Couldn't reach the AI runner: {e}") from e
+
+
+def _error_text(e):
+    try:
+        return json.loads(e.read()).get("error") or str(e)
+    except (OSError, ValueError):
+        return str(e)
+
+
+def running():
+    try:
+        with request("/api/version", timeout=2) as r:
+            return json.load(r).get("version") or "?"
+    except (OSError, ValueError):
+        return None
+
+
+def _download(url, dest, progress):
+    req = urllib.request.Request(url, headers={"User-Agent": "mcos-local-ai"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, last = 0, 0
+        while chunk := r.read(1 << 20):
+            f.write(chunk)
+            done += len(chunk)
+            if total and time.time() - last > 0.5:
+                last = time.time()
+                progress(f"Downloading the AI runner (Ollama)… {done * 100 // total}%")
+
+
+def _extract(archive, dest):
+    os.makedirs(dest, exist_ok=True)
+    if archive.endswith(".zst"):
+        # Python's tarfile can't read zstd before 3.14; tar can when zstd is installed
+        subprocess.run(["tar", "--zstd", "-xf", archive, "-C", dest], check=True)
+        return
+    with tarfile.open(archive) as t:
+        t.extractall(dest, filter="data")
+
+
+def install(progress=lambda s: None, amd=False):
+    """Downloads Ollama's official Linux build (+ its AMD graphics part when asked)."""
+    base = f"ollama-linux-{_arch()}"
+    parts = [base] + ([f"{base}-rocm"] if amd and _arch() == "amd64" else [])
+    tmp = own_dir() + ".new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    for part in parts:
+        for ext in (".tar.zst", ".tgz"):
+            archive = os.path.join(paths.runtime(), part + ext)
+            try:
+                _download(RELEASE + part + ext, archive, progress)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    continue
+                raise
+            progress("Unpacking the AI runner…")
+            try:
+                _extract(archive, tmp)
+            finally:
+                os.remove(archive)
+            break
+        else:
+            if part == base:
+                raise OllamaError("Couldn't find Ollama's download for this computer.")
+    shutil.rmtree(own_dir(), ignore_errors=True)
+    os.replace(tmp, own_dir())
+    return binary()
+
+
+def start(progress=lambda s: None, amd=False):
+    """Makes sure Ollama answers on HOST, installing it first if needed."""
+    if running():
+        return
+    exe = binary()
+    if not exe:
+        exe = install(progress, amd)
+    progress("Starting the AI runner…")
+    env = dict(os.environ, OLLAMA_HOST=HOST)
+    if exe.startswith(paths.root()):
+        env["OLLAMA_MODELS"] = paths.models()
+        os.makedirs(paths.models(), exist_ok=True)
+    os.makedirs(paths.root(), exist_ok=True)
+    log = open(os.path.join(paths.root(), "ollama.log"), "ab")
+    subprocess.Popen([exe, "serve"], env=env, stdout=log, stderr=log,
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(60):
+        if running():
+            return
+        time.sleep(0.5)
+    raise OllamaError("The AI runner didn't start. See " +
+                      os.path.join(paths.root(), "ollama.log"))
+
+
+def installed_models():
+    return [m["name"] for m in call("/api/tags").get("models", [])]
+
+
+def has(name):
+    try:
+        names = installed_models()
+    except OllamaError:
+        return False
+    return name in names or name.lower() in (n.lower() for n in names)
+
+
+def pull(name, progress=lambda done, total, status: None, cancelled=lambda: False):
+    """Downloads a model through Ollama (it resumes when started again)."""
+    try:
+        with request("/api/pull", {"model": name, "stream": True}, timeout=600) as r:
+            for line in r:
+                if cancelled():
+                    return False
+                msg = json.loads(line)
+                if msg.get("error"):
+                    raise OllamaError(msg["error"])
+                progress(msg.get("completed", 0), msg.get("total", 0), msg.get("status", ""))
+                if msg.get("status") == "success":
+                    return True
+    except urllib.error.HTTPError as e:
+        raise OllamaError(_error_text(e)) from e
+    return False
+
+
+def delete(name):
+    try:
+        with request("/api/delete", {"model": name}, method="DELETE"):
+            pass
+    except urllib.error.HTTPError as e:
+        raise OllamaError(_error_text(e)) from e
+
+
+def chat_stream(model, messages, ctx=8192, cancelled=lambda: False):
+    """Yields ("thinking"|"text", piece) while the model answers."""
+    body = {"model": model, "messages": messages, "stream": True,
+            "options": {"num_ctx": ctx}}
+    try:
+        with request("/api/chat", body, timeout=600) as r:
+            for line in r:
+                if cancelled():
+                    return
+                msg = json.loads(line)
+                if msg.get("error"):
+                    raise OllamaError(msg["error"])
+                m = msg.get("message") or {}
+                if m.get("thinking"):
+                    yield "thinking", m["thinking"]
+                if m.get("content"):
+                    yield "text", m["content"]
+                if msg.get("done"):
+                    return
+    except urllib.error.HTTPError as e:
+        raise OllamaError(_error_text(e)) from e
+
+
+def chat(model, messages, tools=None, ctx=8192, fmt=None, timeout=600):
+    """One whole answer (with tool calls, for the coding agent and the game bridge)."""
+    body = {"model": model, "messages": messages, "stream": False, "options": {"num_ctx": ctx}}
+    if tools:
+        body["tools"] = tools
+    if fmt:
+        body["format"] = fmt
+    return call("/api/chat", body, timeout=timeout).get("message") or {}

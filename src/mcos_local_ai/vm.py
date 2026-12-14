@@ -1,0 +1,287 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The coding AI's own computer: an Arch Linux virtual machine (QEMU).
+
+The AI gets full (root) access inside it and nothing outside it: no shared folders, and its
+network goes through passt with --no-map-gw, so it can reach the internet (to install
+things) but not this computer's own services. Without passt it gets no network at all.
+Files only come out when the person presses "Copy the AI's files here".
+"""
+
+import hashlib
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import time
+import urllib.request
+
+from . import paths
+
+IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+DISK_SIZE = "30G"
+USER = "ai"
+WORK = "/home/ai/work"
+
+
+class VmError(Exception):
+    pass
+
+
+def missing_tools():
+    """Programs the AI's computer needs that aren't installed (package names)."""
+    need = {"qemu-system-x86_64": "qemu", "qemu-img": "qemu-img", "ssh": "openssh",
+            "ssh-keygen": "openssh", "xorriso": "xorriso"}
+    return sorted({pkg for exe, pkg in need.items() if not shutil.which(exe)})
+
+
+def kvm():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def d(*p):
+    return os.path.join(paths.vm(), *p)
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def download_image(progress=lambda s: None):
+    os.makedirs(paths.vm(), exist_ok=True)
+    base = d("base.qcow2")
+    if os.path.exists(base):
+        return base
+    tmp = base + ".part"
+    req = urllib.request.Request(IMAGE, headers={"User-Agent": "mcos-local-ai"})
+    h = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, last = 0, 0
+        while chunk := r.read(1 << 20):
+            f.write(chunk)
+            h.update(chunk)
+            done += len(chunk)
+            if total and time.time() - last > 0.5:
+                last = time.time()
+                progress(f"Downloading the AI's computer (Arch Linux)… {done * 100 // total}%")
+    try:
+        with urllib.request.urlopen(IMAGE + ".SHA256", timeout=30) as r:
+            want = r.read().decode().split()[0]
+        if want != h.hexdigest():
+            os.remove(tmp)
+            raise VmError("The download of the AI's computer was damaged. Try again.")
+    except OSError:
+        pass  # no checksum reachable: the download itself came over HTTPS
+    os.replace(tmp, base)
+    return base
+
+
+USER_DATA = """#cloud-config
+hostname: ai-computer
+users:
+  - name: {user}
+    gecos: AI
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - {key}
+ssh_pwauth: false
+runcmd:
+  - [mkdir, -p, {work}]
+  - [chown, "{user}:{user}", {work}]
+"""
+
+
+def create(progress=lambda s: None):
+    """Makes the AI's computer (once): its disk, its login key and its first-boot setup."""
+    if missing_tools():
+        raise VmError("Missing programs: " + ", ".join(missing_tools()))
+    base = download_image(progress)
+    if os.path.exists(d("disk.qcow2")):
+        return
+    progress("Setting up the AI's computer…")
+    key = d("key")
+    if not os.path.exists(key):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "local-ai",
+                        "-f", key], check=True)
+    seed = d("seed")
+    os.makedirs(seed, exist_ok=True)
+    with open(key + ".pub") as f:
+        pub = f.read().strip()
+    with open(os.path.join(seed, "user-data"), "w") as f:
+        f.write(USER_DATA.format(user=USER, key=pub, work=WORK))
+    with open(os.path.join(seed, "meta-data"), "w") as f:
+        f.write("instance-id: local-ai-1\nlocal-hostname: ai-computer\n")
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-o", d("seed.iso"), "-V", "cidata",
+                    "-J", "-R", seed], check=True, capture_output=True)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base,
+                    d("disk.qcow2.new"), DISK_SIZE], check=True)
+    os.replace(d("disk.qcow2.new"), d("disk.qcow2"))
+
+
+def reset():
+    """Throws the AI's computer away (the next start makes a fresh one)."""
+    stop()
+    for name in ("disk.qcow2", "seed.iso"):
+        try:
+            os.remove(d(name))
+        except FileNotFoundError:
+            pass
+
+
+def _pid(name):
+    try:
+        with open(d(name)) as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def running():
+    return _pid("qemu.pid") is not None
+
+
+def port():
+    try:
+        with open(d("ssh-port")) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return None
+
+
+def network_mode():
+    return "internet" if shutil.which("passt") else "none"
+
+
+def start(memory_mb=4096, cpus=2, progress=lambda s: None):
+    if running() and ready():
+        return
+    create(progress)
+    progress("Starting the AI's computer…")
+    p = _free_port()
+    with open(d("ssh-port"), "w") as f:
+        f.write(str(p))
+    if network_mode() == "internet":
+        sock = d("passt.socket")
+        if os.path.exists(sock):
+            os.remove(sock)
+        # --no-map-gw: the VM can't reach this computer's own services through the gateway
+        subprocess.run(["passt", "--no-map-gw", "-q", "-s", sock, "-P", d("passt.pid"),
+                        "-t", f"127.0.0.1/{p}:22", "-u", "none", "-1"], check=True,
+                       capture_output=True)
+        for _ in range(50):
+            if os.path.exists(sock):
+                break
+            time.sleep(0.1)
+        net = ["-netdev", f"stream,id=n0,server=off,addr.type=unix,addr.path={sock}"]
+    else:
+        # restrict=on: no network at all, only our port into the VM's SSH
+        net = ["-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{p}-:22"]
+    accel = ["-enable-kvm", "-cpu", "host"] if kvm() else ["-accel", "tcg"]
+    cmd = ["qemu-system-x86_64", *accel, "-m", str(memory_mb), "-smp", str(cpus),
+           "-name", "Local AI computer", "-display", "none", "-daemonize",
+           "-pidfile", d("qemu.pid"), "-serial", f"file:{d('console.log')}",
+           "-drive", f"file={d('disk.qcow2')},if=virtio,format=qcow2",
+           "-drive", f"file={d('seed.iso')},if=virtio,format=raw,media=cdrom,readonly=on",
+           *net, "-device", "virtio-net-pci,netdev=n0",
+           "-device", "virtio-rng-pci"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        raise VmError("The AI's computer didn't start: " + (r.stderr.strip() or "unknown"))
+    wait_ready(600 if kvm() else 1800, progress)
+
+
+def ssh_cmd(*extra):
+    return ["ssh", "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+            "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
+
+
+def ready():
+    if not port():
+        return False
+    try:
+        return subprocess.run(ssh_cmd() + ["test -d " + WORK], capture_output=True,
+                              timeout=15).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def wait_ready(timeout, progress=lambda s: None):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if not running():
+            raise VmError("The AI's computer stopped while starting. See " + d("console.log"))
+        if ready():
+            return
+        progress(f"Starting the AI's computer… ({int(time.time() - t0)} s)")
+        time.sleep(3)
+    raise VmError("The AI's computer took too long to start.")
+
+
+def run(command, timeout=300):
+    """Runs a shell command in the AI's computer (in its work folder). Returns (code, output)."""
+    try:
+        r = subprocess.run(ssh_cmd() + [f"cd {WORK} 2>/dev/null; " + command],
+                           capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) \
+            else (e.stdout or "")
+        return 124, out + f"\n(stopped after {timeout} seconds)"
+    return r.returncode, r.stdout + r.stderr
+
+
+def write_file(path, content):
+    r = subprocess.run(ssh_cmd() + [f"cd {WORK} && mkdir -p \"$(dirname -- {_q(path)})\" && "
+                                    f"cat > {_q(path)}"],
+                       input=content, capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stderr
+
+
+def _q(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def copy_out(dest):
+    """Copies the AI's work folder to dest on this computer."""
+    os.makedirs(dest, exist_ok=True)
+    ssh = " ".join(_q(a) for a in ssh_cmd()[:-1])
+    r = subprocess.run(["bash", "-c", f"{ssh} {USER}@127.0.0.1 'tar -C {WORK} -cf - .' | "
+                        f"tar -C {_q(dest)} -xf - --no-same-owner"],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode:
+        raise VmError("Copying failed: " + r.stderr.strip())
+
+
+def terminal_command():
+    """A terminal window logged into the AI's computer (for curious people)."""
+    ssh = ssh_cmd()
+    for term, args in (("konsole", ["-e"]), ("gnome-terminal", ["--"]), ("kgx", ["--"]),
+                       ("xfce4-terminal", ["-x"]), ("alacritty", ["-e"]), ("kitty", []),
+                       ("xterm", ["-e"])):
+        if shutil.which(term):
+            return [term, *args, *ssh]
+    return None
+
+
+def stop():
+    if port() and running():
+        subprocess.run(ssh_cmd() + ["sudo poweroff"], capture_output=True, timeout=20)
+        for _ in range(40):
+            if not running():
+                break
+            time.sleep(0.5)
+    for name in ("qemu.pid", "passt.pid"):
+        pid = _pid(name)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass

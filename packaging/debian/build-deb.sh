@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# Builds Local AI's .deb (Debian, Ubuntu) into out/.  Usage: build-deb.sh VERSION
+set -euo pipefail
+version=$1
+root=$(mktemp -d)
+chmod 755 "$root"
+packaging/install.sh "$root" "$version"
+install -Dm644 LICENSE "$root/usr/share/doc/mcos-local-ai/copyright"
+mkdir -p "$root/DEBIAN"
+cat > "$root/DEBIAN/control" <<CONTROL
+Package: mcos-local-ai
+Version: $version-1
+Architecture: all
+Maintainer: MC OS <noreply@github.com>
+Depends: python3, python3-pyqt6, polkitd | policykit-1, tar, zstd
+Recommends: qemu-system-x86, qemu-utils, passt, xorriso, openssh-client
+Section: utils
+Priority: optional
+Homepage: https://github.com/MCOperatingSystem/local-ai
+Description: The best AI model your computer can run, picked for you
+ Answer a few questions (chat, coding, writing...) and Local AI picks the best
+ AI model from Hugging Face that runs well on this computer and runs it with
+ Ollama. It refuses models that would run badly. The coding helper gets its own
+ isolated Linux virtual machine.
+CONTROL
+{ echo '#!/bin/sh'; cat packaging/blocked-check.sh; echo 'exit 0'; } > "$root/DEBIAN/preinst"
+chmod 755 "$root/DEBIAN/preinst"
+mkdir -p out
+dpkg-deb --root-owner-group --build "$root" "out/mcos-local-ai_${version}-1_all.deb"
+rm -rf "$root"
