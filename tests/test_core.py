@@ -237,6 +237,41 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.b.handle("/v1/act", {"session": sid})[0], 503)
 
 
+class Profiles(unittest.TestCase):
+    def setUp(self):
+        config.save({})
+
+    def test_old_single_setup_becomes_a_profile(self):
+        config.save({"use": "learning", "ollama_name": "hf.co/a/b:Q4_K_M", "model_label": "B",
+                     "pulled": ["hf.co/a/b:Q4_K_M"]})
+        ps = config.profiles()
+        self.assertEqual([(p["id"], p["name"], p["use"]) for p in ps], [("p1", "Homework", "learning")])
+        self.assertEqual(config.active()["ollama_name"], "hf.co/a/b:Q4_K_M")
+
+    def test_several_profiles(self):
+        a = config.save_profile({"use": "learning", "ollama_name": "m1"})
+        b = config.save_profile({"use": "coding", "ollama_name": "m2"})
+        c = config.save_profile({"use": "learning", "ollama_name": "m3"})
+        self.assertEqual([p["name"] for p in config.profiles()], ["Homework", "Coding", "Homework 2"])
+        self.assertEqual(config.active()["id"], c["id"])
+        config.set_active(a["id"])
+        self.assertEqual(config.active()["ollama_name"], "m1")
+        # changing a profile's model keeps its name
+        config.save_profile({"ollama_name": "m4", "use": "learning"}, a["id"])
+        self.assertEqual((config.profile(a["id"])["name"], config.profile(a["id"])["ollama_name"]),
+                         ("Homework", "m4"))
+        config.save_chat(b["id"], [{"role": "user", "content": "hi"}], [("you", "hi")])
+        self.assertEqual(config.load_chat(b["id"])[1], [("you", "hi")])
+        config.delete_profile(b["id"])
+        self.assertIsNone(config.profile(b["id"]))
+        self.assertEqual(config.load_chat(b["id"]), ([], []))
+
+    def test_games_use_the_minecraft_profile(self):
+        config.save_profile({"use": "game", "ollama_name": "game-model", "model_label": "G"})
+        config.save_profile({"use": "chat", "ollama_name": "chat-model"})
+        self.assertEqual(bridge.Bridge(chat=None, start=None).model()[0], "game-model")
+
+
 class Block(unittest.TestCase):
     def test_marker(self):
         self.assertFalse(block.blocked())

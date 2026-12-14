@@ -154,8 +154,8 @@ class Bridge:
         self.chat, self.start = chat, start
 
     def model(self):
-        cfg = config.load()
-        return cfg.get("ollama_name"), cfg.get("model_label") or cfg.get("ollama_name")
+        p = config.game_profile() or {}
+        return p.get("ollama_name"), p.get("model_label") or p.get("ollama_name")
 
     def status(self):
         name, label = self.model()
