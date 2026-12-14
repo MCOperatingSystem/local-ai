@@ -7,9 +7,9 @@ import sys
 
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame,
-                             QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-                             QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                             QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+                             QListWidgetItem, QMainWindow, QMenu, QMessageBox, QToolButton, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import agent, block, catalog, config, hardware, ollama, paths, picker, vm
@@ -114,7 +114,8 @@ class Window(QMainWindow):
         self.setWindowTitle("Local AI")
         self.setWindowIcon(QIcon.fromTheme("applications-science"))
         self.resize(980, 720)
-        self.cfg = config.load()
+        self.cfg = config.active()
+        self.editing = None          # profile whose model is being changed (None: a new one)
         self.answers = {}
         self.specs = None
         self.choices, self.refused = [], []
@@ -124,7 +125,7 @@ class Window(QMainWindow):
         if block.blocked():
             self.show_page(page(label("Local AI was removed from this computer", title=True),
                                 label("It was asked to make AI art, which it doesn't do.")))
-        elif self.cfg.get("ollama_name"):
+        elif self.cfg:
             self.open_chat()
         else:
             self.ask_use()
@@ -144,10 +145,21 @@ class Window(QMainWindow):
                  label("Pick one. Local AI then finds the best AI model for this computer and "
                        "sets everything up. The AI runs on this computer: your chats never "
                        "leave it.", muted=True)]
+        if self.editing is None and config.profiles():
+            items[1:1] = [label("This makes a new profile next to the ones you have.",
+                                muted=True)]
         for key, text in picker.USES.items():
             items.append(button(text, lambda _=False, k=key: self.picked_use(k), choice=True,
                                 icon=USE_ICONS.get(key)))
+        if config.profiles():
+            items.append(button("Back to my profiles", self.back_to_chat, icon="go-previous"))
         self.show_page(page(*items))
+
+    def back_to_chat(self):
+        self.editing = None
+        self.cfg = config.active()
+        if self.cfg:
+            self.open_chat()
 
     def picked_use(self, use):
         if use == "art":
@@ -294,9 +306,11 @@ class Window(QMainWindow):
         def done(ok):
             if not ok:
                 return self.checked((self.specs, self.choices, self.refused))
-            self.cfg = config.update(use=self.answers["use"], prefer=self.answers["prefer"],
-                                     ctx=self.answers["ctx"], model_id=c.model["id"],
-                                     ollama_name=name, model_label=c.model["name"])
+            fields = dict(use=self.answers["use"], prefer=self.answers["prefer"],
+                          ctx=self.answers["ctx"], model_id=c.model["id"],
+                          ollama_name=name, model_label=c.model["name"])
+            self.cfg = config.save_profile(fields, self.editing)
+            self.editing = None
             self.open_chat()
 
         w = background(work, done, self.failed, progress)
@@ -311,13 +325,56 @@ class Window(QMainWindow):
 
     def open_chat(self):
         if self.chat_page is not None:
+            self.chat_page.shutdown()
             self.stack.removeWidget(self.chat_page)
             self.chat_page.deleteLater()
         self.chat_page = ChatPage(self, self.cfg)
         self.show_page(self.chat_page)
 
-    def change_model(self):
+    def new_profile(self):
+        self.editing = None
         self.ask_use()
+
+    def change_model(self):
+        """Runs the questions again for the current profile (keeps its name and chat)."""
+        self.editing = self.cfg["id"]
+        self.ask_use()
+
+    def switch_profile(self, pid):
+        if self.cfg and pid == self.cfg["id"]:
+            return
+        config.set_active(pid)
+        self.cfg = config.active()
+        self.open_chat()
+
+    def rename_profile(self):
+        name, ok = QInputDialog.getText(self, "Rename profile", "Name:", text=self.cfg["name"])
+        if ok and name.strip():
+            self.cfg = config.save_profile({"name": name.strip()}, self.cfg["id"])
+            self.open_chat()
+
+    def delete_profile(self):
+        if QMessageBox.question(self, "Local AI", f"Delete the profile \"{self.cfg['name']}\" "
+                                "and its chat? (The model stays downloaded if another profile "
+                                "uses it.)") != QMessageBox.StandardButton.Yes:
+            return
+        gone = self.cfg
+        config.delete_profile(gone["id"])
+        if not any(p.get("ollama_name") == gone.get("ollama_name") for p in config.profiles()):
+            try:
+                ollama.delete(gone["ollama_name"])
+            except ollama.OllamaError:
+                pass
+        self.cfg = config.active()
+        if self.cfg:
+            self.open_chat()
+        else:
+            if self.chat_page is not None:
+                self.chat_page.shutdown()
+                self.stack.removeWidget(self.chat_page)
+                self.chat_page.deleteLater()
+                self.chat_page = None
+            self.ask_use()
 
     # --- AI art: the app leaves ---------------------------------------------------------
 
@@ -363,19 +420,40 @@ class ChatPage(QWidget):
         self.model = cfg["ollama_name"]
         self.ctx = int(cfg.get("ctx") or 8192)
         self.coding = cfg.get("use") == "coding"
-        self.messages = []           # ollama chat history
-        self.shown = []              # (who, markdown) for the view
+        self.pid = cfg["id"]
+        # ollama chat history and (who, markdown) for the view, kept per profile
+        self.messages, self.shown = ([], []) if self.coding else config.load_chat(self.pid)
         self.worker = None
         self.agent = agent.Agent(self.model, self.ctx) if self.coding else None
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
-        top.addWidget(label(f"<b>{cfg.get('model_label', self.model)}</b>"
-                            f" · {picker.USES.get(cfg.get('use'), '')}"), 1)
+        top.addWidget(label("Profile:"))
+        self.profiles = QComboBox()
+        for p in config.profiles():
+            self.profiles.addItem(p["name"], p["id"])
+        self.profiles.setCurrentIndex(max(0, self.profiles.findData(self.pid)))
+        self.profiles.activated.connect(
+            lambda i: win.switch_profile(self.profiles.itemData(i)))
+        top.addWidget(self.profiles)
+        top.addWidget(button("New profile", win.new_profile, icon="list-add"))
+        more = QToolButton()
+        more.setText("Profile options")
+        more.setIcon(QIcon.fromTheme("configure"))
+        more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(more)
+        menu.addAction(QIcon.fromTheme("view-refresh"), "Pick a different model for it",
+                       win.change_model)
+        menu.addAction(QIcon.fromTheme("edit-rename"), "Rename", win.rename_profile)
+        menu.addAction(QIcon.fromTheme("edit-delete"), "Delete", win.delete_profile)
+        more.setMenu(menu)
+        top.addWidget(more)
+        top.addStretch(1)
         top.addWidget(button("New chat", self.new_chat, icon="document-new"))
-        top.addWidget(button("Change what it's for / model", win.change_model,
-                             icon="configure"))
         lay.addLayout(top)
+        lay.addWidget(label(f"{cfg.get('model_label', self.model)} · "
+                            f"{picker.USES.get(cfg.get('use'), '')}", muted=True))
 
         if self.coding:
             box = QFrame()
@@ -493,6 +571,8 @@ class ChatPage(QWidget):
         self.messages, self.shown = [], []
         if self.coding:
             self.agent = agent.Agent(self.model, self.ctx)
+        else:
+            config.save_chat(self.pid, [], [])
         self.render()
 
     def send(self):
@@ -523,6 +603,7 @@ class ChatPage(QWidget):
 
         def done(_):
             self.messages.append({"role": "assistant", "content": self.shown[-1][1]})
+            config.save_chat(self.pid, self.messages, self.shown)
             self.worker = None
             self.set_busy(False)
             self.render()

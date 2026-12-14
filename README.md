@@ -9,6 +9,10 @@ Run a good AI model on your own computer without knowing anything about AI model
    and picks the best model from Hugging Face that runs **well** here. Models that would be
    too big or too slow are shown greyed out with the reason, and can't be downloaded.
 
+You can make several **profiles** (e.g. Homework, Coding, Minecraft), each with its own model
+and its own saved chat, and switch between them at the top of the window. Games use the
+Minecraft profile if there is one.
+
 Models run with [Ollama](https://ollama.com): the system's one if it's installed, otherwise
 Local AI downloads Ollama's official Linux build into its own folder. Your chats never leave
 your computer.

@@ -38,3 +38,101 @@ def remember_model(name):
     if name not in pulled:
         pulled.append(name)
     save(data)
+
+
+# --- profiles: several setups side by side (Homework, Coding, Minecraft, ...) ---------------
+
+PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label")
+DEFAULT_NAMES = {"chat": "Chat", "coding": "Coding", "writing": "Writing",
+                 "learning": "Homework", "game": "Minecraft"}
+
+
+def _migrate(data):
+    """Version 0.0.1 kept one setup at the top level: that becomes the first profile."""
+    if "profiles" not in data and data.get("ollama_name"):
+        p = {k: data.pop(k) for k in PROFILE_KEYS if k in data}
+        p["id"] = "p1"
+        p["name"] = DEFAULT_NAMES.get(p.get("use"), "My AI")
+        data["profiles"], data["active"] = [p], "p1"
+    data.setdefault("profiles", [])
+    return data
+
+
+def profiles():
+    return _migrate(load())["profiles"]
+
+
+def profile(pid):
+    return next((p for p in profiles() if p["id"] == pid), None)
+
+
+def active():
+    data = _migrate(load())
+    ps = data["profiles"]
+    return next((p for p in ps if p["id"] == data.get("active")), ps[0] if ps else None)
+
+
+def game_profile():
+    """The profile games (the Minecraft AI mod) use: a Minecraft one, else the active one."""
+    return next((p for p in profiles() if p.get("use") == "game"), None) or active()
+
+
+def save_profile(fields, pid=None):
+    """Updates profile pid, or adds a new one; it becomes the active profile."""
+    data = _migrate(load())
+    ps = data["profiles"]
+    p = next((x for x in ps if x["id"] == pid), None) if pid else None
+    if p is None:
+        n = 1
+        while any(x["id"] == f"p{n}" for x in ps):
+            n += 1
+        base = DEFAULT_NAMES.get(fields.get("use"), "My AI")
+        name, i = base, 2
+        while any(x.get("name") == name for x in ps):
+            name, i = f"{base} {i}", i + 1
+        p = {"id": f"p{n}", "name": name}
+        ps.append(p)
+    p.update({k: v for k, v in fields.items() if k in PROFILE_KEYS or k == "name"})
+    data["active"] = p["id"]
+    save(data)
+    return p
+
+
+def set_active(pid):
+    data = _migrate(load())
+    if any(p["id"] == pid for p in data["profiles"]):
+        data["active"] = pid
+        save(data)
+
+
+def delete_profile(pid):
+    data = _migrate(load())
+    data["profiles"] = [p for p in data["profiles"] if p["id"] != pid]
+    if data.get("active") == pid:
+        data["active"] = data["profiles"][0]["id"] if data["profiles"] else None
+    save(data)
+    try:
+        os.remove(chat_file(pid))
+    except OSError:
+        pass
+
+
+def chat_file(pid):
+    return os.path.join(paths.chats(), f"{pid}.json")
+
+
+def load_chat(pid):
+    try:
+        with open(chat_file(pid)) as f:
+            data = json.load(f)
+        return data.get("messages", []), [tuple(x) for x in data.get("shown", [])]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return [], []
+
+
+def save_chat(pid, messages, shown):
+    os.makedirs(paths.chats(), exist_ok=True)
+    tmp = chat_file(pid) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"messages": messages, "shown": shown}, f)
+    os.replace(tmp, chat_file(pid))
