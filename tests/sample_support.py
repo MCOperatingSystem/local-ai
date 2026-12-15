@@ -44,7 +44,13 @@ for text in MESSAGES:
             "options": {"num_ctx": 8192, "num_predict": 700, "temperature": 0.7}}
     if "gpt-oss" in name:
         body["think"] = "low"
-    reply = ollama.call("/api/chat", body, timeout=1800).get("message", {}).get("content", "")
+    res = ollama.call("/api/chat", body, timeout=1800)
+    msg = res.get("message", {})
+    reply = msg.get("content", "")
+    if not reply.strip():   # show why it's empty (used up on thinking? stopped early?)
+        reply = (f"(empty: done_reason={res.get('done_reason')}, eval_count={res.get('eval_count')}, "
+                 f"thinking={len(msg.get('thinking') or '')} chars: "
+                 f"{(msg.get('thinking') or '')[:300]!r})")
     out.append(f"**Them:** {text}\n\n**AI** ({time.time() - t:.0f} s):\n\n{reply.strip()}\n\n---\n")
     print(out[-1], flush=True)
 
