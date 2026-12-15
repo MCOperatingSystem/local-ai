@@ -8,6 +8,7 @@ import shutil
 import numpy as np
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -15,8 +16,8 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (block, brain, bridge, catalog, config, fit, hardware, local_agent,  # noqa: E402
-                           picker, secure, support)
+from mcos_local_ai import (block, brain, bridge, catalog, cleanup, config, diagnostics, fit, hardware, local_agent,  # noqa: E402
+                           paths, picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -426,6 +427,78 @@ class LocalCoding(unittest.TestCase):
     def test_picks_a_coding_model(self):
         good, _ = picker.rank(models(), specs(ram=32, vram=12), "coding_local")
         self.assertGreaterEqual(good[0].model["uses"]["coding"], 60)
+
+
+class CrashDiagnostics(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.game = os.path.join(self.home, ".local", "share", "PrismLauncher", "instances",
+                                 "Survival", ".minecraft")
+        os.makedirs(os.path.join(self.game, "crash-reports"))
+        os.makedirs(os.path.join(self.game, "logs"))
+        config.save({})
+        os.environ["XDG_DATA_HOME"] = os.path.join(self.home, ".local", "share")
+        shutil.rmtree(os.path.join(paths.root(), "diagnostics"), ignore_errors=True)
+
+    def tearDown(self):
+        os.environ.pop("XDG_DATA_HOME", None)
+
+    def write(self, rel, text, age=60):
+        p = os.path.join(self.game, rel)
+        with open(p, "w") as f:
+            f.write(text)
+        t = time.time() - age
+        os.utime(p, (t, t))
+        return p
+
+    def test_off_by_default_and_only_new_crashes(self):
+        old = self.write("crash-reports/crash-old.txt", "---- Minecraft Crash Report ----")
+        asked, shown = [], []
+        chat = lambda name, msgs, **k: asked.append((name, msgs)) or {"content": "Remove X."}
+        self.assertEqual(diagnostics.check_once(self.home, chat, lambda *a: shown.append(a)), [])
+        diagnostics.turn_on("hf.co/small:Q4", "Small")
+        self.assertEqual(diagnostics.check_once(self.home, chat, lambda *a: shown.append(a)), [])
+        new = self.write("crash-reports/crash-new.txt",
+                         "---- Minecraft Crash Report ----\nDescription: Mixin apply failed\n"
+                         "Caused by: mod sodium needs fabric-api")
+        got = diagnostics.check_once(self.home, chat, lambda *a: shown.append(a))
+        self.assertEqual([e["file"] for e in got], [new])
+        self.assertEqual(got[0]["instance"], "Survival")
+        self.assertIn("Caused by: mod sodium", asked[0][1][1]["content"])
+        self.assertEqual(shown[0][1], "Remove X.")
+        self.assertEqual(diagnostics.history()[0]["fix"], "Remove X.")
+        self.assertEqual(diagnostics.check_once(self.home, chat, lambda *a: None), [])  # once
+        self.assertNotIn(old, [e["file"] for e in diagnostics.history()])
+
+    def test_latest_log_only_when_it_crashed(self):
+        self.assertFalse(diagnostics.log_crashed("[Render thread/INFO]: Stopping!"))
+        self.assertTrue(diagnostics.log_crashed("x\nException in thread \"main\" java.lang.X"))
+        self.assertFalse(diagnostics.log_crashed("#@!@# Game crashed! Crash report saved to: x"))
+
+    def test_turn_off(self):
+        diagnostics.turn_on("m", "M")
+        diagnostics.turn_off()
+        self.assertIsNone(diagnostics.model())
+
+    def test_only_small_models_offered(self):
+        models = catalog.bundled_models() if hasattr(catalog, "bundled_models") else json.load(
+            open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")))["models"]
+        specs = Specs(32 * GB, 28 * GB, "cpu", 16, gpus=[Gpu("big", 24 * GB, "nvidia", True)],
+                      disk_free=500 * GB)
+
+        class R:
+            def __init__(self, m):
+                self.model, self.size, self.ollama_name = m, catalog.estimated_size(m), "x"
+        got = picker.diagnostics_choices(models, specs, resolve=R)
+        self.assertTrue(got)
+        self.assertTrue(all(c.model["params_b"] <= picker.DIAG_MAX_PARAMS for c in got))
+
+    def test_cleanup_keeps_the_diagnostics_model(self):
+        diagnostics.turn_on("hf.co/small:Q4", "Small")
+        old = "2020-01-01T00:00:00Z"
+        found = cleanup.candidates(models=[{"name": "hf.co/small:Q4", "modified_at": old},
+                                           {"name": "other", "modified_at": old}])
+        self.assertEqual([n for n, _, _ in found], ["other"])
 
 
 class SeveralBrains(unittest.TestCase):

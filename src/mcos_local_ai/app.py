@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialo
 import shutil
 import threading
 
-from . import (agent, block, brain, catalog, cleanup, config, hardware, local_agent, ollama, paths, picker,
+from . import (agent, block, brain, catalog, cleanup, config, diagnostics, hardware, local_agent, ollama, paths, picker,
                secure, support, vm)
 from .hardware import GB
 
@@ -464,6 +464,7 @@ class Window(QMainWindow):
         config.delete_profile(gone["id"])
         still = {n for p in config.profiles()
                  for n in (p.get("ollama_name"), p.get("helper_ollama_name")) if n}
+        still |= {n for n in [(diagnostics.model() or (None,))[0]] if n}
         for n in {gone.get("ollama_name"), gone.get("helper_ollama_name")} - still - {None}:
             try:
                 ollama.delete(n)
@@ -524,6 +525,8 @@ def profile_bar(win, pid, change_model=True):
     menu.addAction(QIcon.fromTheme("edit-rename"), "Rename", win.rename_profile)
     menu.addAction(QIcon.fromTheme("edit-delete"), "Delete", win.delete_profile)
     menu.addSeparator()
+    menu.addAction(QIcon.fromTheme("tools-report-bug"), "Minecraft crash diagnostics…",
+                   lambda: DiagnosticsDialog(win).exec())
     menu.addAction(QIcon.fromTheme("edit-clear-all"), "Clean up disk…", win.cleanup)
     more.setMenu(menu)
     top.addWidget(more)
@@ -684,6 +687,114 @@ class BrainPage(QWidget):
 
     def shutdown(self):
         self.timer.stop()
+
+
+class DiagnosticsDialog(QDialog):
+    """Off by default. Turning it on downloads a small model; then every new Minecraft crash
+    gets a desktop notification saying what broke and how to fix it."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.setWindowTitle("Minecraft crash diagnostics")
+        self.resize(640, 520)
+        self.lay = QVBoxLayout(self)
+        self.lay.addWidget(label("Minecraft crash diagnostics", title=True))
+        self.lay.addWidget(label(
+            "When Minecraft crashes, a small AI on this computer reads the crash report and "
+            "a notification tells you what broke and how to fix it. It works in the background, "
+            "also when this window is closed. Off until you pick a model for it."))
+        self.state = label("")
+        self.lay.addWidget(self.state)
+        self.row = QHBoxLayout()
+        self.lay.addLayout(self.row)
+        self.lay.addWidget(label("Recent crashes", title=True))
+        self.recent = QListWidget()
+        self.recent.setWordWrap(True)
+        self.recent.itemDoubleClicked.connect(self.open_file)
+        self.lay.addWidget(self.recent, 1)
+        self.lay.addWidget(label("Double-click a crash to open its report.", muted=True))
+        self.choices = []
+        self.show_state()
+
+    def clear_row(self):
+        while self.row.count():
+            w = self.row.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+
+    def show_state(self):
+        self.clear_row()
+        m = diagnostics.model()
+        if m:
+            self.state.setText(f"🟢 On: {m[1]} reads new crashes.")
+            self.row.addWidget(button("Turn off", self.off, icon="media-playback-stop"))
+            self.row.addStretch(1)
+        else:
+            self.state.setText("⚪ Off. Looking for a small model that runs well here…")
+            background(self.find, self.found, self.failed)
+        self.recent.clear()
+        import datetime
+        for e in diagnostics.history():
+            when = datetime.datetime.fromtimestamp(e["time"]).strftime("%b %d %H:%M")
+            it = QListWidgetItem(f"{when} · {e['instance']}\n{e['fix']}")
+            it.setData(Qt.ItemDataRole.UserRole, e["file"])
+            self.recent.addItem(it)
+        if not self.recent.count():
+            self.recent.addItem("No crashes looked at yet.")
+
+    def find(self, w):
+        return picker.diagnostics_choices(catalog.load(), hardware.detect(paths.root()))
+
+    def found(self, choices):
+        self.clear_row()
+        self.choices = choices
+        if not choices:
+            self.state.setText("⚪ Off. No small model runs well enough on this computer.")
+            return
+        self.state.setText("⚪ Off. Pick a model to turn it on:")
+        self.pick = QComboBox()
+        for c in choices:
+            self.pick.addItem(f"{c.model['name']} ({c.size / GB:.1f} GB download, "
+                              f"{c.fit.label.lower()})")
+        self.row.addWidget(self.pick, 1)
+        self.row.addWidget(button("Turn on", self.on, primary=True, icon="media-playback-start"))
+
+    def failed(self, msg):
+        self.state.setText(f"Something went wrong: {msg}")
+
+    def on(self):
+        c = self.choices[self.pick.currentIndex()]
+        name = c.model.get("ollama") or c.resolved.ollama_name
+        self.clear_row()
+        self.state.setText(f"Downloading {c.model['name']}…")
+
+        def work(w):
+            ollama.start(lambda t: w.progress.emit(t))
+            if not ollama.pull(name, lambda d, t, st: w.progress.emit(
+                    f"Downloading {c.model['name']}: {d / GB:.1f} of {t / GB:.1f} GB" if t
+                    else st)):
+                raise ollama.OllamaError("The download stopped. Try again.")
+            config.remember_model(name)
+            return name
+
+        def done(_):
+            diagnostics.turn_on(name, c.model["name"])
+            self.show_state()
+            self.state.setText(f"🟢 On: {c.model['name']} reads new crashes. Older crashes "
+                               "are left alone.")
+
+        background(work, done, self.failed, self.state.setText)
+
+    def off(self):
+        diagnostics.turn_off()
+        self.show_state()
+        self.state.setText("⚪ Off. The model stays downloaded until you clean up the disk.")
+
+    def open_file(self, item):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path:
+            subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
 
 
 class MessageBox(QPlainTextEdit):
