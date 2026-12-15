@@ -668,7 +668,7 @@ class ChatPage(QWidget):
         else:
             self.messages, self.shown = config.load_chat(self.pid)
         if self.private:
-            self.messages = [{"role": "system", "content": support.SYSTEM}]
+            self.messages = [{"role": "system", "content": support.system_for(self.model)}]
         self.worker = None
         self.agent = self.make_agent() if self.coding else None
 
@@ -838,7 +838,7 @@ class ChatPage(QWidget):
 
     def load_private(self, data):
         msgs = data.get("messages") or []
-        self.messages = [{"role": "system", "content": support.SYSTEM}] + \
+        self.messages = [{"role": "system", "content": support.system_for(self.model)}] + \
             [m for m in msgs if m.get("role") != "system"]
         self.shown = [tuple(x) for x in data.get("shown") or []]
         self.render()
@@ -956,7 +956,7 @@ class ChatPage(QWidget):
         if self.coding:
             self.agent = self.make_agent()
         elif self.private:
-            self.messages = [{"role": "system", "content": support.SYSTEM}]
+            self.messages = [{"role": "system", "content": support.system_for(self.model)}]
         self.save_chat()
         self.render()
 

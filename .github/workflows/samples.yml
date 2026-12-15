@@ -5,24 +5,25 @@ name: Private talk samples
 
 on:
   pull_request:
-    paths: ["src/mcos_local_ai/support.py", "tests/sample_support.py"]
+    paths: ["src/mcos_local_ai/support.py", "tests/sample_support.py", ".github/workflows/samples.yml"]
   workflow_dispatch:
 
 jobs:
   samples:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        model: [gemma-4-e2b, gemma-4-e4b, qwen3-4b-2507, gpt-oss-20b]
+        model: [gemma-4-e2b, gemma-4-e4b, qwen3-4b-2507, gemma-4-12b, gpt-oss-20b]
+        part: [0, 1, 2]
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tests/sample_support.py ${{ matrix.model }}
+      - run: python3 tests/sample_support.py ${{ matrix.model }} ${{ matrix.part }} 3
         env:
-          SAMPLES_OUT: samples-${{ matrix.model }}.md
+          SAMPLES_OUT: samples-${{ matrix.model }}-${{ matrix.part }}.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: private-talk-samples-${{ matrix.model }}
+          name: private-talk-samples-${{ matrix.model }}-${{ matrix.part }}
           path: samples-*.md

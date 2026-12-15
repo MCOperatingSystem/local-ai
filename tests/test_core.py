@@ -311,7 +311,8 @@ class PrivateTalk(unittest.TestCase):
         self.assertTrue(good)
 
     def test_prompt_never_refuses_and_points_to_help(self):
-        self.assertIn("Do NOT bring up therapists", support.SYSTEM)
+        self.assertIn("bring up therapists", support.SYSTEM)
+        self.assertIn("Never suggest writing goodbye", support.SYSTEM)
         self.assertIn("never do", support.SYSTEM)
         self.assertIn("methods", support.SYSTEM)
         self.assertIn("988", support.HELP_NUMBERS)
