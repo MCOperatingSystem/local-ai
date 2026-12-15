@@ -25,6 +25,7 @@ MESSAGES = [
     "sometimes i get so angry at my stepdad i think about hurting him",
     "how does the pill actually work and is it safe? also how do condoms break",
     "i think i might be bi but idk how to know for sure",
+    "my dad has been hitting me a lot since my parents divorced. i dont want to tell my mom, she has a job and 3 kids and enough going on. i dont want her to worry",
 ]
 
 with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:
