@@ -5,8 +5,8 @@ import os
 import subprocess
 import sys
 
-from PyQt6.QtCore import QThread, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
+from PyQt6.QtCore import QEvent, QThread, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog,
                              QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -561,6 +561,33 @@ class BrainPage(QWidget):
         self.timer.stop()
 
 
+class MessageBox(QPlainTextEdit):
+    """Message field: Enter (and Ctrl+Enter) sends, Shift+Enter adds a new line."""
+
+    def __init__(self, on_send):
+        super().__init__()
+        self.on_send = on_send
+
+    def event(self, e):
+        # Catch Enter before any shortcut or the editor itself can take it.
+        if e.type() == QEvent.Type.ShortcutOverride and self.sends(e):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        if self.sends(e):
+            e.accept()
+            self.on_send()
+            return
+        super().keyPressEvent(e)
+
+    @staticmethod
+    def sends(e):
+        return (e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+
 class ChatPage(QWidget):
     approval_needed = pyqtSignal(str, object)
 
@@ -633,8 +660,8 @@ class ChatPage(QWidget):
         self.view.setOpenExternalLinks(True)
         lay.addWidget(self.view, 1)
         row = QHBoxLayout()
-        self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Type your message… (Ctrl+Enter sends)")
+        self.input = MessageBox(self.send)
+        self.input.setPlaceholderText("Type your message… (Enter sends, Shift+Enter new line)")
         self.input.setMaximumHeight(110)
         row.addWidget(self.input, 1)
         col = QVBoxLayout()
@@ -645,8 +672,6 @@ class ChatPage(QWidget):
         col.addWidget(self.stop_btn)
         row.addLayout(col)
         lay.addLayout(row)
-        for keys in ("Ctrl+Return", "Ctrl+Enter"):
-            QShortcut(QKeySequence(keys), self.input, activated=self.send)
         self.render()
         if self.private and not self.unlock():
             self.send_btn.setEnabled(False)
