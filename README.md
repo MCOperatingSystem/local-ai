@@ -13,8 +13,13 @@ You can make several **profiles** (e.g. Homework, Coding, Minecraft), each with 
 and its own saved chat, and switch between them at the top of the window. Games use the
 Minecraft profile if there is one.
 
-Models run with [Ollama](https://ollama.com): the system's one if it's installed, otherwise
-Local AI downloads Ollama's official Linux build into its own folder. Your chats never leave
+Models run with [Ollama](https://ollama.com): Local AI always uses its own copy of Ollama's
+official Linux build (in its own folder, port 11435) with CUDA, ROCm (AMD) and Vulkan switched
+on, because distribution packages are often built without graphics card support. If a model
+still lands on the processor, the chat says so.
+
+**Clean up disk…** (in Profile options) deletes downloaded models that weren't used for a week
+or more, after showing the list. Learned brains are never deleted. Your chats never leave
 your computer.
 
 ## How "runs well" is decided
@@ -64,17 +69,23 @@ suicide or self-harm comes up. It is not a replacement for a therapist or doctor
 
 A small user service (`mcos-local-ai-bridge`, on at login) answers on
 `http://127.0.0.1:11450` (also written to `~/.local/share/mcos-local-ai/bridge.json`).
-Games declare their actions, send what they see, get actions back and report points. In
-watch mode the AI only watches the player and learns from the points. Every step is logged
-under `~/.local/share/mcos-local-ai/training/<game>/` and turned into lessons (which actions
-won or lost points) that go into later prompts. API: see [`bridge.py`](src/mcos_local_ai/bridge.py).
+Games declare their actions, send what they see, get actions back and report points. API: see
+[`bridge.py`](src/mcos_local_ai/bridge.py).
 
-## AI art
+The **Minecraft** profile is not a downloaded model: it's an empty neural network (the
+"brain", [`brain.py`](src/mcos_local_ai/brain.py)) that learns only from the mod's points, with
+advantage actor-critic. It learns while it plays, and in watch mode from what the player does
+and the points that follow (getting hit after an action teaches "don't", not "copy"). It's tiny
+and trains on the processor; its size follows the computer's memory. Export and import it as
+an `.npz` file from its page.
 
-Local AI doesn't make AI art and never downloads image models. Picking "Make pictures"
-shows a warning, and if you continue, Local AI uninstalls itself and writes
-`/var/lib/mcos-blocked/local-ai`. With that file there, its packages refuse to install, the
-app refuses to run and the MCOS Store doesn't list it. Nothing else on the computer is touched.
+## "AI art"
+
+Local AI doesn't make "AI art" and never downloads image models. Picking "Make pictures"
+uninstalls Local AI and writes `/var/lib/mcos-blocked/local-ai` (the system asks for the
+password, as for any uninstall). With that file there, its packages refuse to install, the
+app refuses to run and the MCOS Store doesn't list it (Advanced mode can install it again,
+for testing). Nothing else on the computer is touched.
 
 ## Packages
 

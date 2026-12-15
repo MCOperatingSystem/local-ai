@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from PyQt6.QtCore import QThread, Qt, pyqtSignal
+from PyQt6.QtCore import QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog,
@@ -13,9 +13,10 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialo
                              QListWidgetItem, QMainWindow, QMenu, QMessageBox, QToolButton, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
+import shutil
 import threading
 
-from . import (agent, block, catalog, config, hardware, local_agent, ollama, paths, picker,
+from . import (agent, block, brain, catalog, cleanup, config, hardware, local_agent, ollama, paths, picker,
                secure, support, vm)
 from .hardware import GB
 
@@ -129,7 +130,7 @@ class Window(QMainWindow):
         self.chat_page = None
         if block.blocked():
             self.show_page(page(label("Local AI was removed from this computer", title=True),
-                                label("It was asked to make AI art, which it doesn't do.")))
+                                label('It was asked to make "AI art", which it doesn\'t do.')))
         elif self.cfg:
             self.open_chat()
         else:
@@ -169,6 +170,12 @@ class Window(QMainWindow):
     def picked_use(self, use):
         if use == "art":
             return self.art_asked()
+        if use == "game":
+            # an empty model that learns from points: nothing to download
+            self.cfg = config.save_profile({"use": "game", "engine": "brain",
+                                            "model_label": "Minecraft brain"}, self.editing)
+            self.editing = None
+            return self.open_chat()
         self.answers = {"use": use}
         if use in ("coding", "coding_local", "game", "support"):
             self.answers["ctx"] = 8192 if use == "game" else 16384
@@ -348,7 +355,8 @@ class Window(QMainWindow):
             self.chat_page.shutdown()
             self.stack.removeWidget(self.chat_page)
             self.chat_page.deleteLater()
-        self.chat_page = ChatPage(self, self.cfg)
+        page_cls = BrainPage if self.cfg.get("engine") == "brain" else ChatPage
+        self.chat_page = page_cls(self, self.cfg)
         self.show_page(self.chat_page)
 
     def new_profile(self):
@@ -366,6 +374,28 @@ class Window(QMainWindow):
         config.set_active(pid)
         self.cfg = config.active()
         self.open_chat()
+
+    def cleanup(self):
+        try:
+            ollama.start()
+            found = cleanup.candidates()
+        except ollama.OllamaError as e:
+            return QMessageBox.warning(self, "Local AI", str(e))
+        if not found:
+            return QMessageBox.information(self, "Local AI", "Nothing to clean up: every "
+                                           "downloaded model was used in the last week.")
+        total = sum(size for _, size, _ in found)
+        lines = "\n".join(f"• {n} ({size / GB:.1f} GB, unused for {days} days)"
+                          for n, size, days in found)
+        if QMessageBox.question(
+                self, "Clean up disk", f"These downloaded models weren't used for a week or "
+                f"more:\n\n{lines}\n\nDelete them and free {total / GB:.1f} GB? A profile "
+                "that uses one downloads it again when you open it. Brains that learned "
+                "something are never deleted.") != QMessageBox.StandardButton.Yes:
+            return
+        gone, freed = cleanup.clean(found)
+        QMessageBox.information(self, "Local AI", f"Freed {freed / GB:.1f} GB "
+                                f"({len(gone)} model{'s' if len(gone) != 1 else ''}).")
 
     def rename_profile(self):
         name, ok = QInputDialog.getText(self, "Rename profile", "Name:", text=self.cfg["name"])
@@ -398,34 +428,12 @@ class Window(QMainWindow):
                 self.chat_page = None
             self.ask_use()
 
-    # --- AI art: the app leaves ---------------------------------------------------------
+    # --- "AI art": the app leaves -------------------------------------------------------
 
     def art_asked(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Local AI doesn't make AI art")
-        lay = QVBoxLayout(dlg)
-        lay.addWidget(label("Local AI doesn't make AI art", title=True))
-        lay.addWidget(label(
-            "If you continue, Local AI uninstalls itself right now and blocks itself from "
-            "being installed on this computer again (also from the MCOS Store).\n\n"
-            "Only Local AI is removed. Nothing else on this computer is changed."))
-        size = block.data_size()
-        wipe = QCheckBox(f"Also delete the AI models Local AI downloaded ({size / GB:.1f} GB)")
-        wipe.setChecked(True)
-        lay.addWidget(wipe)
-        bb = QDialogButtonBox()
-        back = bb.addButton("Go back", QDialogButtonBox.ButtonRole.RejectRole)
-        go = bb.addButton("Uninstall Local AI for good",
-                          QDialogButtonBox.ButtonRole.DestructiveRole)
-        go.setProperty("danger", True)
-        back.setDefault(True)
-        back.clicked.connect(dlg.reject)
-        go.clicked.connect(dlg.accept)
-        lay.addWidget(bb)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        ok, msg = block.uninstall(delete_data=wipe.isChecked())
-        QMessageBox.information(self, "Local AI", msg)
+        """The person's rule: picking "AI art" quietly uninstalls Local AI and blocks it from
+        this computer. Only Local AI's own package and folder are touched."""
+        ok, _ = block.uninstall(delete_data=True)
         if ok:
             QApplication.quit()
 
@@ -433,6 +441,124 @@ class Window(QMainWindow):
         if self.chat_page is not None:
             self.chat_page.shutdown()
         super().closeEvent(ev)
+
+
+def profile_bar(win, pid, change_model=True):
+    """Profile: [dropdown] [New profile] [Profile options] ... (shared by the pages)."""
+    top = QHBoxLayout()
+    top.addWidget(label("Profile:"))
+    combo = QComboBox()
+    for p in config.profiles():
+        combo.addItem(p["name"], p["id"])
+    combo.setCurrentIndex(max(0, combo.findData(pid)))
+    combo.activated.connect(lambda i: win.switch_profile(combo.itemData(i)))
+    top.addWidget(combo)
+    top.addWidget(button("New profile", win.new_profile, icon="list-add"))
+    more = QToolButton()
+    more.setText("Profile options")
+    more.setIcon(QIcon.fromTheme("configure"))
+    more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    menu = QMenu(more)
+    if change_model:
+        menu.addAction(QIcon.fromTheme("view-refresh"), "Pick a different model for it",
+                       win.change_model)
+    menu.addAction(QIcon.fromTheme("edit-rename"), "Rename", win.rename_profile)
+    menu.addAction(QIcon.fromTheme("edit-delete"), "Delete", win.delete_profile)
+    menu.addSeparator()
+    menu.addAction(QIcon.fromTheme("edit-clear-all"), "Clean up disk…", win.cleanup)
+    more.setMenu(menu)
+    top.addWidget(more)
+    top.addStretch(1)
+    top._keep = (combo, more, menu)   # keep the Python wrappers alive
+    return top
+
+
+class BrainPage(QWidget):
+    """The Minecraft profile: an empty model that learns from the game's points."""
+
+    def __init__(self, win, cfg):
+        super().__init__()
+        self.win, self.cfg = win, cfg
+        self.path = brain.brain_path()
+        lay = QVBoxLayout(self)
+        lay.addLayout(profile_bar(win, cfg["id"], change_model=False))
+        lay.addWidget(label("Minecraft brain", title=True))
+        lay.addWidget(label(
+            "This AI starts empty and learns Minecraft only from points: the AI control mod "
+            "gives or takes points for what happens (hits, kills, placed blocks...), and the "
+            "brain slowly learns what earns them. It learns while it plays, and in watch mode "
+            "from what you do and the points that follow. The mod connects by itself."))
+        self.stats = label("", wrap=False)
+        card = QFrame()
+        card.setProperty("card", True)
+        cl = QVBoxLayout(card)
+        cl.addWidget(self.stats)
+        lay.addWidget(card)
+        row = QHBoxLayout()
+        row.addWidget(button("Export brain…", self.export, icon="document-export"))
+        row.addWidget(button("Import brain…", self.import_, icon="document-import"))
+        row.addStretch(1)
+        row.addWidget(button("Start over with an empty brain", self.reset, icon="edit-clear"))
+        lay.addLayout(row)
+        lay.addStretch(1)
+        self.refresh()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(5000)
+
+    def refresh(self):
+        i = brain.info(self.path)
+        if not i:
+            self.stats.setText("Empty brain. Start Minecraft with the AI control mod and it "
+                               "begins learning.")
+            return
+        self.stats.setText(
+            f"Steps learned from: {i.get('steps', 0):,} (of which watched: "
+            f"{i.get('watched', 0):,})\nPoints collected: {i.get('points', 0):g}\n"
+            f"Training rounds: {i.get('updates', 0):,}\nActions it knows: {i.get('actions', 0)}"
+            f"\nSize: {i.get('hidden')} neurons per layer")
+
+    def export(self):
+        if not os.path.exists(self.path):
+            return QMessageBox.information(self, "Local AI", "The brain hasn't learned anything "
+                                           "yet, so there's nothing to export.")
+        dest, _ = QFileDialog.getSaveFileName(
+            self, "Export brain", os.path.expanduser("~/minecraft-brain.npz"),
+            "Local AI brain (*.npz)")
+        if dest:
+            shutil.copyfile(self.path, dest if dest.endswith(".npz") else dest + ".npz")
+
+    def import_(self):
+        src, _ = QFileDialog.getOpenFileName(self, "Import brain", os.path.expanduser("~"),
+                                             "Local AI brain (*.npz)")
+        if not src:
+            return
+        try:
+            brain.Brain.load(src)
+        except brain.BadBrain as e:
+            return QMessageBox.warning(self, "Local AI", str(e))
+        if os.path.exists(self.path) and QMessageBox.question(
+                self, "Local AI", "Replace the current brain with this one? (Export it first "
+                "if you want to keep it.)") != QMessageBox.StandardButton.Yes:
+            return
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        shutil.copyfile(src, self.path)
+        self.refresh()
+
+    def reset(self):
+        if os.path.exists(self.path) and QMessageBox.question(
+                self, "Local AI", "Throw away everything the brain learned and start empty? "
+                "(Export it first if you want to keep it.)") != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            os.remove(self.path)
+        except FileNotFoundError:
+            pass
+        self.refresh()
+
+    def shutdown(self):
+        self.timer.stop()
 
 
 class ChatPage(QWidget):
@@ -462,29 +588,7 @@ class ChatPage(QWidget):
         self.agent = self.make_agent() if self.coding else None
 
         lay = QVBoxLayout(self)
-        top = QHBoxLayout()
-        top.addWidget(label("Profile:"))
-        self.profiles = QComboBox()
-        for p in config.profiles():
-            self.profiles.addItem(p["name"], p["id"])
-        self.profiles.setCurrentIndex(max(0, self.profiles.findData(self.pid)))
-        self.profiles.activated.connect(
-            lambda i: win.switch_profile(self.profiles.itemData(i)))
-        top.addWidget(self.profiles)
-        top.addWidget(button("New profile", win.new_profile, icon="list-add"))
-        more = QToolButton()
-        more.setText("Profile options")
-        more.setIcon(QIcon.fromTheme("configure"))
-        more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(more)
-        menu.addAction(QIcon.fromTheme("view-refresh"), "Pick a different model for it",
-                       win.change_model)
-        menu.addAction(QIcon.fromTheme("edit-rename"), "Rename", win.rename_profile)
-        menu.addAction(QIcon.fromTheme("edit-delete"), "Delete", win.delete_profile)
-        more.setMenu(menu)
-        top.addWidget(more)
-        top.addStretch(1)
+        top = profile_bar(win, self.pid)
         top.addWidget(button("New chat", self.new_chat, icon="document-new"))
         lay.addLayout(top)
         lay.addWidget(label(f"{cfg.get('model_label', self.model)}"
@@ -669,6 +773,7 @@ class ChatPage(QWidget):
 
         def work(w):
             specs = hardware.detect(paths.root())
+            self.gpu = specs.gpu
             amd = bool(specs.gpu and specs.gpu.vendor == "amd")
             ollama.start(lambda s: w.progress.emit(s), amd=amd)
             for n in (self.model, self.cfg.get("helper_ollama_name")):
@@ -707,6 +812,25 @@ class ChatPage(QWidget):
         background(work, done, self.failed, progress)
 
     status_line = ""
+    gpu = None
+    gpu_warned = False
+
+    def check_gpu(self):
+        """After an answer: warn once if the model ended up on the processor."""
+        if self.gpu_warned or self.gpu is None:
+            return
+        share = ollama.gpu_share(self.model)
+        if share is None or share >= 0.5:
+            return
+        self.gpu_warned = True
+        hint = ""
+        if self.gpu.vendor == "nvidia":
+            hint = (" Check that the NVIDIA driver is installed and working (the "
+                    "\"nvidia-smi\" command should show your card), then restart the computer.")
+        self.shown.append(("error", f"The AI is running on the processor ({share:.0%} on "
+                                    f"{self.gpu.name}), so it's slow." + hint +
+                                    " Details: " + os.path.join(paths.root(), "ollama.log")))
+        self.render()
 
     def failed(self, msg):
         self.set_busy(False)
@@ -757,6 +881,7 @@ class ChatPage(QWidget):
             return
         self.input.clear()
         self.shown.append(("you", text))
+        config.touch_model(self.model, self.cfg.get("helper_ollama_name"))
         if self.coding:
             return self.send_coding(text)
         self.messages.append({"role": "user", "content": text})
@@ -785,6 +910,7 @@ class ChatPage(QWidget):
             self.worker = None
             self.set_busy(False)
             self.render()
+            self.check_gpu()
 
         self.worker = background(work, done, self.failed, progress)
         self.set_busy(True, "Thinking…")

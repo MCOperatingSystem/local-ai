@@ -14,6 +14,7 @@ Requires:       polkit
 Requires:       tar
 Requires:       zstd
 Requires:       python3-cryptography
+Requires:       python3-numpy
 # the coding helper's own computer
 Recommends:     qemu-system-x86
 Recommends:     qemu-img
@@ -42,10 +43,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-local-ai.desktop
 
 %pre
 # Shared by the packages' pre-install scripts: Local AI removed itself after being asked for
-# AI art, and must not be installed on this computer again.
+# "AI art", and must not be installed on this computer again.
 if [ -e /var/lib/mcos-blocked/local-ai ]; then
     echo "Local AI can't be installed on this computer: it removed itself after being asked" >&2
-    echo "to make AI art (see /var/lib/mcos-blocked/local-ai)." >&2
+    echo "to make \"AI art\" (see /var/lib/mcos-blocked/local-ai)." >&2
     exit 1
 fi
 

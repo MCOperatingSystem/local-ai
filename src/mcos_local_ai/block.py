@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Local AI doesn't do AI art. Asking for it uninstalls the app and blocks it from coming back.
+"""Local AI doesn't do "AI art". Asking for it uninstalls the app and blocks it from coming back.
 
 Only Local AI's own things are touched: its package (removed by the root helper
 mcos-local-ai-block, which also writes the block marker), its background service and, if the

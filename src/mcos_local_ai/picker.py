@@ -13,9 +13,9 @@ USES = {
     "coding_local": "Write code on this computer (asks you before changing anything)",
     "writing": "Write stories, essays and emails",
     "learning": "Homework and learning",
-    "game": "Let it play Minecraft (with the AI control mod)",
+    "game": "Let it play Minecraft (an empty AI that learns from points)",
     "support": "Talk about how I feel (private and encrypted)",
-    "art": "Make pictures (AI art)",
+    "art": "Make pictures (\"AI art\")",
 }
 
 CONTEXT = {"normal": 8192, "long": 32768}

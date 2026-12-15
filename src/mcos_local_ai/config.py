@@ -43,7 +43,7 @@ def remember_model(name):
 # --- profiles: several setups side by side (Homework, Coding, Minecraft, ...) ---------------
 
 PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label", "folder",
-                "helper_ollama_name", "helper_label")
+                "helper_ollama_name", "helper_label", "engine")
 DEFAULT_NAMES = {"chat": "Chat", "coding": "Coding", "coding_local": "Coding on this PC", "writing": "Writing",
                  "learning": "Homework", "game": "Minecraft",
                  "support": "Private talk"}
@@ -138,3 +138,19 @@ def save_chat(pid, messages, shown):
     with open(tmp, "w") as f:
         json.dump({"messages": messages, "shown": shown}, f)
     os.replace(tmp, chat_file(pid))
+
+
+# --- when each downloaded model was last used (for the disk cleanup) -------------------------
+
+def touch_model(*names):
+    import time
+    data = load()
+    used = data.setdefault("last_used", {})
+    for n in names:
+        if n:
+            used[n] = time.time()
+    save(data)
+
+
+def last_used(name):
+    return load().get("last_used", {}).get(name)

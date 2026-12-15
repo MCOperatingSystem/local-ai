@@ -24,7 +24,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import block, config, ollama, paths
+from . import block, config, hardware, ollama, paths
 
 PORT = int(os.environ.get("MCOS_LOCAL_AI_BRIDGE_PORT", "11450"))
 API = 1
@@ -79,6 +79,8 @@ class Session:
         self.goal = str(body.get("goal") or "")
         self.actions = [a for a in body.get("actions") or [] if isinstance(a, dict) and a.get("name")]
         self.names = {a["name"] for a in self.actions}
+        self.names_ordered = list(dict.fromkeys(a["name"] for a in self.actions))
+        self.trainer = None
         self.score = 0.0
         self.steps = []                 # recent (observation, actions)
         self.last_actions = []
@@ -148,14 +150,53 @@ def parse_actions(message, names):
     return acts[:3], str(data.get("thought") or "")[:200]
 
 
+BRAIN_LABEL = "Minecraft brain (learns from points)"
+
+
 class Bridge:
     def __init__(self, chat=ollama.chat, start=ollama.start):
         self.sessions = {}
         self.chat, self.start = chat, start
+        self.brains = {}          # game -> brain.Brain shared by that game's sessions
+        self.lock = threading.Lock()
 
     def model(self):
         p = config.game_profile() or {}
+        if p.get("engine") == "brain":
+            return "brain", BRAIN_LABEL
         return p.get("ollama_name"), p.get("model_label") or p.get("ollama_name")
+
+    def uses_brain(self):
+        return self.model()[0] == "brain"
+
+    def trainer(self, s, features):
+        """The session's learner, made when its first features arrive."""
+        from . import brain
+        if s.trainer is not None:
+            return s.trainer
+        with self.lock:
+            path = brain.brain_path(training_dir(s.game).rsplit(os.sep, 1)[-1])
+            active = any(x.trainer is not None and x.game == s.game
+                         for x in self.sessions.values())
+            b = self.brains.get(s.game) if active else None
+            if b is None:
+                b = None
+                if os.path.exists(path):
+                    try:
+                        b = brain.Brain.load(path)
+                    except brain.BadBrain:
+                        b = None
+                n = len(features)
+                if b is not None and b.n_in != n:
+                    # the game now sends different numbers: keep the old brain, start a new one
+                    os.replace(path, path.replace(".npz", f"-old-{int(time.time())}.npz"))
+                    b = None
+                if b is None:
+                    b = brain.Brain(n, s.names_ordered,
+                                    brain.hidden_for(hardware.meminfo()[0] or 8 << 30))
+                self.brains[s.game] = b
+            s.trainer = brain.Trainer(b, s.names_ordered, path)
+            return s.trainer
 
     def status(self):
         name, label = self.model()
@@ -177,11 +218,35 @@ class Bridge:
         s = self.sessions.get(str(body.get("session")))
         if s is None:
             return 404, {"error": "unknown session"}
+        if path in ("/v1/act", "/v1/observe") and self.uses_brain() and s.names:
+            obs = body.get("observation")
+            feats = obs.get("features") if isinstance(obs, dict) else None
+            if not isinstance(feats, list) or not feats:
+                return 400, {"error": "The Minecraft brain needs observation.features "
+                                      "(a list of numbers)."}
+            try:
+                tr = self.trainer(s, feats)
+                if path == "/v1/act":
+                    name = tr.act(feats)
+                    acts = [{"name": name, "args": {}}]
+                    s.record(obs, acts, "ai")
+                    return 200, {"actions": acts, "thought": ""}
+                for a in body.get("actions") or []:
+                    if isinstance(a, dict) and a.get("name"):
+                        tr.observe(feats, a["name"])
+                s.record(obs, [a for a in body.get("actions") or [] if isinstance(a, dict)],
+                         str(body.get("actor") or "human"))
+                return 200, {}
+            except ValueError as e:
+                return 400, {"error": str(e)}
         if path == "/v1/act":
             st = self.status()
             if not st["ready"]:
                 return 503, {"error": st["reason"]}
             name, _ = self.model()
+            if time.time() - getattr(self, "_touched", 0) > 3600:
+                self._touched = time.time()
+                config.touch_model(name)
             try:
                 self.start()
                 msg = self.chat(name, s.prompt(body.get("observation")), fmt=SCHEMA,
@@ -200,8 +265,12 @@ class Bridge:
                 points = float(body.get("points", 0))
             except (TypeError, ValueError):
                 return 400, {"error": "points must be a number"}
+            if s.trainer is not None:
+                s.trainer.reward(points)
             return 200, {"score": s.reward(points, str(body.get("event") or ""))}
         if path == "/v1/end":
+            if s.trainer is not None:
+                s.trainer.flush()
             self.sessions.pop(s.id, None)
             return 200, {}
         return 404, {"error": "unknown path"}

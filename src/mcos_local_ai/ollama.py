@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Runs the models with Ollama (https://ollama.com): the system's one if it's installed,
-otherwise Ollama's official Linux build, downloaded into Local AI's own folder."""
+"""Runs the models with Ollama (https://ollama.com): always Local AI's own copy of Ollama's
+official Linux build (in Local AI's folder, on its own port), started with every graphics
+backend switched on. A distribution's Ollama package is often built without graphics card
+support (e.g. Arch's plain "ollama"), which makes models crawl on the processor."""
 
 import json
 import os
@@ -14,7 +16,7 @@ import urllib.request
 
 from . import paths
 
-HOST = os.environ.get("MCOS_OLLAMA_HOST", "127.0.0.1:11434")
+HOST = os.environ.get("MCOS_OLLAMA_HOST", "127.0.0.1:11435")
 API = f"http://{HOST}"
 RELEASE = "https://github.com/ollama/ollama/releases/latest/download/"
 
@@ -33,9 +35,11 @@ def own_dir():
 
 def binary():
     own = os.path.join(own_dir(), "bin", "ollama")
-    if os.access(own, os.X_OK):
-        return own
-    return shutil.which("ollama")
+    return own if os.access(own, os.X_OK) else None
+
+
+def has_rocm():
+    return os.path.isdir(os.path.join(own_dir(), "lib", "ollama", "rocm"))
 
 
 def request(path, body=None, timeout=30, method=None):
@@ -93,13 +97,18 @@ def _extract(archive, dest):
         t.extractall(dest, filter="data")
 
 
-def install(progress=lambda s: None, amd=False):
+def install(progress=lambda s: None, amd=False, only_rocm=False):
     """Downloads Ollama's official Linux build (+ its AMD graphics part when asked)."""
     base = f"ollama-linux-{_arch()}"
     parts = [base] + ([f"{base}-rocm"] if amd and _arch() == "amd64" else [])
+    if only_rocm:
+        parts = parts[1:]
     tmp = own_dir() + ".new"
     shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp)
+    if only_rocm:
+        shutil.copytree(own_dir(), tmp, symlinks=True)
+    else:
+        os.makedirs(tmp)
     for part in parts:
         for ext in (".tar.zst", ".tgz"):
             archive = os.path.join(paths.runtime(), part + ext)
@@ -130,11 +139,13 @@ def start(progress=lambda s: None, amd=False):
     exe = binary()
     if not exe:
         exe = install(progress, amd)
+    elif amd and not has_rocm():
+        exe = install(progress, amd, only_rocm=True)
     progress("Starting the AI runner…")
-    env = dict(os.environ, OLLAMA_HOST=HOST)
-    if exe.startswith(paths.root()):
-        env["OLLAMA_MODELS"] = paths.models()
-        os.makedirs(paths.models(), exist_ok=True)
+    env = dict(os.environ, OLLAMA_HOST=HOST, OLLAMA_MODELS=paths.models(),
+               # Vulkan: graphics cards that CUDA/ROCm don't cover (many AMD and Intel ones)
+               OLLAMA_VULKAN="1", OLLAMA_KEEP_ALIVE="30m")
+    os.makedirs(paths.models(), exist_ok=True)
     os.makedirs(paths.root(), exist_ok=True)
     log = open(os.path.join(paths.root(), "ollama.log"), "ab")
     subprocess.Popen([exe, "serve"], env=env, stdout=log, stderr=log,
@@ -145,6 +156,24 @@ def start(progress=lambda s: None, amd=False):
         time.sleep(0.5)
     raise OllamaError("The AI runner didn't start. See " +
                       os.path.join(paths.root(), "ollama.log"))
+
+
+def gpu_share(model):
+    """How much of a loaded model sits in graphics memory (0..1), or None if not loaded."""
+    try:
+        loaded = call("/api/ps").get("models", [])
+    except OllamaError:
+        return None
+    for m in loaded:
+        if m.get("name") == model or m.get("model") == model:
+            size = m.get("size") or 0
+            return (m.get("size_vram") or 0) / size if size else None
+    return None
+
+
+def model_list():
+    """[{name, size, modified_at}] of the models in Local AI's Ollama."""
+    return call("/api/tags").get("models", [])
 
 
 def installed_models():
