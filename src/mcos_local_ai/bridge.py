@@ -157,7 +157,7 @@ class Bridge:
     def __init__(self, chat=ollama.chat, start=ollama.start):
         self.sessions = {}
         self.chat, self.start = chat, start
-        self.brains = {}          # game -> brain.Brain shared by that game's sessions
+        self.brains = {}          # brain file -> brain.Brain shared by the sessions using it
         self.lock = threading.Lock()
 
     def model(self):
@@ -176,9 +176,9 @@ class Bridge:
             return s.trainer
         with self.lock:
             path = brain.brain_path(training_dir(s.game).rsplit(os.sep, 1)[-1])
-            active = any(x.trainer is not None and x.game == s.game
+            active = any(x.trainer is not None and x.trainer.path == path
                          for x in self.sessions.values())
-            b = self.brains.get(s.game) if active else None
+            b = self.brains.get(path) if active else None
             if b is None:
                 b = None
                 if os.path.exists(path):
@@ -194,7 +194,7 @@ class Bridge:
                 if b is None:
                     b = brain.Brain(n, s.names_ordered,
                                     brain.hidden_for(hardware.meminfo()[0] or 8 << 30))
-                self.brains[s.game] = b
+                self.brains[path] = b
             s.trainer = brain.Trainer(b, s.names_ordered, path)
             return s.trainer
 
