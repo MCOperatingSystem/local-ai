@@ -17,7 +17,7 @@ import shutil
 import threading
 
 from . import (agent, block, brain, catalog, cleanup, config, hardware, local_agent, ollama, paths, picker,
-               secure, support, vm)
+               remote, secure, support, vm)
 from .hardware import GB
 
 STYLE = """
@@ -278,7 +278,8 @@ class Window(QMainWindow):
         spec_box = QFrame()
         spec_box.setProperty("card", True)
         sl = QVBoxLayout(spec_box)
-        sl.addWidget(label("<b>This computer</b>"))
+        sl.addWidget(label(f"<b>{remote.name()} (runs the AI through Server Link)</b>" if remote.active()
+                           else "<b>This computer</b>"))
         for line in self.specs.summary():
             sl.addWidget(label(line, muted=True))
         items = [label("Here's your AI", title=True), spec_box]

@@ -576,3 +576,32 @@ class Block(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HomeServerTest(unittest.TestCase):
+    """Server Link: the models run on a home server when it says so."""
+
+    def test_remote_runner_and_specs(self):
+        import json as _json
+        import tempfile as _tempfile
+        from unittest import mock as _mock
+        from mcos_local_ai import cleanup, hardware, ollama, remote
+        with _tempfile.TemporaryDirectory() as tmp, _mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+            os.environ.pop("MCOS_OLLAMA_HOST", None)
+            self.assertIsNone(remote.active())
+            self.assertEqual(ollama.api(), ollama.API)
+            os.makedirs(os.path.join(tmp, "server-link"))
+            specs = {"ram_total": 64 << 30, "ram_available": 60 << 30, "cpu_name": "Big CPU", "cpu_threads": 32,
+                     "cpu_flags": ["avx2"], "disk_free": 500 << 30, "kvm": True,
+                     "gpus": [{"name": "Big GPU", "vram": 24 << 30, "vendor": "nvidia", "dedicated": True}]}
+            with open(os.path.join(tmp, "server-link", "local-ai.json"), "w") as f:
+                _json.dump({"server": "x", "name": "Attic PC", "host": "127.0.0.1:11436", "specs": specs}, f)
+            self.assertEqual(ollama.api(), "http://127.0.0.1:11436")
+            s = hardware.detect()
+            self.assertEqual((s.vram, s.cpu_name, s.ram_total), (24 << 30, "Big CPU", 64 << 30))
+            self.assertNotEqual(hardware.detect(local=True).cpu_name, "Big CPU")
+            self.assertEqual(cleanup.candidates(), [])  # (the server's models aren't this computer's to clean)
+            with _mock.patch.object(ollama, "running", return_value=None):
+                with self.assertRaises(ollama.OllamaError) as e:
+                    ollama.start()
+            self.assertIn("Attic PC isn't answering", str(e.exception))

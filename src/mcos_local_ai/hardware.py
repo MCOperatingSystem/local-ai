@@ -146,7 +146,19 @@ def _pci_name(dev):
     return ""
 
 
-def detect(disk_path=None):
+def detect_local_kvm():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def detect(disk_path=None, local=False):
+    """What the computer that runs the models has: this one, or the home server when
+    Server Link runs them there (local=True: always this one)."""
+    if not local:
+        from . import remote
+        if remote.active():
+            server = remote.specs()
+            if server:
+                return server
     total, avail = meminfo()
     name, flags = cpuinfo()
     gpus = nvidia_gpus()
@@ -160,4 +172,4 @@ def detect(disk_path=None):
     return Specs(ram_total=total, ram_available=avail, cpu_name=name,
                  cpu_threads=os.cpu_count() or 1, cpu_flags=flags, gpus=gpus,
                  disk_free=shutil.disk_usage(path).free,
-                 kvm=os.access("/dev/kvm", os.R_OK | os.W_OK))
+                 kvm=detect_local_kvm())
