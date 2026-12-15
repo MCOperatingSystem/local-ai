@@ -533,43 +533,87 @@ def profile_bar(win, pid, change_model=True):
 
 
 class BrainPage(QWidget):
-    """The Minecraft profile: an empty model that learns from the game's points."""
+    """The Minecraft profile: empty models ("brains") that learn from the game's points.
+    Several named brains can be kept; the one picked here is the one the game uses."""
 
     def __init__(self, win, cfg):
         super().__init__()
         self.win, self.cfg = win, cfg
-        self.path = brain.brain_path()
         lay = QVBoxLayout(self)
         lay.addLayout(profile_bar(win, cfg["id"], change_model=False))
-        lay.addWidget(label("Minecraft brain", title=True))
+        lay.addWidget(label("Minecraft brains", title=True))
         lay.addWidget(label(
-            "This AI starts empty and learns Minecraft only from points: the AI control mod "
+            "A brain starts empty and learns Minecraft only from points: the AI control mod "
             "gives or takes points for what happens (hits, kills, placed blocks...), and the "
             "brain slowly learns what earns them. It learns while it plays, and in watch mode "
-            "from what you do and the points that follow. The mod connects by itself."))
+            "from what you do and the points that follow. The mod connects by itself and uses "
+            "the brain picked here."))
+        row = QHBoxLayout()
+        row.addWidget(label("Brain:"))
+        self.pick = QComboBox()
+        self.pick.setMinimumWidth(240)
+        self.pick.activated.connect(self.picked)
+        row.addWidget(self.pick)
+        row.addWidget(button("New empty brain…", self.new, icon="list-add"))
+        row.addWidget(button("Rename…", self.rename, icon="edit-rename"))
+        row.addWidget(button("Delete…", self.delete, icon="edit-delete"))
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.live = label("", wrap=False)
         self.stats = label("", wrap=False)
         card = QFrame()
         card.setProperty("card", True)
         cl = QVBoxLayout(card)
+        cl.addWidget(self.live)
         cl.addWidget(self.stats)
         lay.addWidget(card)
+        self.note = label("", muted=True)
+        lay.addWidget(self.note)
         row = QHBoxLayout()
         row.addWidget(button("Export brain…", self.export, icon="document-export"))
         row.addWidget(button("Import brain…", self.import_, icon="document-import"))
         row.addStretch(1)
-        row.addWidget(button("Start over with an empty brain", self.reset, icon="edit-clear"))
         lay.addLayout(row)
         lay.addStretch(1)
-        self.refresh()
+        self.fill()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(5000)
+        self.timer.start(2000)
+
+    @property
+    def path(self):
+        return brain.brain_path()
+
+    def fill(self):
+        cur = brain.active()
+        self.pick.clear()
+        for bid, name in brain.brains():
+            self.pick.addItem(name, bid)
+        self.pick.setCurrentIndex(max(0, self.pick.findData(cur)))
+        self.refresh()
+
+    def say(self, text):
+        """Shows what just happened (so every button visibly does something)."""
+        self.note.setText(text)
+
+    def picked(self, i):
+        bid = self.pick.itemData(i)
+        if bid and bid != brain.active():
+            brain.set_active(bid)
+            self.say(f"Now using \"{self.pick.itemText(i)}\". Minecraft switches to it the next "
+                     "time it starts a world.")
+        self.refresh()
 
     def refresh(self):
+        seen = brain.last_seen()
+        if seen is not None and seen < 10:
+            self.live.setText("🟢 Learning right now: Minecraft is connected.")
+        else:
+            self.live.setText("⚪ Not running. Start Minecraft with the AI control mod and the "
+                              "picked brain plays and learns.")
         i = brain.info(self.path)
         if not i:
-            self.stats.setText("Empty brain. Start Minecraft with the AI control mod and it "
-                               "begins learning.")
+            self.stats.setText("This brain is empty: it hasn't learned anything yet.")
             return
         self.stats.setText(
             f"Steps learned from: {i.get('steps', 0):,} (of which watched: "
@@ -577,15 +621,49 @@ class BrainPage(QWidget):
             f"Training rounds: {i.get('updates', 0):,}\nActions it knows: {i.get('actions', 0)}"
             f"\nSize: {i.get('hidden')} neurons per layer")
 
+    def ask_name(self, title, text=""):
+        name, ok = QInputDialog.getText(self, title, "Name:", text=text)
+        return name.strip() if ok and name.strip() else None
+
+    def new(self):
+        name = self.ask_name("New empty brain", f"Brain {len(brain.brains()) + 1}")
+        if not name:
+            return
+        brain.create(name)
+        self.fill()
+        self.say(f"Made a new empty brain \"{self.pick.currentText()}\" and picked it. The "
+                 "others are kept. It starts learning when Minecraft connects.")
+
+    def rename(self):
+        bid = brain.active()
+        name = self.ask_name("Rename brain", self.pick.currentText())
+        if name:
+            brain.rename(bid, name)
+            self.fill()
+            self.say(f"Renamed to \"{self.pick.currentText()}\".")
+
+    def delete(self):
+        name = self.pick.currentText()
+        if QMessageBox.question(self, "Local AI", f"Delete the brain \"{name}\" and everything "
+                                "it learned? (Export it first if you want to keep a copy.)") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        brain.delete(brain.active())
+        self.fill()
+        self.say(f"Deleted \"{name}\". Now using \"{self.pick.currentText()}\".")
+
     def export(self):
         if not os.path.exists(self.path):
-            return QMessageBox.information(self, "Local AI", "The brain hasn't learned anything "
+            return QMessageBox.information(self, "Local AI", "This brain hasn't learned anything "
                                            "yet, so there's nothing to export.")
+        safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in self.pick.currentText())
         dest, _ = QFileDialog.getSaveFileName(
-            self, "Export brain", os.path.expanduser("~/minecraft-brain.npz"),
+            self, "Export brain", os.path.expanduser(f"~/{safe or 'brain'}.npz"),
             "Local AI brain (*.npz)")
         if dest:
-            shutil.copyfile(self.path, dest if dest.endswith(".npz") else dest + ".npz")
+            dest = dest if dest.endswith(".npz") else dest + ".npz"
+            shutil.copyfile(self.path, dest)
+            self.say(f"Exported to {dest}.")
 
     def import_(self):
         src, _ = QFileDialog.getOpenFileName(self, "Import brain", os.path.expanduser("~"),
@@ -596,24 +674,13 @@ class BrainPage(QWidget):
             brain.Brain.load(src)
         except brain.BadBrain as e:
             return QMessageBox.warning(self, "Local AI", str(e))
-        if os.path.exists(self.path) and QMessageBox.question(
-                self, "Local AI", "Replace the current brain with this one? (Export it first "
-                "if you want to keep it.)") != QMessageBox.StandardButton.Yes:
+        name = self.ask_name("Name the imported brain",
+                             os.path.splitext(os.path.basename(src))[0])
+        if not name:
             return
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        shutil.copyfile(src, self.path)
-        self.refresh()
-
-    def reset(self):
-        if os.path.exists(self.path) and QMessageBox.question(
-                self, "Local AI", "Throw away everything the brain learned and start empty? "
-                "(Export it first if you want to keep it.)") != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            os.remove(self.path)
-        except FileNotFoundError:
-            pass
-        self.refresh()
+        brain.create(name, src=src)
+        self.fill()
+        self.say(f"Imported \"{self.pick.currentText()}\" and picked it.")
 
     def shutdown(self):
         self.timer.stop()

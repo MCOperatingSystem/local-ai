@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 
 import numpy as np
 import sys
@@ -425,6 +426,43 @@ class LocalCoding(unittest.TestCase):
     def test_picks_a_coding_model(self):
         good, _ = picker.rank(models(), specs(ram=32, vram=12), "coding_local")
         self.assertGreaterEqual(good[0].model["uses"]["coding"], 60)
+
+
+class SeveralBrains(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(brain.game_dir("multi"), ignore_errors=True)
+
+    def test_name_pick_rename_delete(self):
+        g = "multi"
+        first = brain.active(g)                          # one is made on first use
+        self.assertEqual(brain.brains(g), [(first, "My first brain")])
+        b2 = brain.create("Builder", g)
+        self.assertEqual(brain.active(g), b2)
+        self.assertEqual(brain.brain_path(g), brain.file_of(g, b2))
+        self.assertEqual(brain.brains(g)[1][1], "Builder")
+        self.assertEqual(brain.brains(g)[2][1] if brain.create("Builder", g) else None,
+                         "Builder 2")                    # names stay different
+        brain.rename(b2, "Fighter", g)
+        self.assertIn((b2, "Fighter"), brain.brains(g))
+        brain.set_active(first, g)
+        self.assertEqual(brain.active(g), first)
+        brain.Brain(4, ["a", "b"], 8).save(brain.file_of(g, first))
+        brain.delete(first, g)
+        self.assertFalse(os.path.exists(brain.file_of(g, first)))
+        self.assertNotEqual(brain.active(g), first)
+
+    def test_old_single_brain_is_kept(self):
+        os.makedirs(brain.game_dir("multi"), exist_ok=True)
+        brain.Brain(4, ["a"], 8).save(os.path.join(brain.game_dir("multi"), "brain.npz"))
+        self.assertEqual(brain.brains("multi"), [("b1", "My first brain")])
+        self.assertTrue(brain.info(brain.brain_path("multi")))
+
+    def test_import_copies_a_brain_file(self):
+        src = os.path.join(TMP, "shared.npz")
+        brain.Brain(4, ["a"], 8).save(src)
+        bid = brain.create("From a friend", "multi", src=src)
+        self.assertEqual(brain.active("multi"), bid)
+        self.assertEqual(brain.Brain.load(brain.brain_path("multi")).n_in, 4)
 
 
 class MinecraftBrain(unittest.TestCase):

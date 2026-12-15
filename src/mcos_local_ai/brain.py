@@ -35,8 +35,126 @@ def hidden_for(ram_bytes):
     return 64 if gb < 8 else 128 if gb < 16 else 256
 
 
+# --- several named brains per game -------------------------------------------------------
+# training/<game>/brains.json: {"active": id, "brains": {id: {"name": ...}}}; brain id.npz is
+# made when the game first sends data (until then the brain is empty).
+
+def game_dir(game="minecraft"):
+    return os.path.join(paths.root(), "training", game)
+
+
+def _index_path(game):
+    return os.path.join(game_dir(game), "brains.json")
+
+
+def _load_index(game):
+    try:
+        with open(_index_path(game)) as f:
+            idx = json.load(f)
+        if isinstance(idx.get("brains"), dict):
+            return idx
+    except (OSError, ValueError):
+        pass
+    idx = {"active": None, "brains": {}}
+    old = os.path.join(game_dir(game), "brain.npz")      # the single brain of before
+    if os.path.exists(old):
+        os.replace(old, os.path.join(game_dir(game), "b1.npz"))
+        idx = {"active": "b1", "brains": {"b1": {"name": "My first brain"}}}
+        _save_index(game, idx)
+    return idx
+
+
+def _save_index(game, idx):
+    os.makedirs(game_dir(game), exist_ok=True)
+    tmp = _index_path(game) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(idx, f, indent=1)
+    os.replace(tmp, _index_path(game))
+
+
+def file_of(game, bid):
+    return os.path.join(game_dir(game), f"{bid}.npz")
+
+
+def brains(game="minecraft"):
+    """[(id, name)] in the order they were made."""
+    return [(b, v.get("name") or b) for b, v in _load_index(game)["brains"].items()]
+
+
+def active(game="minecraft"):
+    """The brain in use (made on first use, so there is always one)."""
+    idx = _load_index(game)
+    if idx.get("active") not in idx["brains"]:
+        if not idx["brains"]:
+            return create("My first brain", game)
+        idx["active"] = next(iter(idx["brains"]))
+        _save_index(game, idx)
+    return idx["active"]
+
+
+def create(name, game="minecraft", src=None):
+    """A new brain (empty, or a copy of the brain file src); it becomes the active one."""
+    idx = _load_index(game)
+    n = 1
+    while f"b{n}" in idx["brains"] or os.path.exists(file_of(game, f"b{n}")):
+        n += 1
+    bid = f"b{n}"
+    if src:
+        os.makedirs(game_dir(game), exist_ok=True)
+        import shutil
+        shutil.copyfile(src, file_of(game, bid))
+    idx["brains"][bid] = {"name": unique_name(name, idx)}
+    idx["active"] = bid
+    _save_index(game, idx)
+    return bid
+
+
+def unique_name(name, idx, skip=None):
+    name = (name or "").strip() or "Brain"
+    taken = {v.get("name") for b, v in idx["brains"].items() if b != skip}
+    out, i = name, 2
+    while out in taken:
+        out, i = f"{name} {i}", i + 1
+    return out
+
+
+def rename(bid, name, game="minecraft"):
+    idx = _load_index(game)
+    if bid in idx["brains"]:
+        idx["brains"][bid]["name"] = unique_name(name, idx, skip=bid)
+        _save_index(game, idx)
+
+
+def set_active(bid, game="minecraft"):
+    idx = _load_index(game)
+    if bid in idx["brains"]:
+        idx["active"] = bid
+        _save_index(game, idx)
+
+
+def delete(bid, game="minecraft"):
+    idx = _load_index(game)
+    idx["brains"].pop(bid, None)
+    if idx.get("active") == bid:
+        idx["active"] = next(iter(idx["brains"]), None)
+    _save_index(game, idx)
+    try:
+        os.remove(file_of(game, bid))
+    except FileNotFoundError:
+        pass
+
+
 def brain_path(game="minecraft"):
-    return os.path.join(paths.root(), "training", game, "brain.npz")
+    """The file of the brain in use."""
+    return file_of(game, active(game))
+
+
+def last_seen(game="minecraft"):
+    """Seconds since the game last sent data to a brain, or None if never."""
+    try:
+        return max(0.0, time.time() - os.path.getmtime(os.path.join(game_dir(game), "live")))
+    except OSError:
+        return None
 
 
 class BadBrain(Exception):
@@ -207,6 +325,7 @@ class Trainer:
         brain.add_actions(names)
         self.allowed = [brain.actions.index(n) for n in names]
         self.xs, self.acts, self.rewards = [], [], []
+        self._live = 0.0
 
     def _x(self, features):
         x = np.asarray(features, float).ravel()
@@ -228,6 +347,16 @@ class Trainer:
         self.brain.stats["watched"] += 1
 
     def _step(self, x, i):
+        now = time.time()
+        if now - self._live > 2:          # tells the window that the game is connected
+            self._live = now
+            try:
+                live = os.path.join(os.path.dirname(self.path), "live")
+                with open(live, "a"):
+                    pass
+                os.utime(live)
+            except OSError:
+                pass
         self.xs.append(x)
         self.acts.append(i)
         self.rewards.append(0.0)
