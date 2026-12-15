@@ -8,11 +8,15 @@ import sys
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                             QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+                             QFileDialog,
+                             QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QMenu, QMessageBox, QToolButton, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from . import agent, block, catalog, config, hardware, ollama, paths, picker, vm
+import threading
+
+from . import (agent, block, catalog, config, hardware, local_agent, ollama, paths, picker,
+               secure, support, vm)
 from .hardware import GB
 
 STYLE = """
@@ -105,6 +109,7 @@ def page(*widgets, stretch=True):
 
 USE_ICONS = {"chat": "dialog-messages", "coding": "utilities-terminal", "writing": "document-edit",
              "learning": "accessories-dictionary", "game": "applications-games",
+             "support": "security-high", "coding_local": "computer",
              "art": "image-x-generic"}
 
 
@@ -165,8 +170,8 @@ class Window(QMainWindow):
         if use == "art":
             return self.art_asked()
         self.answers = {"use": use}
-        if use in ("coding", "game"):
-            self.answers["ctx"] = 16384 if use == "coding" else 8192
+        if use in ("coding", "coding_local", "game", "support"):
+            self.answers["ctx"] = 8192 if use == "game" else 16384
         self.ask_priority()
 
     def ask_priority(self):
@@ -267,6 +272,12 @@ class Window(QMainWindow):
         text.addWidget(label(c.model.get("about", "")))
         text.addWidget(label(f"{c.fit.label} here (about {c.fit.speed:.0f} words per second). "
                              f"{c.fit.reason}. Download: {c.size / GB:.1f} GB.", muted=True))
+        if c.helper:
+            text.addWidget(label(f"Plus a small, fast helper for easy jobs: "
+                                 f"{c.helper.model['name']} ({c.helper.size / GB:.1f} GB, about "
+                                 f"{c.helper.fit.speed:.0f} words per second). The big model "
+                                 "hands it simple work so it doesn't waste time on it.",
+                                 muted=True))
         lay.addLayout(text, 1)
         lay.addWidget(button("Get this one" if best else "Use this instead",
                              lambda _=False, ch=c: self.download(ch), primary=best,
@@ -285,21 +296,28 @@ class Window(QMainWindow):
                                   muted=True), status, bar, cancel))
         amd = bool(self.specs and self.specs.gpu and self.specs.gpu.vendor == "amd")
         name = c.model.get("ollama") or c.resolved.ollama_name
+        helper = c.helper and (c.helper.model.get("ollama") or c.helper.resolved.ollama_name)
 
         def work(w):
             ollama.start(lambda s: w.progress.emit((s, 0, 0)), amd=amd)
-            ok = ollama.pull(name, lambda done, total, st: w.progress.emit((st, done, total)),
-                             cancelled=lambda: w.stop)
-            if ok:
-                config.remember_model(name)
-            return ok
+            for n, what in ((name, "the model"), (helper, "the helper model")):
+                if not n:
+                    continue
+                ok = ollama.pull(n, lambda done, total, st, what=what:
+                                 w.progress.emit((st, done, total, what)),
+                                 cancelled=lambda: w.stop)
+                if not ok:
+                    return False
+                config.remember_model(n)
+            return True
 
         def progress(p):
-            text, done, total = p
+            text, done, total = p[:3]
+            what = p[3] if len(p) > 3 else "the model"
             if total:
                 bar.setRange(0, 1000)
                 bar.setValue(int(done * 1000 / total))
-                status.setText(f"Downloading the model… {done / GB:.1f} of {total / GB:.1f} GB")
+                status.setText(f"Downloading {what}… {done / GB:.1f} of {total / GB:.1f} GB")
             elif text:
                 status.setText(text if not text.startswith("pulling") else "Downloading…")
 
@@ -308,7 +326,9 @@ class Window(QMainWindow):
                 return self.checked((self.specs, self.choices, self.refused))
             fields = dict(use=self.answers["use"], prefer=self.answers["prefer"],
                           ctx=self.answers["ctx"], model_id=c.model["id"],
-                          ollama_name=name, model_label=c.model["name"])
+                          ollama_name=name, model_label=c.model["name"],
+                          helper_ollama_name=helper or None,
+                          helper_label=c.helper.model["name"] if c.helper else None)
             self.cfg = config.save_profile(fields, self.editing)
             self.editing = None
             self.open_chat()
@@ -360,9 +380,11 @@ class Window(QMainWindow):
             return
         gone = self.cfg
         config.delete_profile(gone["id"])
-        if not any(p.get("ollama_name") == gone.get("ollama_name") for p in config.profiles()):
+        still = {n for p in config.profiles()
+                 for n in (p.get("ollama_name"), p.get("helper_ollama_name")) if n}
+        for n in {gone.get("ollama_name"), gone.get("helper_ollama_name")} - still - {None}:
             try:
-                ollama.delete(gone["ollama_name"])
+                ollama.delete(n)
             except ollama.OllamaError:
                 pass
         self.cfg = config.active()
@@ -414,17 +436,30 @@ class Window(QMainWindow):
 
 
 class ChatPage(QWidget):
+    approval_needed = pyqtSignal(str, object)
+
     def __init__(self, win, cfg):
         super().__init__()
         self.win, self.cfg = win, cfg
         self.model = cfg["ollama_name"]
         self.ctx = int(cfg.get("ctx") or 8192)
-        self.coding = cfg.get("use") == "coding"
+        self.local = cfg.get("use") == "coding_local"
+        self.coding = cfg.get("use") == "coding" or self.local
+        self.vm_mode = cfg.get("use") == "coding"
+        self.approval_needed.connect(self._approval)
+        self._answer, self._answered = False, threading.Event()
         self.pid = cfg["id"]
+        self.private = cfg.get("use") == "support"
+        self.vault = None
         # ollama chat history and (who, markdown) for the view, kept per profile
-        self.messages, self.shown = ([], []) if self.coding else config.load_chat(self.pid)
+        if self.coding or self.private:
+            self.messages, self.shown = [], []
+        else:
+            self.messages, self.shown = config.load_chat(self.pid)
+        if self.private:
+            self.messages = [{"role": "system", "content": support.SYSTEM}]
         self.worker = None
-        self.agent = agent.Agent(self.model, self.ctx) if self.coding else None
+        self.agent = self.make_agent() if self.coding else None
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -452,10 +487,20 @@ class ChatPage(QWidget):
         top.addStretch(1)
         top.addWidget(button("New chat", self.new_chat, icon="document-new"))
         lay.addLayout(top)
-        lay.addWidget(label(f"{cfg.get('model_label', self.model)} · "
-                            f"{picker.USES.get(cfg.get('use'), '')}", muted=True))
+        lay.addWidget(label(f"{cfg.get('model_label', self.model)}"
+                            + (f" + helper {cfg['helper_label']}" if cfg.get("helper_label") else "")
+                            + f" · {picker.USES.get(cfg.get('use'), '')}", muted=True))
 
-        if self.coding:
+        if self.local:
+            box = QFrame()
+            box.setProperty("card", True)
+            bl = QHBoxLayout(box)
+            self.folder_label = label("")
+            bl.addWidget(self.folder_label, 1)
+            bl.addWidget(button("Change folder", self.pick_folder, icon="folder-open"))
+            lay.addWidget(box)
+            self.show_folder()
+        if self.vm_mode:
             box = QFrame()
             box.setProperty("card", True)
             bl = QHBoxLayout(box)
@@ -465,6 +510,17 @@ class ChatPage(QWidget):
             bl.addWidget(button("Open a terminal in it", self.terminal, icon="utilities-terminal"))
             bl.addWidget(button("Fresh computer", self.reset_vm, icon="view-refresh"))
             lay.addWidget(box)
+        if self.private:
+            help_box = QLabel(support.HELP_SHORT)
+            help_box.setWordWrap(True)
+            help_box.setStyleSheet("QLabel { background: #fff3e0; color: #4e342e; "
+                                   "border-radius: 8px; padding: 8px; }")
+            lay.addWidget(help_box)
+            prow = QHBoxLayout()
+            prow.addWidget(label("🔒 This chat is encrypted with your passphrase and never "
+                                 "leaves this computer.", muted=True), 1)
+            prow.addWidget(button("Lock", self.lock, icon="object-locked"))
+            lay.addLayout(prow)
         if cfg.get("use") == "game":
             lay.addWidget(label("Games with the Local AI mod connect by themselves while "
                                 "Local AI is installed. You can also chat here.", muted=True))
@@ -488,20 +544,137 @@ class ChatPage(QWidget):
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(keys), self.input, activated=self.send)
         self.render()
+        if self.private and not self.unlock():
+            self.send_btn.setEnabled(False)
+            self.input.setEnabled(False)
+            self.shown = [("error", "This private chat is locked. Pick it again in the "
+                                    "profile list to unlock it.")]
+            self.render()
+            return
         self.prepare()
+
+    def make_agent(self):
+        helper = self.cfg.get("helper_ollama_name")
+        if self.local:
+            return local_agent.LocalAgent(self.model, self.ctx, folder=self.cfg.get("folder"),
+                                          approve=self.approve, helper=helper)
+        return agent.Agent(self.model, self.ctx, helper=helper)
+
+    def show_folder(self):
+        f = self.cfg.get("folder") or os.path.expanduser("~")
+        self.folder_label.setText(f"Works in {f}. It can read anything, but asks you before "
+                                  "it writes a file or runs a command.")
+
+    def pick_folder(self):
+        f = QFileDialog.getExistingDirectory(self, "Folder to work in",
+                                             self.cfg.get("folder") or os.path.expanduser("~"))
+        if f:
+            self.cfg = config.save_profile({"folder": f}, self.pid)
+            self.show_folder()
+            self.new_chat()
+
+    def approve(self, kind, detail):
+        """Called by the helper (background thread): asks in the window and waits."""
+        self._answered.clear()
+        self.approval_needed.emit(kind, detail)
+        self._answered.wait()
+        return self._answer
+
+    def _approval(self, kind, detail):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Allow this?")
+        lay = QVBoxLayout(dlg)
+        box = QPlainTextEdit()
+        box.setReadOnly(True)
+        if kind == "command":
+            lay.addWidget(label("The AI wants to run this command:", title=True))
+            box.setPlainText(detail)
+            box.setMaximumHeight(120)
+            lay.addWidget(box)
+            lay.addWidget(label("If you allow it, the AI can run exactly this command again "
+                                "during the next 30 minutes without asking.", muted=True))
+        else:
+            path, content = detail
+            lay.addWidget(label("The AI wants to write this file:", title=True))
+            lay.addWidget(label(path + ("  (replaces the file that's there)"
+                                        if os.path.exists(path) else "  (new file)")))
+            box.setPlainText(content[:20000])
+            lay.addWidget(box)
+        bb = QDialogButtonBox()
+        no = bb.addButton("Don't allow", QDialogButtonBox.ButtonRole.RejectRole)
+        yes = bb.addButton("Allow", QDialogButtonBox.ButtonRole.AcceptRole)
+        no.setDefault(True)
+        no.clicked.connect(dlg.reject)
+        yes.clicked.connect(dlg.accept)
+        lay.addWidget(bb)
+        dlg.resize(700, 300 if kind == "command" else 520)
+        self._answer = dlg.exec() == QDialog.DialogCode.Accepted
+        self._answered.set()
+
+    def unlock(self):
+        """Asks for the passphrase (or makes one). True when the chat is open."""
+        if not secure.exists(self.pid):
+            dlg = PassphraseDialog(self, new=True)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return False
+            self.vault = secure.Vault.create(self.pid, dlg.passphrase())
+            return True
+        while True:
+            dlg = PassphraseDialog(self, new=False)
+            code = dlg.exec()
+            if dlg.forgot:
+                if QMessageBox.question(
+                        self, "Local AI", "Without the passphrase nobody can read the old chat, "
+                        "not even Local AI. Delete it and start a new private chat?") == \
+                        QMessageBox.StandardButton.Yes:
+                    secure.forget(self.pid)
+                    return self.unlock()
+                continue
+            if code != QDialog.DialogCode.Accepted:
+                return False
+            try:
+                self.vault, data = secure.Vault.open(self.pid, dlg.passphrase())
+            except secure.WrongPassphrase:
+                QMessageBox.warning(self, "Local AI", "That passphrase isn't right.")
+                continue
+            msgs = data.get("messages") or []
+            self.messages = [{"role": "system", "content": support.SYSTEM}] + \
+                [m for m in msgs if m.get("role") != "system"]
+            self.shown = [tuple(x) for x in data.get("shown") or []]
+            self.render()
+            return True
+
+    def lock(self):
+        self.stop()
+        if self.vault:
+            self.vault.lock()
+        self.vault = None
+        self.messages, self.shown = [], [("error", "Locked. Pick the profile again to unlock.")]
+        self.send_btn.setEnabled(False)
+        self.input.setEnabled(False)
+        self.render()
+
+    def save_chat(self):
+        if self.private:
+            if self.vault and self.vault.key:
+                self.vault.save({"messages": [m for m in self.messages if m["role"] != "system"],
+                                 "shown": self.shown})
+        elif not self.coding:
+            config.save_chat(self.pid, self.messages, self.shown)
 
     def prepare(self):
         """Starts the runner (and the AI's computer for coding) in the background."""
         self.set_busy(True, "Starting the AI…")
-        coding = self.coding
+        coding = self.vm_mode
 
         def work(w):
             specs = hardware.detect(paths.root())
             amd = bool(specs.gpu and specs.gpu.vendor == "amd")
             ollama.start(lambda s: w.progress.emit(s), amd=amd)
-            if not ollama.has(self.model):
-                w.progress.emit("Downloading the model again…")
-                ollama.pull(self.model)
+            for n in (self.model, self.cfg.get("helper_ollama_name")):
+                if n and not ollama.has(n):
+                    w.progress.emit("Downloading the model again…")
+                    ollama.pull(n)
             if coding:
                 if vm.missing_tools():
                     return "missing:" + ", ".join(vm.missing_tools())
@@ -514,7 +687,7 @@ class ChatPage(QWidget):
 
         def done(r):
             self.set_busy(False)
-            if self.coding:
+            if self.vm_mode:
                 if r.startswith("missing:"):
                     self.vm_status.setText("The AI's computer needs these programs: " + r[8:])
                 else:
@@ -527,7 +700,7 @@ class ChatPage(QWidget):
 
         def progress(s):
             self.status_line = s
-            if self.coding:
+            if self.vm_mode:
                 self.vm_status.setText(s)
             self.render()
 
@@ -560,6 +733,8 @@ class ChatPage(QWidget):
                 md.append("```\n" + text.strip()[-1500:] + "\n```")
             elif who == "error":
                 md.append(f"**Problem:** {text}")
+            elif who == "help":
+                md.append(text)
         if self.status_line:
             md.append(f"*{self.status_line}*")
         self.view.setMarkdown("\n\n---\n\n".join(md) if md else "")
@@ -570,9 +745,10 @@ class ChatPage(QWidget):
         self.stop()
         self.messages, self.shown = [], []
         if self.coding:
-            self.agent = agent.Agent(self.model, self.ctx)
-        else:
-            config.save_chat(self.pid, [], [])
+            self.agent = self.make_agent()
+        elif self.private:
+            self.messages = [{"role": "system", "content": support.SYSTEM}]
+        self.save_chat()
         self.render()
 
     def send(self):
@@ -584,6 +760,8 @@ class ChatPage(QWidget):
         if self.coding:
             return self.send_coding(text)
         self.messages.append({"role": "user", "content": text})
+        if self.private and support.mentions_crisis(text):
+            self.shown.append(("help", support.HELP_CRISIS))
         self.shown.append(("ai", ""))
         model, msgs, ctx = self.model, list(self.messages), self.ctx
 
@@ -603,7 +781,7 @@ class ChatPage(QWidget):
 
         def done(_):
             self.messages.append({"role": "assistant", "content": self.shown[-1][1]})
-            config.save_chat(self.pid, self.messages, self.shown)
+            self.save_chat()
             self.worker = None
             self.set_busy(False)
             self.render()
@@ -667,11 +845,67 @@ class ChatPage(QWidget):
 
     def shutdown(self):
         self.stop()
-        if self.coding:
+        if self.vault:
+            self.vault.lock()
+        if self._answered is not None:
+            self._answer = False
+            self._answered.set()       # a helper waiting for an answer gets "no"
+        if self.vm_mode:
             try:
                 vm.stop()
             except Exception:  # noqa: BLE001
                 pass
+
+
+class PassphraseDialog(QDialog):
+    def __init__(self, parent, new):
+        super().__init__(parent)
+        self.forgot = False
+        self.setWindowTitle("Private chat")
+        lay = QVBoxLayout(self)
+        if new:
+            lay.addWidget(label("Choose a passphrase for this private chat", title=True))
+            lay.addWidget(label("Your chat is saved encrypted with it. Nobody can read it "
+                                "without the passphrase, not even Local AI, so if you forget "
+                                "it the chat can't be recovered."))
+        else:
+            lay.addWidget(label("Enter your passphrase", title=True))
+        self.a = QLineEdit()
+        self.a.setEchoMode(QLineEdit.EchoMode.Password)
+        self.a.setPlaceholderText("Passphrase")
+        lay.addWidget(self.a)
+        self.b = None
+        if new:
+            self.b = QLineEdit()
+            self.b.setEchoMode(QLineEdit.EchoMode.Password)
+            self.b.setPlaceholderText("The same passphrase again")
+            lay.addWidget(self.b)
+        self.msg = label("", muted=True)
+        lay.addWidget(self.msg)
+        bb = QDialogButtonBox()
+        ok = bb.addButton("Create" if new else "Unlock", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok.setDefault(True)
+        bb.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(self.reject)
+        if not new:
+            f = bb.addButton("I forgot it", QDialogButtonBox.ButtonRole.ResetRole)
+            f.clicked.connect(self._forgot)
+        ok.clicked.connect(self._ok)
+        lay.addWidget(bb)
+        self.new = new
+
+    def _forgot(self):
+        self.forgot = True
+        self.reject()
+
+    def _ok(self):
+        if len(self.a.text()) < 6:
+            return self.msg.setText("Use at least 6 characters.")
+        if self.new and self.a.text() != self.b.text():
+            return self.msg.setText("The two passphrases aren't the same.")
+        self.accept()
+
+    def passphrase(self):
+        return self.a.text()
 
 
 def main():
