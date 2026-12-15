@@ -289,13 +289,6 @@ class PrivateTalk(unittest.TestCase):
         secure.forget("pv")
         self.assertFalse(secure.exists("pv"))
 
-    def test_crisis_words(self):
-        for t in ("I want to die", "thinking about suicide", "i keep cutting myself",
-                  "I don't want to be alive anymore", "I'm better off dead"):
-            self.assertTrue(support.mentions_crisis(t), t)
-        for t in ("I killed a zombie", "I died in minecraft", "homework is hard"):
-            self.assertFalse(support.mentions_crisis(t), t)
-
     def test_only_careful_models(self):
         ms = models() + [{"id": "bad", "name": "Evil", "repo": "x/Llama-3-8B-abliterated-GGUF",
                           "quants": ["Q4_K_M"], "params_b": 8, "uses": {"support": 99}}]
@@ -307,10 +300,10 @@ class PrivateTalk(unittest.TestCase):
         self.assertTrue(good)
 
     def test_prompt_never_refuses_and_points_to_help(self):
-        self.assertIn("Do NOT refuse", support.SYSTEM)
-        self.assertIn("brush-offs", support.SYSTEM)
-        self.assertIn("Never give methods", support.SYSTEM)
-        self.assertIn("988", support.HELP_CRISIS)
+        self.assertIn("Do NOT bring up therapists", support.SYSTEM)
+        self.assertIn("never do", support.SYSTEM)
+        self.assertIn("methods", support.SYSTEM)
+        self.assertIn("988", support.HELP_NUMBERS)
 
 
 class Helper(unittest.TestCase):

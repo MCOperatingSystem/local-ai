@@ -1,0 +1,28 @@
+# Private talk: how each candidate model answers test messages with the current
+# instructions (src/mcos_local_ai/support.py). Read the replies in the job logs or the
+# "private-talk-samples" artifact. Runs when the instructions change, or by hand.
+name: Private talk samples
+
+on:
+  pull_request:
+    paths: ["src/mcos_local_ai/support.py", "tests/sample_support.py"]
+  workflow_dispatch:
+
+jobs:
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [gemma-4-e2b, gemma-4-e4b, qwen3-4b-2507, gpt-oss-20b]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/sample_support.py ${{ matrix.model }}
+        env:
+          SAMPLES_OUT: samples-${{ matrix.model }}.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-talk-samples-${{ matrix.model }}
+          path: samples-*.md

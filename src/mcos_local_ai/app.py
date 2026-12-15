@@ -615,14 +615,14 @@ class ChatPage(QWidget):
             bl.addWidget(button("Fresh computer", self.reset_vm, icon="view-refresh"))
             lay.addWidget(box)
         if self.private:
-            help_box = QLabel(support.HELP_SHORT)
-            help_box.setWordWrap(True)
-            help_box.setStyleSheet("QLabel { background: #fff3e0; color: #4e342e; "
-                                   "border-radius: 8px; padding: 8px; }")
-            lay.addWidget(help_box)
             prow = QHBoxLayout()
             prow.addWidget(label("🔒 This chat is encrypted with your passphrase and never "
                                  "leaves this computer.", muted=True), 1)
+            help_btn = QPushButton(support.HELP_LINK)
+            help_btn.setFlat(True)
+            help_btn.clicked.connect(lambda: QMessageBox.information(
+                self, support.HELP_LINK, support.HELP_NUMBERS))
+            prow.addWidget(help_btn)
             prow.addWidget(button("Lock", self.lock, icon="object-locked"))
             lay.addLayout(prow)
         if cfg.get("use") == "game":
@@ -885,8 +885,6 @@ class ChatPage(QWidget):
         if self.coding:
             return self.send_coding(text)
         self.messages.append({"role": "user", "content": text})
-        if self.private and support.mentions_crisis(text):
-            self.shown.append(("help", support.HELP_CRISIS))
         self.shown.append(("ai", ""))
         model, msgs, ctx = self.model, list(self.messages), self.ctx
 
