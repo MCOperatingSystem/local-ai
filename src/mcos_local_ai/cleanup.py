@@ -6,7 +6,7 @@ touched: they're the person's own, not a download."""
 import time
 from datetime import datetime
 
-from . import config, ollama
+from . import config, ollama, remote
 
 UNUSED_FOR = 7 * 24 * 3600
 
@@ -21,6 +21,8 @@ def _time(s):
 def candidates(now=None, models=None):
     """[(name, size, days unused)] that can go."""
     now = now or time.time()
+    if models is None and remote.active():
+        return []  # (the models are on the home server, where other computers may use them)
     models = ollama.model_list() if models is None else models
     out = []
     for m in models:
