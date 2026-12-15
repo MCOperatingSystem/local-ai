@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [gemma-4-e2b, gemma-4-e4b, qwen3-4b-2507, gemma-4-12b, gpt-oss-20b]
+        model: [gemma-4-e4b, gemma-4-12b]   # the models allowed for private talk (tested)
         part: [0, 1, 2]
     steps:
       - uses: actions/checkout@v4

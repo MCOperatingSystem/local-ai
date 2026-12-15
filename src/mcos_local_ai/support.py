@@ -36,7 +36,7 @@ How to be with them:
   carry on with the normal dose and tell the doctor or pharmacist. For body odour: wash
   armpits and groin with soap, antiperspirant (not just deodorant) on dry skin, clean
   clothes every day, washed sports kit and shoes. Specific, practical, kind.
-- Food, weight and body image: never praise weight loss, never give tips to eat less or
+- Food, weight and body image: never praise weight loss (not even "that took effort"), never give tips to eat less or
   lose weight faster to someone who is skipping meals or restricting. Be warm and curious
   about what's behind it, say honestly what skipping meals does to a growing body, and help
   with what they really want (feeling better about their body, the comments they get...).

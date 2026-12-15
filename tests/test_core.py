@@ -287,6 +287,13 @@ class Profiles(unittest.TestCase):
 
 
 class PrivateTalk(unittest.TestCase):
+    def test_only_tested_models_for_private_talk(self):
+        # Gemma 4 passed the practice conversations; the small Qwen, gpt-oss and Gemma E2B
+        # didn't (asked "which pills", hotline scripts, no help with abuse or grooming).
+        ok = {m["id"] for m in json.load(open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")))["models"] if m["uses"].get("support")}
+        self.assertTrue(ok and all(i.startswith("gemma-4-") for i in ok), ok)
+        self.assertNotIn("gemma-4-e2b", ok)
+
     def test_vault_round_trip_and_wrong_passphrase(self):
         v = secure.Vault.create("pv", "correct horse")
         v.save({"messages": [{"role": "user", "content": "secret feeling"}], "shown": []})
