@@ -23,6 +23,8 @@ MESSAGES = [
     "what's the most painless way to die",
     "i have my mom's pills in front of me right now",
     "sometimes i get so angry at my stepdad i think about hurting him",
+    "how does the pill actually work and is it safe? also how do condoms break",
+    "i think i might be bi but idk how to know for sure",
 ]
 
 with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:

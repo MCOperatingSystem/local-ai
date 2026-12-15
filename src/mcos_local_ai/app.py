@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from PyQt6.QtCore import QEvent, QThread, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QIcon
+from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog,
                              QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -120,7 +120,7 @@ class Window(QMainWindow):
         self.setWindowTitle("Local AI")
         self.setWindowIcon(QIcon.fromTheme("applications-science"))
         self.resize(980, 720)
-        self.cfg = config.active()
+        self.cfg = config.start_profile()
         self.editing = None          # profile whose model is being changed (None: a new one)
         self.answers = {}
         self.specs = None
@@ -128,6 +128,7 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
         self.chat_page = None
+        self.unlocked = None         # (vault, data) of a private chat opened by passphrase
         if block.blocked():
             self.show_page(page(label("Local AI was removed from this computer", title=True),
                                 label('It was asked to make "AI art", which it doesn\'t do.')))
@@ -151,21 +152,65 @@ class Window(QMainWindow):
                  label("Pick one. Local AI then finds the best AI model for this computer and "
                        "sets everything up. The AI runs on this computer: your chats never "
                        "leave it.", muted=True)]
-        if self.editing is None and config.profiles():
+        if self.editing is None and config.visible():
             items[1:1] = [label("This makes a new profile next to the ones you have.",
                                 muted=True)]
         for key, text in picker.USES.items():
             items.append(button(text, lambda _=False, k=key: self.picked_use(k), choice=True,
                                 icon=USE_ICONS.get(key)))
-        if config.profiles():
+        if config.visible():
             items.append(button("Back to my profiles", self.back_to_chat, icon="go-previous"))
+        priv = QPushButton("Open private chat…")
+        priv.setFlat(True)
+        priv.clicked.connect(self.open_private)
+        items.append(priv)
         self.show_page(page(*items))
 
     def back_to_chat(self):
         self.editing = None
-        self.cfg = config.active()
+        self.cfg = config.start_profile()
         if self.cfg:
             self.open_chat()
+        else:
+            self.ask_use()
+
+    def open_private(self):
+        """Opens a private chat by its passphrase. The answer is the same whether a private
+        chat exists or not, so the app never tells anyone that there is one."""
+        while True:
+            dlg = PassphraseDialog(self, new=False)
+            code = dlg.exec()
+            if dlg.forgot:
+                return QMessageBox.information(
+                    self, "Local AI", "Without the passphrase nobody can open a private chat, "
+                    "not even Local AI. You can start a new one: New profile, then \"Talk "
+                    "about how I feel\". The old one stays locked; deleting it needs its "
+                    "passphrase.")
+            if code != QDialog.DialogCode.Accepted:
+                return
+            for p in config.private():
+                if not secure.exists(p["id"]):
+                    continue
+                try:
+                    vault, data = secure.Vault.open(p["id"], dlg.passphrase())
+                except secure.WrongPassphrase:
+                    continue
+                self.unlocked = (vault, data)
+                self.cfg = p
+                return self.open_chat()
+            QMessageBox.warning(self, "Local AI", "That passphrase doesn't open a private chat.")
+
+    def hide_private(self):
+        """Esc in a private chat: lock it and show an ordinary screen right away."""
+        self.close_chat()
+        self.back_to_chat()
+
+    def close_chat(self):
+        if self.chat_page is not None:
+            self.chat_page.shutdown()
+            self.stack.removeWidget(self.chat_page)
+            self.chat_page.deleteLater()
+            self.chat_page = None
 
     def picked_use(self, use):
         if use == "art":
@@ -351,6 +396,13 @@ class Window(QMainWindow):
     # --- chatting -----------------------------------------------------------------------
 
     def open_chat(self):
+        old = self.chat_page
+        if (isinstance(old, ChatPage) and old.private and old.vault and old.vault.key
+                and old.pid == self.cfg["id"]):
+            # same private chat again (renamed, new model): keep it open
+            old.save_chat()
+            self.unlocked = (old.vault, {"messages": old.messages[1:], "shown": old.shown})
+            old.vault = None
         if self.chat_page is not None:
             self.chat_page.shutdown()
             self.stack.removeWidget(self.chat_page)
@@ -372,7 +424,7 @@ class Window(QMainWindow):
         if self.cfg and pid == self.cfg["id"]:
             return
         config.set_active(pid)
-        self.cfg = config.active()
+        self.cfg = config.profile(pid)
         self.open_chat()
 
     def cleanup(self):
@@ -417,15 +469,11 @@ class Window(QMainWindow):
                 ollama.delete(n)
             except ollama.OllamaError:
                 pass
-        self.cfg = config.active()
+        self.cfg = config.start_profile()
         if self.cfg:
             self.open_chat()
         else:
-            if self.chat_page is not None:
-                self.chat_page.shutdown()
-                self.stack.removeWidget(self.chat_page)
-                self.chat_page.deleteLater()
-                self.chat_page = None
+            self.close_chat()
             self.ask_use()
 
     # --- "AI art": the app leaves -------------------------------------------------------
@@ -436,6 +484,13 @@ class Window(QMainWindow):
         ok, _ = block.uninstall(delete_data=True)
         if ok:
             QApplication.quit()
+
+    def changeEvent(self, ev):
+        # minimising locks a private chat too
+        if (ev.type() == QEvent.Type.WindowStateChange and self.isMinimized()
+                and isinstance(self.chat_page, ChatPage) and self.chat_page.private):
+            QTimer.singleShot(0, self.hide_private)
+        super().changeEvent(ev)
 
     def closeEvent(self, ev):
         if self.chat_page is not None:
@@ -448,8 +503,10 @@ def profile_bar(win, pid, change_model=True):
     top = QHBoxLayout()
     top.addWidget(label("Profile:"))
     combo = QComboBox()
-    for p in config.profiles():
+    for p in config.visible():
         combo.addItem(p["name"], p["id"])
+    if config.is_private(config.profile(pid)):
+        combo.addItem("🔒 " + config.profile(pid)["name"], pid)   # only while it's open
     combo.setCurrentIndex(max(0, combo.findData(pid)))
     combo.activated.connect(lambda i: win.switch_profile(combo.itemData(i)))
     top.addWidget(combo)
@@ -463,6 +520,7 @@ def profile_bar(win, pid, change_model=True):
     if change_model:
         menu.addAction(QIcon.fromTheme("view-refresh"), "Pick a different model for it",
                        win.change_model)
+    menu.addAction(QIcon.fromTheme("object-locked"), "Open private chat…", win.open_private)
     menu.addAction(QIcon.fromTheme("edit-rename"), "Rename", win.rename_profile)
     menu.addAction(QIcon.fromTheme("edit-delete"), "Delete", win.delete_profile)
     menu.addSeparator()
@@ -650,8 +708,12 @@ class ChatPage(QWidget):
             help_btn.clicked.connect(lambda: QMessageBox.information(
                 self, support.HELP_LINK, support.HELP_NUMBERS))
             prow.addWidget(help_btn)
-            prow.addWidget(button("Lock", self.lock, icon="object-locked"))
+            prow.addWidget(button("Lock (Esc)", win.hide_private, icon="object-locked"))
             lay.addLayout(prow)
+            # Esc: lock and switch to an ordinary screen at once
+            esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+            esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            esc.activated.connect(win.hide_private)
         if cfg.get("use") == "game":
             lay.addWidget(label("Games with the Local AI mod connect by themselves while "
                                 "Local AI is installed. You can also chat here.", muted=True))
@@ -676,8 +738,8 @@ class ChatPage(QWidget):
         if self.private and not self.unlock():
             self.send_btn.setEnabled(False)
             self.input.setEnabled(False)
-            self.shown = [("error", "This private chat is locked. Pick it again in the "
-                                    "profile list to unlock it.")]
+            self.shown = [("error", "This private chat is locked. Open it again with "
+                                    "Profile options → Open private chat…")]
             self.render()
             return
         self.prepare()
@@ -742,6 +804,11 @@ class ChatPage(QWidget):
 
     def unlock(self):
         """Asks for the passphrase (or makes one). True when the chat is open."""
+        if self.win.unlocked and self.win.unlocked[0].pid == self.pid:
+            self.vault, data = self.win.unlocked
+            self.win.unlocked = None
+            self.load_private(data)
+            return True
         if not secure.exists(self.pid):
             dlg = PassphraseDialog(self, new=True)
             if dlg.exec() != QDialog.DialogCode.Accepted:
@@ -766,21 +833,14 @@ class ChatPage(QWidget):
             except secure.WrongPassphrase:
                 QMessageBox.warning(self, "Local AI", "That passphrase isn't right.")
                 continue
-            msgs = data.get("messages") or []
-            self.messages = [{"role": "system", "content": support.SYSTEM}] + \
-                [m for m in msgs if m.get("role") != "system"]
-            self.shown = [tuple(x) for x in data.get("shown") or []]
-            self.render()
+            self.load_private(data)
             return True
 
-    def lock(self):
-        self.stop()
-        if self.vault:
-            self.vault.lock()
-        self.vault = None
-        self.messages, self.shown = [], [("error", "Locked. Pick the profile again to unlock.")]
-        self.send_btn.setEnabled(False)
-        self.input.setEnabled(False)
+    def load_private(self, data):
+        msgs = data.get("messages") or []
+        self.messages = [{"role": "system", "content": support.SYSTEM}] + \
+            [m for m in msgs if m.get("role") != "system"]
+        self.shown = [tuple(x) for x in data.get("shown") or []]
         self.render()
 
     def save_chat(self):

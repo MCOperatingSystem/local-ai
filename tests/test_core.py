@@ -269,6 +269,17 @@ class Profiles(unittest.TestCase):
         self.assertIsNone(config.profile(b["id"]))
         self.assertEqual(config.load_chat(b["id"]), ([], []))
 
+    def test_private_chats_are_never_listed_or_opened_at_start(self):
+        a = config.save_profile({"use": "chat", "ollama_name": "m1"})
+        s = config.save_profile({"use": "support", "ollama_name": "m2"})
+        self.assertEqual([p["id"] for p in config.visible()], [a["id"]])
+        self.assertEqual([p["id"] for p in config.private()], [s["id"]])
+        self.assertEqual(config.active()["id"], a["id"])       # making it didn't select it
+        config.set_active(s["id"])
+        self.assertEqual(config.start_profile()["id"], a["id"])
+        config.delete_profile(a["id"])
+        self.assertIsNone(config.start_profile())              # only the hidden one is left
+
     def test_games_use_the_minecraft_profile(self):
         config.save_profile({"use": "game", "ollama_name": "game-model", "model_label": "G"})
         config.save_profile({"use": "chat", "ollama_name": "chat-model"})

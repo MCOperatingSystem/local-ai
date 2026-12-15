@@ -64,6 +64,29 @@ def profiles():
     return _migrate(load())["profiles"]
 
 
+def is_private(p):
+    return bool(p) and p.get("use") == "support"
+
+
+def visible():
+    """Profiles shown in the list. Private chats aren't: they open only with their
+    passphrase, so nobody looking at the app can tell one exists."""
+    return [p for p in profiles() if not is_private(p)]
+
+
+def private():
+    return [p for p in profiles() if is_private(p)]
+
+
+def start_profile():
+    """The profile the app opens with: the active one, never a private chat."""
+    a = active()
+    if not is_private(a):
+        return a
+    v = visible()
+    return v[0] if v else None
+
+
 def profile(pid):
     return next((p for p in profiles() if p["id"] == pid), None)
 
@@ -95,7 +118,8 @@ def save_profile(fields, pid=None):
         p = {"id": f"p{n}", "name": name}
         ps.append(p)
     p.update({k: v for k, v in fields.items() if k in PROFILE_KEYS or k == "name"})
-    data["active"] = p["id"]
+    if not is_private(p):
+        data["active"] = p["id"]     # a private chat is never left as the one that opens
     save(data)
     return p
 
@@ -110,8 +134,9 @@ def set_active(pid):
 def delete_profile(pid):
     data = _migrate(load())
     data["profiles"] = [p for p in data["profiles"] if p["id"] != pid]
-    if data.get("active") == pid:
-        data["active"] = data["profiles"][0]["id"] if data["profiles"] else None
+    if data.get("active") == pid or not data["profiles"]:
+        rest = [p for p in data["profiles"] if not is_private(p)]
+        data["active"] = rest[0]["id"] if rest else None
     save(data)
     try:
         os.remove(chat_file(pid))
