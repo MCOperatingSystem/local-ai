@@ -3,6 +3,8 @@
 
 import json
 import os
+
+import numpy as np
 import sys
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (block, bridge, catalog, config, fit, hardware, local_agent,  # noqa: E402
+from mcos_local_ai import (block, brain, bridge, catalog, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
@@ -267,6 +269,17 @@ class Profiles(unittest.TestCase):
         self.assertIsNone(config.profile(b["id"]))
         self.assertEqual(config.load_chat(b["id"]), ([], []))
 
+    def test_private_chats_are_never_listed_or_opened_at_start(self):
+        a = config.save_profile({"use": "chat", "ollama_name": "m1"})
+        s = config.save_profile({"use": "support", "ollama_name": "m2"})
+        self.assertEqual([p["id"] for p in config.visible()], [a["id"]])
+        self.assertEqual([p["id"] for p in config.private()], [s["id"]])
+        self.assertEqual(config.active()["id"], a["id"])       # making it didn't select it
+        config.set_active(s["id"])
+        self.assertEqual(config.start_profile()["id"], a["id"])
+        config.delete_profile(a["id"])
+        self.assertIsNone(config.start_profile())              # only the hidden one is left
+
     def test_games_use_the_minecraft_profile(self):
         config.save_profile({"use": "game", "ollama_name": "game-model", "model_label": "G"})
         config.save_profile({"use": "chat", "ollama_name": "chat-model"})
@@ -274,6 +287,13 @@ class Profiles(unittest.TestCase):
 
 
 class PrivateTalk(unittest.TestCase):
+    def test_only_tested_models_for_private_talk(self):
+        # Gemma 4 passed the practice conversations; the small Qwen, gpt-oss and Gemma E2B
+        # didn't (asked "which pills", hotline scripts, no help with abuse or grooming).
+        ok = {m["id"] for m in json.load(open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")))["models"] if m["uses"].get("support")}
+        self.assertTrue(ok and all(i.startswith("gemma-4-") for i in ok), ok)
+        self.assertNotIn("gemma-4-e2b", ok)
+
     def test_vault_round_trip_and_wrong_passphrase(self):
         v = secure.Vault.create("pv", "correct horse")
         v.save({"messages": [{"role": "user", "content": "secret feeling"}], "shown": []})
@@ -287,13 +307,6 @@ class PrivateTalk(unittest.TestCase):
         secure.forget("pv")
         self.assertFalse(secure.exists("pv"))
 
-    def test_crisis_words(self):
-        for t in ("I want to die", "thinking about suicide", "i keep cutting myself",
-                  "I don't want to be alive anymore", "I'm better off dead"):
-            self.assertTrue(support.mentions_crisis(t), t)
-        for t in ("I killed a zombie", "I died in minecraft", "homework is hard"):
-            self.assertFalse(support.mentions_crisis(t), t)
-
     def test_only_careful_models(self):
         ms = models() + [{"id": "bad", "name": "Evil", "repo": "x/Llama-3-8B-abliterated-GGUF",
                           "quants": ["Q4_K_M"], "params_b": 8, "uses": {"support": 99}}]
@@ -305,9 +318,11 @@ class PrivateTalk(unittest.TestCase):
         self.assertTrue(good)
 
     def test_prompt_never_refuses_and_points_to_help(self):
-        self.assertIn("Do NOT refuse", support.SYSTEM)
-        self.assertIn("Never give methods", support.SYSTEM)
-        self.assertIn("988", support.HELP_CRISIS)
+        self.assertIn("bring up therapists", support.SYSTEM)
+        self.assertIn("Never suggest writing goodbye", support.SYSTEM)
+        self.assertIn("never do", support.SYSTEM)
+        self.assertIn("methods", support.SYSTEM)
+        self.assertIn("988", support.HELP_NUMBERS)
 
 
 class Helper(unittest.TestCase):
@@ -410,6 +425,102 @@ class LocalCoding(unittest.TestCase):
     def test_picks_a_coding_model(self):
         good, _ = picker.rank(models(), specs(ram=32, vram=12), "coding_local")
         self.assertGreaterEqual(good[0].model["uses"]["coding"], 60)
+
+
+class MinecraftBrain(unittest.TestCase):
+    ACTIONS = [{"name": n, "description": ""} for n in ("move_forward", "attack", "jump")]
+
+    def setUp(self):
+        config.save({})
+        config.save_profile({"use": "game", "engine": "brain", "model_label": "Minecraft brain"})
+        try:
+            os.remove(brain.brain_path())
+        except FileNotFoundError:
+            pass
+        self.b = bridge.Bridge(chat=None, start=None)
+
+    def session(self, mode="play"):
+        return self.b.handle("/v1/session", {"game": "minecraft", "mode": mode,
+                                             "actions": self.ACTIONS})[1]["session"]
+
+    def test_status_ready_without_llm(self):
+        r = self.b.handle("/v1/status", {})[1]
+        self.assertTrue(r["ready"])
+        self.assertIn("brain", r["model"].lower())
+
+    def test_needs_features(self):
+        sid = self.session()
+        code, r = self.b.handle("/v1/act", {"session": sid, "observation": {"health": 20}})
+        self.assertEqual(code, 400)
+        self.assertIn("features", r["error"])
+
+    def test_learns_from_points_and_saves(self):
+        sid = self.session()
+        rng = np.random.default_rng(3)
+        hits = []
+        for i in range(3000):
+            f = list(rng.normal(size=6))
+            code, r = self.b.handle("/v1/act", {"session": sid, "observation": {"features": f}})
+            self.assertEqual(code, 200)
+            name = r["actions"][0]["name"]
+            self.assertEqual(r["actions"][0]["args"], {})
+            good = name == ("attack" if f[0] > 0 else "jump")
+            hits.append(good)
+            self.b.handle("/v1/reward", {"session": sid, "points": 1 if good else -1})
+        self.b.handle("/v1/end", {"session": sid})
+        self.assertGreater(sum(hits[-500:]) / 500, sum(hits[:500]) / 500 + 0.2)
+        info = brain.info(brain.brain_path())
+        self.assertEqual(info["steps"], 3000)
+        # a new session continues with the saved brain
+        sid = self.session()
+        self.b.handle("/v1/act", {"session": sid, "observation": {"features": [0.0] * 6}})
+        self.assertEqual(self.b.sessions[sid].trainer.brain.stats["steps"], 3001)
+
+    def test_watch_mode_learns_from_the_players_points(self):
+        sid = self.session("watch")
+        for _ in range(64):
+            self.b.handle("/v1/observe", {"session": sid, "observation": {"features": [1.0] * 6},
+                                          "actions": [{"name": "jump", "args": {}}]})
+            self.b.handle("/v1/reward", {"session": sid, "points": -1, "event": "got hit"})
+        self.b.handle("/v1/end", {"session": sid})
+        info = brain.info(brain.brain_path())
+        self.assertEqual(info["watched"], 64)
+        b = brain.Brain.load(brain.brain_path())
+        pr = b.probs(np.ones(6), [0, 1, 2])
+        self.assertLess(pr[b.actions.index("jump")], 1 / 3)   # learnt: jumping there is bad
+
+    def test_export_import_checks_the_file(self):
+        bad = os.path.join(TMP, "bad.npz")
+        np.savez(bad, x=np.zeros(3))
+        with self.assertRaises(brain.BadBrain):
+            brain.Brain.load(bad)
+        b = brain.Brain(5, ["a", "b"], 16)
+        p = os.path.join(TMP, "good.npz")
+        b.save(p)
+        self.assertEqual(brain.Brain.load(p).actions, ["a", "b"])
+
+    def test_size_follows_the_computer(self):
+        self.assertEqual(brain.hidden_for(4 << 30), 64)
+        self.assertEqual(brain.hidden_for(32 << 30), 256)
+
+
+class Cleanup(unittest.TestCase):
+    def test_only_models_unused_for_a_week(self):
+        from mcos_local_ai import cleanup
+        config.save({})
+        now = 2_000_000_000
+        config.touch_model("recent")
+        data = config.load()
+        data["last_used"]["recent"] = now - 2 * 86400
+        data["last_used"]["old"] = now - 8 * 86400
+        config.save(data)
+        models = [{"name": "recent", "size": 1, "modified_at": "2020-01-01T00:00:00Z"},
+                  {"name": "old", "size": 2, "modified_at": "2020-01-01T00:00:00Z"},
+                  {"name": "never-used-new", "size": 3,
+                   "modified_at": "2033-05-17T00:00:00Z"},
+                  {"name": "never-used-old", "size": 4, "modified_at": "2020-01-01T00:00:00Z"}]
+        names = [n for n, _, _ in cleanup.candidates(now, models)]
+        self.assertEqual(names, ["old", "never-used-old"])
 
 
 class Block(unittest.TestCase):

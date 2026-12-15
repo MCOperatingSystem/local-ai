@@ -23,7 +23,11 @@ name = small.get("ollama") or r.ollama_name
 print("model:", name, r.size)
 
 ollama.start(print)
-print("ollama", ollama.running())
+print("ollama", ollama.running(), "on", ollama.HOST)
+lib = os.path.join(ollama.own_dir(), "lib", "ollama")
+backends = sorted(os.listdir(lib)) if os.path.isdir(lib) else []
+print("graphics backends shipped:", backends)
+assert any("cuda" in b for b in backends), "no CUDA backend in Ollama's build"
 last = [0]
 
 

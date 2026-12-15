@@ -12,7 +12,7 @@ Package: mcos-local-ai
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: python3, python3-pyqt6, python3-cryptography, polkitd | policykit-1, tar, zstd
+Depends: python3, python3-pyqt6, python3-cryptography, python3-numpy, polkitd | policykit-1, tar, zstd
 Recommends: qemu-system-x86, qemu-utils, passt, xorriso, openssh-client
 Section: utils
 Priority: optional
