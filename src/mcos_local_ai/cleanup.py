@@ -25,8 +25,11 @@ def candidates(now=None, models=None):
         return []  # (the models are on the home server, where other computers may use them)
     models = ollama.model_list() if models is None else models
     out = []
+    keep = (config.load().get("diagnostics") or {}).get("ollama_name")
     for m in models:
         name = m.get("name") or m.get("model")
+        if name == keep:
+            continue                    # crash diagnostics uses it in the background
         last = config.last_used(name) or _time(m.get("modified_at"))
         if now - last >= UNUSED_FOR:
             out.append((name, int(m.get("size") or 0), int((now - last) // 86400)))

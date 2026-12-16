@@ -88,6 +88,17 @@ def recommend(models, specs, use, prefer="smart", ctx=8192, resolve=catalog.reso
     return checked, bad
 
 
+# --- crash diagnostics: a small, quick model that reads crash reports ----------------------
+
+DIAG_MAX_PARAMS = 8
+
+def diagnostics_choices(models, specs, resolve=catalog.resolve):
+    """Small models that run well here for reading crash reports, best first."""
+    small = [m for m in models if m.get("params_b", 99) <= DIAG_MAX_PARAMS]
+    good, _ = recommend(small, specs, "learning", prefer="fast", resolve=resolve, want=3)
+    return good
+
+
 # --- the coding helper's helper: "no tractor for a gram of sugar" -------------------------
 
 HELPER_MAX_PARAMS = 8      # billions
