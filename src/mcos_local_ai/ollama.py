@@ -14,10 +14,16 @@ import time
 import urllib.error
 import urllib.request
 
-from . import paths
+from . import paths, remote
 
 HOST = os.environ.get("MCOS_OLLAMA_HOST", "127.0.0.1:11435")
 API = f"http://{HOST}"
+
+
+def api():
+    """Where the runner answers: this computer's own, or the home server's (Server Link)."""
+    r = remote.active()
+    return f"http://{r['host']}" if r else API
 RELEASE = "https://github.com/ollama/ollama/releases/latest/download/"
 
 
@@ -44,7 +50,7 @@ def has_rocm():
 
 def request(path, body=None, timeout=30, method=None):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(API + path, data=data, method=method,
+    req = urllib.request.Request(api() + path, data=data, method=method,
                                  headers={"Content-Type": "application/json"})
     return urllib.request.urlopen(req, timeout=timeout)
 
@@ -136,6 +142,9 @@ def start(progress=lambda s: None, amd=False):
     """Makes sure Ollama answers on HOST, installing it first if needed."""
     if running():
         return
+    if remote.active():
+        raise OllamaError(f"{remote.name()} isn't answering. Check that it's switched on and sharing, "
+                          "or untick \"Run Local AI on this server\" in Server Link to use this computer.")
     exe = binary()
     if not exe:
         exe = install(progress, amd)
