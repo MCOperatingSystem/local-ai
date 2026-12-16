@@ -2,6 +2,7 @@
 """Local AI's window: a few questions, the best model for this computer, then chat."""
 
 import os
+import re
 import subprocess
 import sys
 
@@ -305,8 +306,18 @@ class Window(QMainWindow):
                                      f"{c.model['name']}: {c.fit.reason}")
                 it.setFlags(Qt.ItemFlag.NoItemFlags)
                 lst.addItem(it)
+            if advanced() and self.answers.get("use") != "support":
+                items[-1] = label("<b>Too big or too slow for this computer</b> (advanced mode: "
+                                  "double-click one to use it anyway)")
+                for i, c in enumerate(self.refused):
+                    lst.item(i).setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    lst.item(i).setData(Qt.ItemDataRole.UserRole, i)
+                lst.itemDoubleClicked.connect(lambda it: self.use_anyway(
+                    self.refused[it.data(Qt.ItemDataRole.UserRole)]))
             lst.setMaximumHeight(150)
             items.append(lst)
+        if advanced():
+            items.extend(self.advanced_items())
         items.append(button("Start over", self.ask_use, icon="go-previous"))
         inner = page(*items)
         scroll = QScrollArea()
@@ -314,6 +325,60 @@ class Window(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(inner)
         self.show_page(scroll)
+
+    def advanced_items(self):
+        """Advanced mode: memory size, and any model by name."""
+        out = [label("<b>Advanced</b>")]
+        row = QHBoxLayout()
+        row.addWidget(label("How much it remembers (context):", wrap=False))
+        ctx = QComboBox()
+        for n in (4096, 8192, 16384, 32768, 65536, 131072):
+            ctx.addItem(f"{n // 1024}k tokens", n)
+        ctx.setCurrentIndex(max(0, ctx.findData(self.answers.get("ctx", 8192))))
+        row.addWidget(ctx)
+        row.addWidget(button("Check again", lambda: (self.answers.update(
+            ctx=ctx.currentData()), self.check()), icon="view-refresh"))
+        row.addStretch(1)
+        box = QFrame()
+        box.setLayout(row)
+        out.append(box)
+        if self.answers.get("use") == "support":
+            out.append(label("Private talk only uses the models that passed Local AI's "
+                             "safety tests, also in advanced mode.", muted=True))
+            return out
+        row = QHBoxLayout()
+        name = QLineEdit()
+        name.setPlaceholderText("Any model: an Ollama name (qwen3:14b) or hf.co/user/repo:Q4_K_M")
+        row.addWidget(name, 1)
+        row.addWidget(button("Use this model", lambda: self.use_custom(name.text()),
+                             icon="download"))
+        box = QFrame()
+        box.setLayout(row)
+        out.append(box)
+        return out
+
+    def use_anyway(self, c):
+        if QMessageBox.question(
+                self, "Local AI", f"{c.model['name']} probably won't run well here "
+                f"({c.fit.reason}). Download it anyway?") == QMessageBox.StandardButton.Yes:
+            c.helper = None
+            self.download(c)
+
+    def use_custom(self, name):
+        name = name.strip()
+        if not name:
+            return
+        if catalog.is_image_model(name) or self.answers.get("use") == "art":
+            return QMessageBox.warning(self, "Local AI", 'Local AI doesn\'t run "AI art" '
+                                       "models.")
+        if not re.fullmatch(r"[\w./:@+-]+", name):
+            return QMessageBox.warning(self, "Local AI", "That doesn't look like a model name. "
+                                       "Use an Ollama name like qwen3:14b or "
+                                       "hf.co/user/repo:Q4_K_M.")
+        model = {"id": "custom:" + name, "name": name, "maker": "you", "about": ""}
+        c = picker.Choice(model, None, 0, resolved=None)
+        model["ollama"] = name
+        self.download(c)
 
     def choice_card(self, c, best=False):
         card = QFrame()
@@ -412,6 +477,14 @@ class Window(QMainWindow):
         self.chat_page = page_cls(self, self.cfg)
         self.show_page(self.chat_page)
 
+    def set_advanced(self, on):
+        config.update(advanced=bool(on))
+        if self.chat_page is None or self.stack.currentWidget() is not self.chat_page:
+            return
+        QMessageBox.information(self, "Local AI", "Advanced mode is on: when you make a profile "
+                                "or pick a different model, you can choose any model and how "
+                                "much it remembers." if on else "Advanced mode is off.")
+
     def new_profile(self):
         self.editing = None
         self.ask_use()
@@ -499,6 +572,13 @@ class Window(QMainWindow):
         super().closeEvent(ev)
 
 
+def advanced():
+    """Advanced mode (off by default): for people who set Local AI up for others. They can
+    pick any model, also ones Local AI thinks are too big for this computer, type in any
+    Ollama or Hugging Face model, and set how much the AI remembers."""
+    return bool(config.load().get("advanced"))
+
+
 def profile_bar(win, pid, change_model=True):
     """Profile: [dropdown] [New profile] [Profile options] ... (shared by the pages)."""
     top = QHBoxLayout()
@@ -526,6 +606,10 @@ def profile_bar(win, pid, change_model=True):
     menu.addAction(QIcon.fromTheme("edit-delete"), "Delete", win.delete_profile)
     menu.addSeparator()
     menu.addAction(QIcon.fromTheme("edit-clear-all"), "Clean up disk…", win.cleanup)
+    adv = menu.addAction(QIcon.fromTheme("configure"), "Advanced mode (pick models yourself)")
+    adv.setCheckable(True)
+    adv.setChecked(advanced())
+    adv.toggled.connect(win.set_advanced)
     more.setMenu(menu)
     top.addWidget(more)
     top.addStretch(1)
