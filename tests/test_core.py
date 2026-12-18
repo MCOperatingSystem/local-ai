@@ -15,7 +15,7 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (vm_desktop, tasks, github, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
+from mcos_local_ai import (vm_desktop, tasks, github, web, agent, local_agent, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
@@ -804,6 +804,70 @@ class TaskList(unittest.TestCase):
         self.assertEqual(seen[0][1], 3600)
         self.assertIn("never push to the default branch", a.messages[0]["content"])
         self.assertEqual(a._path("src/x.py"), f"tasks/{t['id']}/src/x.py")
+
+
+class WebForCoding(unittest.TestCase):
+    DDG = ('<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?'
+           'uddg=https%3A%2F%2Fdocs.python.org%2F3%2Flibrary%2Fjson.html&amp;rut=x">json &mdash; '
+           '<b>JSON</b> encoder</a><a class="result__snippet" href="#">Source code: '
+           '<b>Lib/json</b></a></div><div class="result"><a class="result__a" '
+           'href="https://duckduckgo.com/y.js?ad=1">Ad</a></div><div class="result">'
+           '<a class="result__a" href="https://example.org/two">Two</a></div>')
+
+    def test_search_results(self):
+        r = web.search_results(self.DDG)
+        self.assertEqual(r[0], ("json — JSON encoder", "https://docs.python.org/3/library/json.html",
+                                "Source code: Lib/json"))
+        self.assertEqual([u for _, u, _ in r], ["https://docs.python.org/3/library/json.html",
+                                                "https://example.org/two"])
+
+    def test_page_text_and_pages(self):
+        page = ("<html><head><title>Doc</title><script>evil()</script></head><body><nav>menu"
+                "</nav><h1>Title</h1><p>Hello &amp; welcome</p>" + "<p>x</p>" * 3 +
+                "</body></html>")
+        title, text = web.page_text(page)
+        self.assertEqual(title, "Doc")
+        self.assertIn("Hello & welcome", text)
+        self.assertNotIn("evil", text)
+        self.assertNotIn("menu", text)
+        out = web.run("open_page", {"url": "https://a.b/c"}, get=lambda u: ("text/html", page))
+        self.assertTrue(out.startswith("Doc\nhttps://a.b/c (page 1 of 1)"))
+        self.assertIn("Only http", web.run("open_page", {"url": "file:///etc/passwd"}))
+        long = "<p>" + "y" * (web.MAX_TEXT + 10) + "</p>"
+        p2 = web.run("open_page", {"url": "https://a/", "page": 2}, get=lambda u: ("text/html", long))
+        self.assertIn("(page 2 of 2)", p2)
+
+    def test_falls_back_to_the_next_engine(self):
+        calls = []
+
+        def get(url, data=None, **kw):
+            calls.append(url)
+            if "html.duckduckgo" in url:
+                raise OSError("blocked")
+            if "lite.duckduckgo" in url:
+                return "text/html", "<p>nothing here</p>"
+            return "text/html", ('<a href="/about">About Mojeek</a><a class="title" '
+                                 'href="https://docs.python.org/3/">Python docs</a>')
+        self.assertEqual(web.search("x", get), [("Python docs", "https://docs.python.org/3/", "")])
+        self.assertEqual(len(calls), 3)
+
+    def test_every_coding_helper_has_the_web(self):
+        names = lambda a: {t["function"]["name"] for t in a.tools}  # noqa: E731
+        for a in (agent.Agent("m"), local_agent.LocalAgent("m", folder=tempfile.gettempdir()),
+                  tasks.TaskAgent({"id": "t1", "title": "x", "repo": ""}, "m"),
+                  agent.Agent("m", helper="h")):
+            self.assertTrue({"web_search", "open_page"} <= names(a), names(a))
+            self.assertEqual(len(a.tools), len(names(a)))       # no tool twice
+
+    def test_search_goes_through_agent(self):
+        a = agent.Agent("m")
+        old = web._get
+        web._get = lambda u, **kw: ("text/html", self.DDG)
+        try:
+            out = a.tool("web_search", {"query": "python json"})
+        finally:
+            web._get = old
+        self.assertIn("docs.python.org", out)
 
 
 class SeveralBrains(unittest.TestCase):

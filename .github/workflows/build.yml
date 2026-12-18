@@ -97,6 +97,13 @@ jobs:
           ls -l /dev/kvm || true
       - run: python3 tests/e2e_vm.py
 
+  web:
+    # the coding helpers' web search and page reading, on the real web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/e2e_web.py
+
   vm-desktop:
     # the AI's own computer with a desktop, used by mouse and keyboard through QEMU
     if: github.event_name != 'push'
