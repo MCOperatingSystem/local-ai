@@ -13,7 +13,7 @@ os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcos_local_ai import vm, vm_desktop  # noqa: E402
 
-X = "DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority "
+W = vm_desktop.WAYLAND
 
 
 def wait_for(cmd, timeout=180):
@@ -30,50 +30,47 @@ try:
     vm_desktop.start(progress=lambda s: print(s, flush=True)
                      if not s.endswith(" s)") or s.endswith("0 s)") else None)
     assert vm_desktop.has_desktop()
-    print(wait_for(X + "xdotool getdisplaygeometry"))
-    wait_for("pgrep -x xfdesktop || pgrep -x xfce4-panel")
-    time.sleep(5)
+    wait_for("test -S /run/user/$(id -u)/wayland-0")
+    time.sleep(10)
+    vm.run("pkill -x firefox; true")
+    time.sleep(2)
     s = vm_desktop.VmScreen()
     png = s.screenshot()
     print("screen:", s.size(), len(png), "bytes")
     assert png[:4] == b"\x89PNG" and s.size()[0] >= 800, s.size()
-    open(os.path.join(tempfile.gettempdir(), "vm-desktop.png"), "wb").write(png)
-
-    # the mouse goes exactly where the AI says
     w, h = s.size()
-    for x, y in ((w // 2, h // 2), (100, 200)):
-        s.move(x, y)
-        time.sleep(1)
-        loc = vm.run(X + "xdotool getmouselocation")[1]
-        print("move", (x, y), "->", loc.strip())
-        got = dict(p.split(":") for p in loc.split() if ":" in p)
-        assert abs(int(got["x"]) - x) <= 2 and abs(int(got["y"]) - y) <= 2, loc
 
     # typing arrives in a window, in order, with shifted symbols and Enter
-    vm.run("rm -f /tmp/typed; " + X + "setsid xfce4-terminal --disable-server "
-           "-x bash -c 'read -r line; printf %s \"$line\" > /tmp/typed' >/dev/null 2>&1 &")
-    wait_for(X + "xdotool search --class xfce4-terminal")
-    time.sleep(3)
-    wid = vm.run(X + "xdotool search --class xfce4-terminal | tail -1")[1].strip()
-    vm.run(X + f"xdotool windowactivate --sync {wid}")
-    time.sleep(1)
+    vm.run("rm -f /tmp/typed; " + W + "setsid foot --maximized bash -c "
+           "'read -r line; printf %s \"$line\" > /tmp/typed' >/dev/null 2>&1 &")
+    time.sleep(4)
     text = "Hello World 123 a-b_c (x) @home!"
     s.type(text + "\n")
     out = wait_for("cat /tmp/typed", 30)
     print("typed ->", repr(out))
     assert out == text, out
 
-    # a click arrives: xdotool selectwindow waits for one mouse click and names the window
-    vm.run("rm -f /tmp/sel; " + X + "setsid bash -c 'xdotool selectwindow > /tmp/sel' "
-           ">/dev/null 2>&1 &")
-    time.sleep(2)
-    s.click(w // 2, h // 2)
-    out = wait_for("test -s /tmp/sel && cat /tmp/sel", 20)
-    print("clicked window:", out.strip())
+    # clicks land where the AI says: the terminal reports each click's text cell
+    script = (r'printf "\e[?1000h\e[?1006h"; IFS= read -rsd M -t 60 a; '
+              r'IFS= read -rsd M -t 60 b; printf %s "$a|$b" > /tmp/clicks')
+    vm.run("rm -f /tmp/clicks; " + W + "setsid foot --maximized bash -c " + vm._q(script) +
+           " >/dev/null 2>&1 &")
+    time.sleep(4)
+    s.click(w * 0.3, h * 0.5)
+    time.sleep(0.5)
+    s.click(w * 0.7, h * 0.5)
+    out = wait_for("cat /tmp/clicks", 30)
+    print("clicks ->", repr(out))
+    import re
+    cells = [tuple(map(int, m)) for m in re.findall(r"<\d+;(\d+);(\d+)", out)]
+    first, second = cells[0], cells[-1]
+    assert second[0] > first[0] + 10 and abs(second[1] - first[1]) <= 1, cells
+    open(os.path.join(tempfile.gettempdir(), "vm-desktop.png"), "wb").write(s.screenshot())
     print("all good")
 finally:
     try:
         print(open(vm.d("console.log"), errors="replace").read()[-2000:])
+        print(vm.run("tail -30 ~/.labwc.log")[1])
     except OSError:
         pass
     vm.stop()

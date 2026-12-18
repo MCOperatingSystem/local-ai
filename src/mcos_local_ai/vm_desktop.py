@@ -12,23 +12,50 @@ import threading
 
 from . import vm
 
-PACKAGES = "xorg-server xorg-xinit xorg-xrandr xfce4 firefox ttf-dejavu noto-fonts xdotool"
-MARKER = ".mcos-desktop-1"
+# Wayland (labwc), not X: no X server to keep in step with, and the screen QEMU shows is the
+# whole picture, pointer included (software cursor).
+PACKAGES = "labwc foot firefox wtype wlr-randr ttf-dejavu noto-fonts"
+MARKER = ".mcos-desktop-2"
 WIDTH, HEIGHT = 1280, 800
 ABS_MAX = 0x7FFF
+
+MENU = """<?xml version="1.0"?>
+<openbox_menu><menu id="root-menu" label="">
+  <item label="Firefox"><action name="Execute" command="firefox"/></item>
+  <item label="Terminal"><action name="Execute" command="foot"/></item>
+</menu></openbox_menu>
+"""
 
 SETUP = f"""set -e
 sudo pacman -Syu --noconfirm --needed {PACKAGES}
 sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
 printf '[Service]\\nExecStart=\\nExecStart=-/sbin/agetty --autologin {vm.USER} --noclear %%I $TERM\\n' \\
   | sudo tee /etc/systemd/system/getty@tty1.service.d/autologin.conf >/dev/null
-grep -q startx ~/.bash_profile 2>/dev/null || \\
-  echo '[ -z "$DISPLAY" ] && [ "$(tty)" = /dev/tty1 ] && exec startx' >> ~/.bash_profile
-printf 'xrandr -s {WIDTH}x{HEIGHT} 2>/dev/null\\nxset s off -dpms 2>/dev/null\\nexec startxfce4\\n' > ~/.xinitrc
+mkdir -p ~/.config/labwc
+cat > ~/.config/labwc/menu.xml <<'MENU'
+{MENU}MENU
+cat > ~/.config/labwc/autostart <<'AUTO'
+wlr-randr --output Virtual-1 --custom-mode {WIDTH}x{HEIGHT} || wlr-randr --output Virtual-1 --mode {WIDTH}x{HEIGHT}
+firefox &
+AUTO
+cat > ~/.config/labwc/environment <<'ENV'
+WLR_RENDERER=pixman
+WLR_NO_HARDWARE_CURSORS=1
+MOZ_ENABLE_WAYLAND=1
+ENV
+grep -q labwc ~/.bash_profile 2>/dev/null || cat >> ~/.bash_profile <<'PROFILE'
+if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = /dev/tty1 ]; then
+  export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
+  exec labwc > ~/.labwc.log 2>&1
+fi
+PROFILE
 touch ~/{MARKER}
 sudo systemctl daemon-reload
 sudo systemctl restart getty@tty1
 """
+
+
+WAYLAND = "export XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0; "
 
 
 def has_desktop():
@@ -221,8 +248,8 @@ class VmScreen:
             self._type_other(other)
 
     def _type_other(self, text):
-        """Letters a US keyboard can't type (é, ü, emoji…): typed inside by xdotool."""
-        vm.run("DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool type -- " + vm._q(text), 30)
+        """Letters a US keyboard can't type (é, ü, emoji…): typed inside by wtype."""
+        vm.run(WAYLAND + "wtype -- " + vm._q(text), 30)
 
     def keys(self, names):
         codes = []
