@@ -837,6 +837,20 @@ class WebForCoding(unittest.TestCase):
         p2 = web.run("open_page", {"url": "https://a/", "page": 2}, get=lambda u: ("text/html", long))
         self.assertIn("(page 2 of 2)", p2)
 
+    def test_falls_back_to_the_next_engine(self):
+        calls = []
+
+        def get(url, data=None, **kw):
+            calls.append(url)
+            if "html.duckduckgo" in url:
+                raise OSError("blocked")
+            if "lite.duckduckgo" in url:
+                return "text/html", "<p>nothing here</p>"
+            return "text/html", ('<a href="/about">About Mojeek</a><a class="title" '
+                                 'href="https://docs.python.org/3/">Python docs</a>')
+        self.assertEqual(web.search("x", get), [("Python docs", "https://docs.python.org/3/", "")])
+        self.assertEqual(len(calls), 3)
+
     def test_every_coding_helper_has_the_web(self):
         names = lambda a: {t["function"]["name"] for t in a.tools}  # noqa: E731
         for a in (agent.Agent("m"), local_agent.LocalAgent("m", folder=tempfile.gettempdir()),
@@ -848,7 +862,7 @@ class WebForCoding(unittest.TestCase):
     def test_search_goes_through_agent(self):
         a = agent.Agent("m")
         old = web._get
-        web._get = lambda u, timeout=30: ("text/html", self.DDG)
+        web._get = lambda u, **kw: ("text/html", self.DDG)
         try:
             out = a.tool("web_search", {"query": "python json"})
         finally:

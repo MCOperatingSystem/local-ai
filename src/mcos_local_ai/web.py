@@ -11,7 +11,11 @@ import urllib.request
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) mcos-local-ai"
 MAX_TEXT = 12000
-SEARCH = "https://html.duckduckgo.com/html/?q="
+# Search engines that need no account and don't track, tried in order.
+ENGINES = [("https://html.duckduckgo.com/html/", "q", True),
+           ("https://lite.duckduckgo.com/lite/", "q", True),
+           ("https://www.mojeek.com/search", "q", False)]
+OWN = ("duckduckgo.com", "mojeek.com", "mojeek.co.uk")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -72,8 +76,9 @@ def page_text(markup):
     return p.title.strip(), text
 
 
-def _get(url, timeout=30):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en"})
+def _get(url, timeout=30, data=None):
+    req = urllib.request.Request(url, data=data,
+                                 headers={"User-Agent": UA, "Accept-Language": "en"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         kind = r.headers.get("Content-Type", "")
         data = r.read(3_000_000)
@@ -102,6 +107,46 @@ def search_results(markup, limit=8):
     return out
 
 
+def any_links(markup, limit=8):
+    """Results from any engine's page: outside links with their text, in page order."""
+    out, seen = [], set()
+    for m in re.finditer(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', markup, re.S):
+        href = html.unescape(m.group(1))
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        url = q.get("uddg", [href])[0]
+        if url.startswith("//"):
+            url = "https:" + url
+        host = urllib.parse.urlparse(url).netloc.lower()
+        title = html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        if not url.startswith("http") or any(host.endswith(o) for o in OWN) or \
+                len(title) < 4 or url in seen:
+            continue
+        seen.add(url)
+        out.append((title, url, ""))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def search(q, get=None):
+    get = get or _get
+    errors = []
+    for url, key, post in ENGINES:
+        try:
+            if post:
+                _, markup = get(url, data=urllib.parse.urlencode({key: q}).encode())
+            else:
+                _, markup = get(url + "?" + urllib.parse.urlencode({key: q}))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{url}: {e}")
+            continue
+        res = search_results(markup) or any_links(markup)
+        if res:
+            return res
+        errors.append(f"{url}: no results")
+    raise RuntimeError("; ".join(errors))
+
+
 def run(name, args, get=None):
     """Runs a web tool for the model. Returns text."""
     get = get or _get
@@ -110,10 +155,10 @@ def run(name, args, get=None):
             q = str(args.get("query") or "").strip()
             if not q:
                 return "empty search"
-            _, markup = get(SEARCH + urllib.parse.quote(q))
-            res = search_results(markup)
-            if not res:
-                return "No results."
+            try:
+                res = search(q, get)
+            except RuntimeError:
+                return "No results (the search engines didn't answer)."
             return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
         if name == "open_page":
             url = str(args.get("url") or "").strip()

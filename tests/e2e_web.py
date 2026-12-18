@@ -9,6 +9,14 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcos_local_ai import web  # noqa: E402
 
+for url, key, post in web.ENGINES:        # which engines answer from here (for the log)
+    one = list(web.ENGINES)
+    web.ENGINES[:] = [(url, key, post)]
+    try:
+        print(url, "->", web.search("python json module documentation")[:2])
+    except Exception as e:  # noqa: BLE001
+        print(url, "-> failed:", e)
+    web.ENGINES[:] = one
 out = web.run("web_search", {"query": "python json module documentation"})
 print(out[:1500])
 assert "docs.python.org" in out, out
