@@ -15,7 +15,7 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
+from mcos_local_ai import (vm_desktop, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
@@ -547,6 +547,130 @@ class ComputerUse(unittest.TestCase):
         self.assertTrue(all(c.model.get("vision") for c in good))
         good, _ = picker.rank(models, specs, "chat")
         self.assertFalse(any(c.model.get("vision") for c in good))
+
+
+class FakeQmpServer:
+    """A pretend QEMU control socket: records commands, writes a screendump PNG."""
+
+    def __init__(self, path, png):
+        import socket
+        import threading
+        self.cmds, self.png = [], png
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(path)
+        self.srv.listen(1)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        conn, _ = self.srv.accept()
+        f = conn.makefile("rwb")
+        f.write(b'{"QMP": {"version": {}}}\n')
+        f.flush()
+        for line in f:
+            msg = json.loads(line)
+            self.cmds.append(msg)
+            if msg["execute"] == "screendump":
+                with open(msg["arguments"]["filename"], "wb") as out:
+                    out.write(self.png)
+                f.write(b'{"event": "SOMETHING"}\n')     # events in between are skipped
+            f.write(b'{"return": {}}\n')
+            f.flush()
+
+
+class AiOwnComputer(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        # a 1280x800 PNG header is all the screen reads for its size
+        self.png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (1280).to_bytes(4, "big") + \
+            (800).to_bytes(4, "big") + b"\x08\x02\0\0\0"
+        path = os.path.join(self.dir, "qmp.socket")
+        self.qemu = FakeQmpServer(path, self.png)
+        self.screen = vm_desktop.VmScreen(vm_desktop.Qmp(path))
+        self.screen.shot_path = os.path.join(self.dir, "screen.png")
+
+    def tearDown(self):
+        self.screen.qmp.close()
+        self.qemu.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def events(self):
+        return [m["arguments"]["events"] for m in self.qemu.cmds
+                if m["execute"] == "input-send-event"]
+
+    def test_screenshot_and_size(self):
+        self.assertEqual(self.screen.screenshot(), self.png)
+        self.assertEqual(self.screen.size(), (1280, 800))
+        self.assertEqual(self.qemu.cmds[0]["execute"], "qmp_capabilities")
+
+    def test_click_goes_to_exact_spot(self):
+        self.screen.screenshot()
+        self.screen.click(1279, 0, button="right")
+        ev = self.events()
+        self.assertEqual(ev[0][0]["data"], {"axis": "x", "value": 0x7FFF})
+        self.assertEqual(ev[0][1]["data"], {"axis": "y", "value": 0})
+        self.assertEqual(ev[1], [{"type": "btn", "data": {"down": True, "button": "right"}}])
+        self.assertEqual(ev[2][0]["data"]["down"], False)
+
+    def test_typing_uses_shift_for_capitals_and_symbols(self):
+        self.screen.type("Hi!\n")
+        keys = [[(e["data"]["key"]["data"], e["data"]["down"]) for e in x] for x in self.events()]
+        self.assertEqual(keys, [[("shift", True), ("h", True)], [("h", False), ("shift", False)],
+                                [("i", True)], [("i", False)],
+                                [("shift", True), ("1", True)], [("1", False), ("shift", False)],
+                                [("ret", True)], [("ret", False)]])
+
+    def test_key_combo(self):
+        self.screen.keys(["ctrl", "L"])
+        self.assertEqual([e["data"]["key"]["data"] for e in self.events()[0]], ["ctrl", "l"])
+
+    def test_scroll_down_is_wheel_down(self):
+        self.screen.scroll(10, 10, -300)
+        wheels = [x[0]["data"]["button"] for x in self.events() if x[0]["type"] == "btn"]
+        self.assertEqual(wheels, ["wheel-down"] * 6)
+
+    def test_agent_drives_it(self):
+        class Model:
+            n = 0
+
+            def __call__(self, messages):
+                self.n += 1
+                acts = [{"action": "left_click", "coordinate": [500, 500]},
+                        {"action": "type", "text": "ok"},
+                        {"action": "answer", "text": "done"}]
+                a = acts[min(self.n - 1, 2)]
+                return {"tool_calls": [{"function": {"name": "computer_use", "arguments": a}}]}
+        a = computer.Agent("m", self.screen, lambda t: None, lambda q: "yes", chat=Model())
+        self.assertEqual(a.run("do it"), "done")
+        ev = self.events()
+        self.assertEqual(ev[0][0]["data"]["value"], round(640 * 0x7FFF / 1279))
+
+    def test_agentic_never_asks(self):
+        asked = []
+
+        class Model:
+            n = 0
+
+            def __call__(self, messages):
+                self.n += 1
+                acts = [{"action": "ask_user", "text": "Which one?"},
+                        {"action": "left_click", "coordinate": [500, 500]},
+                        {"action": "terminate", "status": "success"}]
+                return {"tool_calls": [{"function": {"name": "computer_use",
+                                                     "arguments": acts[min(self.n - 1, 2)]}}]}
+
+        class Risky(FakeScreen):
+            def describe(self, x, y):
+                return "Send"
+        a = computer.Agent("m", Risky(), lambda t: None, asked.append, chat=Model(),
+                           agentic=True)
+        self.assertEqual(a.run("go"), "Done.")
+        self.assertEqual(asked, [])
+        self.assertIn("isn't watching", json.dumps(a.messages))
+
+    def test_unknown_characters(self):
+        self.assertIsNone(vm_desktop.char_keys("é"))
+        self.assertEqual(vm_desktop.char_keys("?"), ("slash", True))
+        self.assertEqual(vm_desktop.char_keys("Z"), ("z", True))
 
 
 class SeveralBrains(unittest.TestCase):

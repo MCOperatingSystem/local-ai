@@ -161,7 +161,9 @@ def network_mode():
 
 def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     if running() and ready():
-        return
+        if os.path.exists(d("qmp.socket")):
+            return
+        stop()      # started by an older version without a screen link: restart once
     create(progress)
     progress("Starting the AI's computer…")
     p = _free_port()
@@ -183,6 +185,8 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     else:
         # restrict=on: no network at all, only our port into the VM's SSH
         net = ["-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{p}-:22"]
+    if os.path.exists(d("qmp.socket")):
+        os.remove(d("qmp.socket"))
     accel = ["-enable-kvm", "-cpu", "host"] if kvm() else ["-accel", "tcg"]
     cmd = ["qemu-system-x86_64", *accel, "-m", str(memory_mb), "-smp", str(cpus),
            "-name", "Local AI computer", "-display", "none", "-daemonize",
@@ -190,7 +194,10 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
            "-drive", f"file={d('disk.qcow2')},if=virtio,format=qcow2",
            "-drive", f"file={d('seed.iso')},if=virtio,format=raw,media=cdrom,readonly=on",
            *net, "-device", "virtio-net-pci,netdev=n0",
-           "-device", "virtio-rng-pci"]
+           "-device", "virtio-rng-pci",
+           # its screen and a mouse that goes exactly where it's told (for "use a computer")
+           "-vga", "std", "-device", "qemu-xhci", "-device", "usb-tablet",
+           "-qmp", f"unix:{d('qmp.socket')},server=on,wait=off"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise VmError("The AI's computer didn't start: " + (r.stderr.strip() or "unknown"))
