@@ -577,6 +577,18 @@ class FakeQmpServer:
             f.flush()
 
 
+class TypingNeedsABox(unittest.TestCase):
+    def test_typing_without_a_box_tells_the_model(self):
+        class NoBox(FakeScreen):
+            def can_type(self):
+                return False
+        scr = NoBox()
+        a = computer.Agent("m", scr, lambda t: None, lambda q: "yes", chat=lambda m: {})
+        note = a.do({"action": "type", "text": "Robin"})
+        self.assertIn("click inside the box", note)
+        self.assertNotIn(("type", "Robin"), scr.done)
+
+
 class AiOwnComputer(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

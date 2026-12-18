@@ -91,6 +91,15 @@ def clear_history():
         pass
 
 
+EDITABLE_JS = """(function() { var e = document.activeElement;
+  while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+  if (!e) return false; var t = (e.tagName || "").toUpperCase();
+  if (t == "IFRAME") return true;   // can't look inside other sites' frames: let it type
+  return t == "TEXTAREA" || t == "SELECT" || !!e.isContentEditable ||
+    (t == "INPUT" && !/^(button|submit|checkbox|radio|image|reset|file|range|color)$/i.test(e.type));
+})()"""
+
+
 class _Gui(QObject):
     """Runs a function on the window's thread and waits for it (the AI works in a thread)."""
     call = pyqtSignal(object)
@@ -254,6 +263,13 @@ class BrowserScreen:
             return str(self._js(DESCRIBE_JS % (int(x / z), int(y / z))) or "")
         except Exception:  # noqa: BLE001
             return ""
+
+    def can_type(self):
+        """False when no text box has the keyboard (typing would go nowhere)."""
+        try:
+            return bool(self._js(EDITABLE_JS))
+        except Exception:  # noqa: BLE001
+            return True
 
     def focus_point(self):
         try:

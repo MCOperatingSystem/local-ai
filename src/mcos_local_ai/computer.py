@@ -52,6 +52,7 @@ SYSTEM = """You use a computer for the person, with a mouse and keyboard, by cal
 computer_use tool once per step. You see a screenshot after every step. Coordinates go from
 0 to 1000 across and down the screen.
 - Work step by step towards the person's task. Look at the screenshot before each click.
+- To type into a box, left_click inside the box first, then type.
 - If a page is loading, use wait. If something didn't work, try another way.
 - BEFORE anything that sends a message or email, posts, buys, pays, orders, deletes,
   changes a password or account, accepts terms, or signs in: use ask_user and say exactly
@@ -65,6 +66,7 @@ computer_use tool once per step. You see a screenshot after every step. Coordina
 0 to 1000 across and down the screen.
 - The person is NOT watching: never wait for them. Make sensible choices yourself and keep
   going until the task is done. Websites the person signed in to stay signed in: use them.
+- To type into a box, left_click inside the box first, then type.
 - If a page is loading, use wait. If something didn't work, try another way.
 - Never type passwords or card numbers, and never buy or pay for anything: if the task
   needs that, stop and say what the person has to do.
@@ -230,6 +232,9 @@ class Agent:
             self.screen.keys([str(k) for k in keys])
         elif kind == "type":
             text = str(act.get("text") or "")
+            if hasattr(self.screen, "can_type") and not self.screen.can_type():
+                return ("Nothing was typed: no text box is selected. left_click inside the box "
+                        "first, then type.")
             self.log(f"⌨ typed \"{text[:60]}\"")
             self.screen.type(text)
         elif kind == "mouse_move" and pt:
