@@ -13,7 +13,7 @@ Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
 Depends: python3, python3-pyqt6, python3-cryptography, python3-numpy, polkitd | policykit-1, tar, zstd
-Recommends: qemu-system-x86, qemu-utils, passt, xorriso, openssh-client
+Recommends: python3-pyqt6.qtwebengine, qemu-system-x86, qemu-utils, passt, xorriso, openssh-client
 Section: utils
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/local-ai

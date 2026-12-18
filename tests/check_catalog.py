@@ -25,6 +25,19 @@ for m in models:
             files = [f"(can't list: {e})"]
         print(f"MISSING {m['id']}: {m['repo']} {m['quants']}\n   files: {files[:30]}")
         continue
+    if m.get("ollama"):
+        # a model from Ollama's own library: its manifest must exist
+        repo, _, tag = m["ollama"].partition(":")
+        req = urllib.request.Request(
+            f"https://registry.ollama.ai/v2/library/{repo}/manifests/{tag or 'latest'}",
+            headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                print(f"        Ollama library ok: {m['ollama']} "
+                      f"({len(json.load(resp).get('layers', []))} layers)")
+        except Exception as e:  # noqa: BLE001
+            bad += 1
+            print(f"BAD OLLAMA NAME {m['id']}: {m['ollama']}: {e}")
     # what Ollama asks Hugging Face for when it pulls hf.co/<repo>:<tag>
     if not m.get("ollama"):
         req = urllib.request.Request(f"https://huggingface.co/v2/{m['repo']}/manifests/{r.quant}",

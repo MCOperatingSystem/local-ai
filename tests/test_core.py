@@ -15,7 +15,7 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (block, brain, bridge, catalog, config, fit, hardware, local_agent,  # noqa: E402
+from mcos_local_ai import (vm_desktop, tasks, github, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
@@ -426,6 +426,384 @@ class LocalCoding(unittest.TestCase):
     def test_picks_a_coding_model(self):
         good, _ = picker.rank(models(), specs(ram=32, vram=12), "coding_local")
         self.assertGreaterEqual(good[0].model["uses"]["coding"], 60)
+
+
+class FakeScreen:
+    def __init__(self):
+        self.done, self.under = [], ""
+
+    def size(self):
+        return (1280, 800)
+
+    def screenshot(self):
+        return b"\x89PNG fake"
+
+    def click(self, x, y, button="left", count=1):
+        self.done.append(("click", x, y, button, count))
+
+    def move(self, x, y):
+        self.done.append(("move", x, y))
+
+    def drag(self, *a):
+        self.done.append(("drag",) + a)
+
+    def type(self, text):
+        self.done.append(("type", text))
+
+    def keys(self, names):
+        self.done.append(("keys", tuple(names)))
+
+    def scroll(self, x, y, dy):
+        self.done.append(("scroll", dy))
+
+    def describe(self, x, y):
+        return self.under
+
+    def focus_point(self):
+        return (0, 0)
+
+    def mouse(self):
+        return (0, 0)
+
+
+class ComputerUse(unittest.TestCase):
+    def test_parse_all_formats(self):
+        a = {"action": "left_click", "coordinate": [500, 250]}
+        self.assertEqual(computer.parse({"tool_calls": [{"function": {
+            "name": "computer_use", "arguments": a}}]}), a)
+        self.assertEqual(computer.parse({"content": 'ok <tool_call>{"name": "computer_use", '
+                                         '"arguments": {"action": "type", "text": "hi"}}'
+                                         '</tool_call>'})["text"], "hi")
+        self.assertEqual(computer.parse({"content": '{"action": "wait", "time": 1}'})["action"],
+                         "wait")
+        self.assertIsNone(computer.parse({"content": "I think the page is loading."}))
+
+    def test_coordinates_are_0_to_1000(self):
+        self.assertEqual(computer.scale([500, 500], (1280, 800)), (640, 400))
+        self.assertEqual(computer.scale([1000, 1000], (1280, 800)), (1279, 799))
+
+    def run_agent(self, replies, under="", answers=("yes",)):
+        screen = FakeScreen()
+        screen.under = under
+        replies = iter(replies)
+        asked = []
+        answers = iter(answers)
+
+        def ask(q):
+            asked.append(q)
+            return next(answers, None)
+        chat = lambda msgs: {"tool_calls": [{"function": {"name": "computer_use",
+                                                          "arguments": next(replies)}}]}
+        out = computer.Agent("m", screen, lambda t: None, ask, chat=chat).run("do it")
+        return out, screen.done, asked
+
+    def test_a_task(self):
+        out, done, asked = self.run_agent([
+            {"action": "left_click", "coordinate": [100, 50]},
+            {"action": "type", "text": "library hours"},
+            {"action": "key", "keys": ["Enter"]},
+            {"action": "answer", "text": "Open 9 to 5."},
+            {"action": "terminate", "status": "success"}])
+        self.assertEqual(out, "Open 9 to 5.")
+        self.assertEqual(done, [("click", 128, 40, "left", 1), ("type", "library hours"),
+                                ("keys", ("Enter",))])
+        self.assertEqual(asked, [])
+
+    def test_risky_click_needs_the_person(self):
+        _, done, asked = self.run_agent([
+            {"action": "left_click", "coordinate": [500, 500]},
+            {"action": "terminate", "status": "failure"}], under="Place order", answers=())
+        self.assertEqual(done, [])                  # not clicked: the person said no
+        self.assertIn("Place order", asked[0])
+        _, done, _ = self.run_agent([
+            {"action": "left_click", "coordinate": [500, 500]},
+            {"action": "terminate", "status": "success"}], under="Send", answers=("yes",))
+        self.assertEqual(done[0][0], "click")
+
+    def test_stop(self):
+        screen = FakeScreen()
+        n = [0]
+
+        def chat(msgs):
+            n[0] += 1
+            return {"tool_calls": [{"function": {"arguments": {"action": "wait", "time": 0}}}]}
+        with self.assertRaises(computer.Stopped):
+            computer.Agent("m", screen, lambda t: None, lambda q: None,
+                           lambda: n[0] >= 2, chat=chat).run("x")
+
+    def test_only_new_screenshots_kept(self):
+        a = computer.Agent("m", FakeScreen(), print, lambda q: None, chat=lambda m: {})
+        for i in range(5):
+            a._shot(f"s{i}")
+        self.assertEqual(sum(1 for m in a.messages if m.get("images")), computer.KEEP_IMAGES)
+
+    def test_vision_models_only_for_computer_use(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:
+            models = json.load(f)["models"]
+        specs = Specs(32 * GB, 28 * GB, "cpu", 16, gpus=[Gpu("big", 24 * GB, "nvidia", True)],
+                      disk_free=500 * GB)
+        good, _ = picker.rank(models, specs, "computer")
+        self.assertTrue(good)
+        self.assertTrue(all(c.model.get("vision") for c in good))
+        good, _ = picker.rank(models, specs, "chat")
+        self.assertFalse(any(c.model.get("vision") for c in good))
+
+
+class FakeQmpServer:
+    """A pretend QEMU control socket: records commands, writes a screendump PNG."""
+
+    def __init__(self, path, png):
+        import socket
+        import threading
+        self.cmds, self.png = [], png
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(path)
+        self.srv.listen(1)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        conn, _ = self.srv.accept()
+        f = conn.makefile("rwb")
+        f.write(b'{"QMP": {"version": {}}}\n')
+        f.flush()
+        for line in f:
+            msg = json.loads(line)
+            self.cmds.append(msg)
+            if msg["execute"] == "screendump":
+                with open(msg["arguments"]["filename"], "wb") as out:
+                    out.write(self.png)
+                f.write(b'{"event": "SOMETHING"}\n')     # events in between are skipped
+            f.write(b'{"return": {}}\n')
+            f.flush()
+
+
+class TypingNeedsABox(unittest.TestCase):
+    def test_typing_without_a_box_tells_the_model(self):
+        class NoBox(FakeScreen):
+            def can_type(self):
+                return False
+        scr = NoBox()
+        a = computer.Agent("m", scr, lambda t: None, lambda q: "yes", chat=lambda m: {})
+        note = a.do({"action": "type", "text": "Robin"})
+        self.assertIn("click inside the box", note)
+        self.assertNotIn(("type", "Robin"), scr.done)
+
+
+class AiOwnComputer(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        # a 1280x800 PNG header is all the screen reads for its size
+        self.png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (1280).to_bytes(4, "big") + \
+            (800).to_bytes(4, "big") + b"\x08\x02\0\0\0"
+        path = os.path.join(self.dir, "qmp.socket")
+        self.qemu = FakeQmpServer(path, self.png)
+        self.screen = vm_desktop.VmScreen(vm_desktop.Qmp(path))
+        self.screen.shot_path = os.path.join(self.dir, "screen.png")
+
+    def tearDown(self):
+        self.screen.qmp.close()
+        self.qemu.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def events(self):
+        return [m["arguments"]["events"] for m in self.qemu.cmds
+                if m["execute"] == "input-send-event"]
+
+    def test_screenshot_and_size(self):
+        self.assertEqual(self.screen.screenshot(), self.png)
+        self.assertEqual(self.screen.size(), (1280, 800))
+        self.assertEqual(self.qemu.cmds[0]["execute"], "qmp_capabilities")
+
+    def test_click_goes_to_exact_spot(self):
+        self.screen.screenshot()
+        self.screen.click(1279, 0, button="right")
+        ev = self.events()
+        self.assertEqual(ev[0][0]["data"], {"axis": "x", "value": 0x7FFF})
+        self.assertEqual(ev[0][1]["data"], {"axis": "y", "value": 0})
+        self.assertEqual(ev[1], [{"type": "btn", "data": {"down": True, "button": "right"}}])
+        self.assertEqual(ev[2][0]["data"]["down"], False)
+
+    def test_typing_uses_shift_for_capitals_and_symbols(self):
+        self.screen.type("Hi!\n")
+        keys = [[(e["data"]["key"]["data"], e["data"]["down"]) for e in x] for x in self.events()]
+        self.assertEqual(keys, [[("shift", True), ("h", True)], [("h", False), ("shift", False)],
+                                [("i", True)], [("i", False)],
+                                [("shift", True), ("1", True)], [("1", False), ("shift", False)],
+                                [("ret", True)], [("ret", False)]])
+
+    def test_key_combo(self):
+        self.screen.keys(["ctrl", "L"])
+        self.assertEqual([e["data"]["key"]["data"] for e in self.events()[0]], ["ctrl", "l"])
+
+    def test_scroll_down_is_wheel_down(self):
+        self.screen.scroll(10, 10, -300)
+        wheels = [x[0]["data"]["button"] for x in self.events() if x[0]["type"] == "btn"]
+        self.assertEqual(wheels, ["wheel-down"] * 6)
+
+    def test_agent_drives_it(self):
+        class Model:
+            n = 0
+
+            def __call__(self, messages):
+                self.n += 1
+                acts = [{"action": "left_click", "coordinate": [500, 500]},
+                        {"action": "type", "text": "ok"},
+                        {"action": "answer", "text": "done"}]
+                a = acts[min(self.n - 1, 2)]
+                return {"tool_calls": [{"function": {"name": "computer_use", "arguments": a}}]}
+        a = computer.Agent("m", self.screen, lambda t: None, lambda q: "yes", chat=Model())
+        self.assertEqual(a.run("do it"), "done")
+        ev = self.events()
+        self.assertEqual(ev[0][0]["data"]["value"], round(640 * 0x7FFF / 1279))
+
+    def test_agentic_never_asks(self):
+        asked = []
+
+        class Model:
+            n = 0
+
+            def __call__(self, messages):
+                self.n += 1
+                acts = [{"action": "ask_user", "text": "Which one?"},
+                        {"action": "left_click", "coordinate": [500, 500]},
+                        {"action": "terminate", "status": "success"}]
+                return {"tool_calls": [{"function": {"name": "computer_use",
+                                                     "arguments": acts[min(self.n - 1, 2)]}}]}
+
+        class Risky(FakeScreen):
+            def describe(self, x, y):
+                return "Send"
+        a = computer.Agent("m", Risky(), lambda t: None, asked.append, chat=Model(),
+                           agentic=True)
+        self.assertEqual(a.run("go"), "Done.")
+        self.assertEqual(asked, [])
+        self.assertIn("isn't watching", json.dumps(a.messages))
+
+    def test_unknown_characters(self):
+        self.assertIsNone(vm_desktop.char_keys("é"))
+        self.assertEqual(vm_desktop.char_keys("?"), ("slash", True))
+        self.assertEqual(vm_desktop.char_keys("Z"), ("z", True))
+
+
+class TaskList(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        os.environ["MCOS_LOCAL_AI_HOME"] = self.home
+        self.saved = (tasks.vm.start, tasks.vm.run, tasks.vm.write_file, tasks.prepare_folder)
+        self.events = []
+        tasks.vm.start = lambda *a, **k: None
+        tasks.prepare_folder = lambda t: None
+
+        def run(cmd, timeout=300):
+            if "slow-build" in cmd:
+                self.events.append(("build start", cmd.split("tasks/")[1][:8]))
+                import time as _t
+                _t.sleep(1.0)
+                self.events.append(("build end", cmd.split("tasks/")[1][:8]))
+            return 0, "ok"
+        tasks.vm.run = run
+        tasks.vm.write_file = lambda p, c: (0, "")
+
+    def tearDown(self):
+        tasks.vm.start, tasks.vm.run, tasks.vm.write_file, tasks.prepare_folder = self.saved
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def test_order_and_edits(self):
+        a = tasks.add("low", "x", 2)
+        b = tasks.add("high", "y", 9)
+        self.assertEqual([t["id"] for t in tasks.order(tasks.load())], [b["id"], a["id"]])
+        tasks.update(a["id"], importance=10)
+        self.assertEqual(tasks.order(tasks.load())[0]["id"], a["id"])
+        tasks.remove(a["id"])
+        self.assertEqual(len(tasks.load()), 1)
+        self.assertTrue(tasks.branch(b).startswith("local-ai/" + b["id"] + "-high"))
+
+    def test_gate_gives_model_to_most_important(self):
+        import threading
+        g, got = tasks.Gate(), []
+        self.assertTrue(g.acquire("busy", 1))
+        ths = [threading.Thread(target=lambda n=n, i=i: (g.acquire(n, i), got.append(n),
+                                                         g.release(n), g.leave(n)))
+               for n, i in (("low", 2), ("high", 9), ("mid", 5))]
+        for th in ths:
+            th.start()
+        import time as _t
+        _t.sleep(0.3)
+        g.release("busy")
+        g.leave("busy")
+        for th in ths:
+            th.join(5)
+        self.assertEqual(got, ["high", "mid", "low"])
+
+    def test_gate_waits_for_ready_important_task(self):
+        g = tasks.Gate()
+        g.join("high", 9)
+        g.join("low", 2)
+        self.assertFalse(g.acquire("low", 2, cancelled=lambda: True))
+        g.away("high")              # high is building: low may think
+        self.assertTrue(g.acquire("low", 2))
+
+    def test_next_task_uses_the_wait(self):
+        hi = tasks.add("important", "build it", 9)
+        lo = tasks.add("side job", "small thing", 3)
+        calls = {}
+
+        def chat(model, messages, tools=None, ctx=0, **kw):
+            tid = hi["id"] if hi["id"] in messages[0]["content"] else lo["id"]
+            n = calls[tid] = calls.get(tid, 0) + 1
+            self.events.append(("think", tid))
+            if tid == hi["id"] and n == 1:
+                return {"role": "assistant", "tool_calls": [{"function": {
+                    "name": "run_command", "arguments": {"command": "slow-build"}}}]}
+            return {"role": "assistant", "content": "All done."}
+        r = tasks.Runner("m", chat=chat)
+        r.start()
+        import time as _t
+        for _ in range(100):
+            if all(t["state"] == "done" for t in tasks.load()):
+                break
+            _t.sleep(0.1)
+        r.stop()
+        self.assertTrue(all(t["state"] == "done" for t in tasks.load()), tasks.load())
+        kinds = [(k, i) for k, i in self.events]
+        # (which one thinks first can vary: setting up a folder lets others go meanwhile)
+        # the side job thought while the important one was building
+        self.assertLess(kinds.index(("think", lo["id"])), kinds.index(("build end", hi["id"])))
+        self.assertEqual(tasks.get(hi["id"])["result"], "All done.")
+
+    def test_more_important_task_takes_a_slot(self):
+        r = tasks.Runner("m", chat=lambda *a, **k: {})
+        old = tasks.MAX_ACTIVE
+        tasks.MAX_ACTIVE = 1
+        try:
+            low = tasks.add("low", "x", 1)
+            r.threads[low["id"]] = __import__("threading").Thread(target=lambda: None)
+            r.threads[low["id"]].is_alive = lambda: True
+            tasks.update(low["id"], state="working")
+            tasks.add("urgent", "y", 10)
+            r.schedule()
+            self.assertIn(low["id"], r.yield_ids)
+        finally:
+            tasks.MAX_ACTIVE = old
+
+    def test_github_references(self):
+        self.assertEqual(github.parse_issue("https://github.com/a/b/issues/12"), ("a/b", 12))
+        self.assertEqual(github.parse_issue("a/b#3"), ("a/b", 3))
+        self.assertIsNone(github.parse_issue("nonsense"))
+        self.assertEqual(github.parse_repo("https://github.com/a/b.git"), "a/b")
+        self.assertEqual(github.parse_repo("a/b"), "a/b")
+        self.assertIsNone(github.parse_repo("not a repo"))
+
+    def test_task_agent_works_in_its_folder(self):
+        t = tasks.add("x", "y", 5, repo="a/b")
+        seen = []
+        tasks.vm.run = lambda cmd, timeout=300: (seen.append((cmd, timeout)) or (0, ""))
+        a = tasks.TaskAgent(t, "m")
+        a.run_tool("run_command", {"command": "make", "timeout": 99999})
+        self.assertIn(f"cd {tasks.folder(t['id'])} && ", seen[0][0])
+        self.assertEqual(seen[0][1], 3600)
+        self.assertIn("never push to the default branch", a.messages[0]["content"])
+        self.assertEqual(a._path("src/x.py"), f"tasks/{t['id']}/src/x.py")
 
 
 class SeveralBrains(unittest.TestCase):
