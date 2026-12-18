@@ -13,16 +13,20 @@ import urllib.request
 
 from . import paths
 
+
 # MC OS's OAuth app (MCOperatingSystem org), device flow enabled
 CLIENT_ID = "Ov23lisKRc12sEHa8txf"
 SCOPES = "repo workflow"
 API = "https://api.github.com"
 
+
 class GitHubError(Exception):
     pass
 
+
 def _file():
     return os.path.join(paths.root(), "github.json")
+
 
 def token():
     try:
@@ -31,12 +35,14 @@ def token():
     except (OSError, ValueError):
         return None
 
+
 def user():
     try:
         with open(_file()) as f:
             return json.load(f).get("login")
     except (OSError, ValueError):
         return None
+
 
 def save(tok):
     """Checks the token with GitHub and keeps it. Returns the account name."""
@@ -50,19 +56,29 @@ def save(tok):
     os.replace(_file() + ".tmp", _file())
     return login
 
+
 def sign_out():
     try:
         os.remove(_file())
     except FileNotFoundError:
         pass
 
+
 def _post(url, fields):
-    req = urllib.request.Request(url, data=json.dumps(fields).encode(),
+    req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode(),
                                  headers={"Accept": "application/json",
-                                          "Content-Type": "application/json",
                                           "User-Agent": "mcos-local-ai"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:      # GitHub says why in the body
+        try:
+            return json.load(e)
+        except ValueError:
+            raise GitHubError(f"GitHub answered with an error ({e.code}).") from e
+    except OSError as e:
+        raise GitHubError(f"Couldn't reach GitHub: {e}") from e
+
 
 def device_start():
     """-> {"user_code", "verification_uri", "device_code", "interval", "expires_in"}"""
@@ -70,6 +86,7 @@ def device_start():
     if "device_code" not in r:
         raise GitHubError(r.get("error_description") or "GitHub sign-in isn't available.")
     return r
+
 
 def device_wait(start, cancelled=lambda: False):
     """Waits until the person typed the code on github.com. Returns the account name."""
@@ -92,6 +109,7 @@ def device_wait(start, cancelled=lambda: False):
             raise GitHubError(r.get("error_description") or err or "Sign-in failed.")
     raise GitHubError("The code ran out. Try again.")
 
+
 def api(path, tok=None, method="GET", body=None):
     tok = tok or token()
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "mcos-local-ai",
@@ -108,6 +126,7 @@ def api(path, tok=None, method="GET", body=None):
     except OSError as e:
         raise GitHubError(f"Couldn't reach GitHub: {e}") from e
 
+
 def parse_issue(text):
     """"owner/repo#12" or an issue/PR link -> (owner/repo, 12), else None."""
     text = text.strip()
@@ -122,6 +141,7 @@ def parse_issue(text):
             return repo, int(num)
     return None
 
+
 def parse_repo(text):
     """"owner/repo" or a repo link -> "owner/repo", else None."""
     text = text.strip().removesuffix(".git").rstrip("/")
@@ -130,6 +150,7 @@ def parse_repo(text):
     if text.count("/") == 1 and all(p and " " not in p for p in text.split("/")):
         return text
     return None
+
 
 def issue(repo, number):
     """The issue's title and text, with its comments."""
