@@ -15,7 +15,7 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (vm_desktop, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
+from mcos_local_ai import (vm_desktop, tasks, github, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
@@ -671,6 +671,118 @@ class AiOwnComputer(unittest.TestCase):
         self.assertIsNone(vm_desktop.char_keys("é"))
         self.assertEqual(vm_desktop.char_keys("?"), ("slash", True))
         self.assertEqual(vm_desktop.char_keys("Z"), ("z", True))
+
+
+class TaskList(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        os.environ["MCOS_LOCAL_AI_HOME"] = self.home
+        self.saved = (tasks.vm.start, tasks.vm.run, tasks.vm.write_file, tasks.prepare_folder)
+        self.events = []
+        tasks.vm.start = lambda *a, **k: None
+        tasks.prepare_folder = lambda t: None
+
+        def run(cmd, timeout=300):
+            if "slow-build" in cmd:
+                self.events.append(("build start", cmd.split("tasks/")[1][:8]))
+                import time as _t
+                _t.sleep(1.0)
+                self.events.append(("build end", cmd.split("tasks/")[1][:8]))
+            return 0, "ok"
+        tasks.vm.run = run
+        tasks.vm.write_file = lambda p, c: (0, "")
+
+    def tearDown(self):
+        tasks.vm.start, tasks.vm.run, tasks.vm.write_file, tasks.prepare_folder = self.saved
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def test_order_and_edits(self):
+        a = tasks.add("low", "x", 2)
+        b = tasks.add("high", "y", 9)
+        self.assertEqual([t["id"] for t in tasks.order(tasks.load())], [b["id"], a["id"]])
+        tasks.update(a["id"], importance=10)
+        self.assertEqual(tasks.order(tasks.load())[0]["id"], a["id"])
+        tasks.remove(a["id"])
+        self.assertEqual(len(tasks.load()), 1)
+        self.assertTrue(tasks.branch(b).startswith("local-ai/" + b["id"] + "-high"))
+
+    def test_gate_gives_model_to_most_important(self):
+        import threading
+        g, got = tasks.Gate(), []
+        self.assertTrue(g.acquire("busy", 1))
+        ths = [threading.Thread(target=lambda n=n, i=i: (g.acquire(n, i), got.append(n),
+                                                         g.release(n)))
+               for n, i in (("low", 2), ("high", 9), ("mid", 5))]
+        for th in ths:
+            th.start()
+        import time as _t
+        _t.sleep(0.3)
+        g.release("busy")
+        for th in ths:
+            th.join(5)
+        self.assertEqual(got, ["high", "mid", "low"])
+
+    def test_next_task_uses_the_wait(self):
+        hi = tasks.add("important", "build it", 9)
+        lo = tasks.add("side job", "small thing", 3)
+        calls = {}
+
+        def chat(model, messages, tools=None, ctx=0, **kw):
+            tid = hi["id"] if hi["id"] in messages[0]["content"] else lo["id"]
+            n = calls[tid] = calls.get(tid, 0) + 1
+            self.events.append(("think", tid))
+            if tid == hi["id"] and n == 1:
+                return {"role": "assistant", "tool_calls": [{"function": {
+                    "name": "run_command", "arguments": {"command": "slow-build"}}}]}
+            return {"role": "assistant", "content": "All done."}
+        r = tasks.Runner("m", chat=chat)
+        r.start()
+        import time as _t
+        for _ in range(100):
+            if all(t["state"] == "done" for t in tasks.load()):
+                break
+            _t.sleep(0.1)
+        r.stop()
+        self.assertTrue(all(t["state"] == "done" for t in tasks.load()), tasks.load())
+        kinds = [(k, i) for k, i in self.events]
+        self.assertEqual(kinds[0], ("think", hi["id"]))
+        # the side job thought while the important one was building
+        self.assertLess(kinds.index(("think", lo["id"])), kinds.index(("build end", hi["id"])))
+        self.assertEqual(tasks.get(hi["id"])["result"], "All done.")
+
+    def test_more_important_task_takes_a_slot(self):
+        r = tasks.Runner("m", chat=lambda *a, **k: {})
+        old = tasks.MAX_ACTIVE
+        tasks.MAX_ACTIVE = 1
+        try:
+            low = tasks.add("low", "x", 1)
+            r.threads[low["id"]] = __import__("threading").Thread(target=lambda: None)
+            r.threads[low["id"]].is_alive = lambda: True
+            tasks.update(low["id"], state="working")
+            tasks.add("urgent", "y", 10)
+            r.schedule()
+            self.assertIn(low["id"], r.yield_ids)
+        finally:
+            tasks.MAX_ACTIVE = old
+
+    def test_github_references(self):
+        self.assertEqual(github.parse_issue("https://github.com/a/b/issues/12"), ("a/b", 12))
+        self.assertEqual(github.parse_issue("a/b#3"), ("a/b", 3))
+        self.assertIsNone(github.parse_issue("nonsense"))
+        self.assertEqual(github.parse_repo("https://github.com/a/b.git"), "a/b")
+        self.assertEqual(github.parse_repo("a/b"), "a/b")
+        self.assertIsNone(github.parse_repo("not a repo"))
+
+    def test_task_agent_works_in_its_folder(self):
+        t = tasks.add("x", "y", 5, repo="a/b")
+        seen = []
+        tasks.vm.run = lambda cmd, timeout=300: (seen.append((cmd, timeout)) or (0, ""))
+        a = tasks.TaskAgent(t, "m")
+        a.run_tool("run_command", {"command": "make", "timeout": 99999})
+        self.assertIn(f"cd {tasks.folder(t['id'])} && ", seen[0][0])
+        self.assertEqual(seen[0][1], 3600)
+        self.assertIn("never push to the default branch", a.messages[0]["content"])
+        self.assertEqual(a._path("src/x.py"), f"tasks/{t['id']}/src/x.py")
 
 
 class SeveralBrains(unittest.TestCase):

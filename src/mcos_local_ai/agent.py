@@ -72,6 +72,7 @@ def run_tool(name, args):
 class Agent:
     """The coding helper in its own computer (the VM)."""
     system, tools = SYSTEM, TOOLS
+    max_steps = MAX_STEPS
 
     def __init__(self, model, ctx=16384, helper=None):
         self.model, self.ctx, self.helper = model, ctx, helper
@@ -99,7 +100,7 @@ class Agent:
         ("text", final answer) tell the window what's happening."""
         self._chat = chat
         self.messages.append({"role": "user", "content": text})
-        for _ in range(MAX_STEPS):
+        for _ in range(self.max_steps):
             if cancelled():
                 return
             msg = chat(self.model, self.messages, tools=self.tools, ctx=self.ctx)

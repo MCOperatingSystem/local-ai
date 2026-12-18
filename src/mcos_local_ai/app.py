@@ -852,6 +852,7 @@ class ChatPage(QWidget):
             bl = QHBoxLayout(box)
             self.vm_status = label("The AI's own computer is off.")
             bl.addWidget(self.vm_status, 1)
+            bl.addWidget(button("Tasks", self.open_tasks, icon="view-task"))
             bl.addWidget(button("Copy the AI's files here", self.copy_out, icon="folder-download"))
             bl.addWidget(button("Open a terminal in it", self.terminal, icon="utilities-terminal"))
             bl.addWidget(button("Fresh computer", self.reset_vm, icon="view-refresh"))
@@ -1185,6 +1186,16 @@ class ChatPage(QWidget):
             self.worker.stop = True
 
     # coding computer buttons
+    tasks_window = None
+
+    def open_tasks(self):
+        """The task list: several jobs by importance, also for GitHub repositories."""
+        from .tasks_page import TasksDialog
+        if self.tasks_window is None:
+            self.tasks_window = TasksDialog(self, self.cfg)
+        self.tasks_window.show()
+        self.tasks_window.raise_()
+
     def copy_out(self):
         dest = os.path.join(paths.projects(), "work")
         try:
@@ -1216,6 +1227,8 @@ class ChatPage(QWidget):
         if self._answered is not None:
             self._answer = False
             self._answered.set()       # a helper waiting for an answer gets "no"
+        if self.tasks_window is not None:
+            self.tasks_window.shutdown()
         if self.vm_mode:
             try:
                 vm.stop()

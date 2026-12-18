@@ -97,6 +97,18 @@ jobs:
           ls -l /dev/kvm || true
       - run: python3 tests/e2e_vm.py
 
+  github-sign-in:
+    # GitHub's device sign-in answers for our app (the task list's "Sign in to GitHub")
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd src && python3 -c "
+          from mcos_local_ai import github
+          r = github.device_start()
+          assert r['user_code'] and r['verification_uri'].startswith('https://github.com/'), r
+          print('device sign-in ok', r['verification_uri'])"
+
   vm-desktop:
     # the AI's own computer with a desktop, used by mouse and keyboard through QEMU
     if: github.event_name != 'push'
