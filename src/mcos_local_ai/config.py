@@ -46,7 +46,7 @@ PROFILE_KEYS = ("use", "prefer", "ctx", "model_id", "ollama_name", "model_label"
                 "helper_ollama_name", "helper_label", "engine")
 DEFAULT_NAMES = {"chat": "Chat", "coding": "Coding", "coding_local": "Coding on this PC", "writing": "Writing",
                  "learning": "Homework", "game": "Minecraft",
-                 "support": "Private talk"}
+                 "support": "Private talk", "computer": "Browser helper"}
 
 
 def _migrate(data):

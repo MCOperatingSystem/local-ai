@@ -15,7 +15,7 @@ TMP = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
-from mcos_local_ai import (block, brain, bridge, catalog, config, fit, hardware, local_agent,  # noqa: E402
+from mcos_local_ai import (block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 
@@ -426,6 +426,127 @@ class LocalCoding(unittest.TestCase):
     def test_picks_a_coding_model(self):
         good, _ = picker.rank(models(), specs(ram=32, vram=12), "coding_local")
         self.assertGreaterEqual(good[0].model["uses"]["coding"], 60)
+
+
+class FakeScreen:
+    def __init__(self):
+        self.done, self.under = [], ""
+
+    def size(self):
+        return (1280, 800)
+
+    def screenshot(self):
+        return b"\x89PNG fake"
+
+    def click(self, x, y, button="left", count=1):
+        self.done.append(("click", x, y, button, count))
+
+    def move(self, x, y):
+        self.done.append(("move", x, y))
+
+    def drag(self, *a):
+        self.done.append(("drag",) + a)
+
+    def type(self, text):
+        self.done.append(("type", text))
+
+    def keys(self, names):
+        self.done.append(("keys", tuple(names)))
+
+    def scroll(self, x, y, dy):
+        self.done.append(("scroll", dy))
+
+    def describe(self, x, y):
+        return self.under
+
+    def focus_point(self):
+        return (0, 0)
+
+    def mouse(self):
+        return (0, 0)
+
+
+class ComputerUse(unittest.TestCase):
+    def test_parse_all_formats(self):
+        a = {"action": "left_click", "coordinate": [500, 250]}
+        self.assertEqual(computer.parse({"tool_calls": [{"function": {
+            "name": "computer_use", "arguments": a}}]}), a)
+        self.assertEqual(computer.parse({"content": 'ok <tool_call>{"name": "computer_use", '
+                                         '"arguments": {"action": "type", "text": "hi"}}'
+                                         '</tool_call>'})["text"], "hi")
+        self.assertEqual(computer.parse({"content": '{"action": "wait", "time": 1}'})["action"],
+                         "wait")
+        self.assertIsNone(computer.parse({"content": "I think the page is loading."}))
+
+    def test_coordinates_are_0_to_1000(self):
+        self.assertEqual(computer.scale([500, 500], (1280, 800)), (640, 400))
+        self.assertEqual(computer.scale([1000, 1000], (1280, 800)), (1279, 799))
+
+    def run_agent(self, replies, under="", answers=("yes",)):
+        screen = FakeScreen()
+        screen.under = under
+        replies = iter(replies)
+        asked = []
+        answers = iter(answers)
+
+        def ask(q):
+            asked.append(q)
+            return next(answers, None)
+        chat = lambda msgs: {"tool_calls": [{"function": {"name": "computer_use",
+                                                          "arguments": next(replies)}}]}
+        out = computer.Agent("m", screen, lambda t: None, ask, chat=chat).run("do it")
+        return out, screen.done, asked
+
+    def test_a_task(self):
+        out, done, asked = self.run_agent([
+            {"action": "left_click", "coordinate": [100, 50]},
+            {"action": "type", "text": "library hours"},
+            {"action": "key", "keys": ["Enter"]},
+            {"action": "answer", "text": "Open 9 to 5."},
+            {"action": "terminate", "status": "success"}])
+        self.assertEqual(out, "Open 9 to 5.")
+        self.assertEqual(done, [("click", 128, 40, "left", 1), ("type", "library hours"),
+                                ("keys", ("Enter",))])
+        self.assertEqual(asked, [])
+
+    def test_risky_click_needs_the_person(self):
+        _, done, asked = self.run_agent([
+            {"action": "left_click", "coordinate": [500, 500]},
+            {"action": "terminate", "status": "failure"}], under="Place order", answers=())
+        self.assertEqual(done, [])                  # not clicked: the person said no
+        self.assertIn("Place order", asked[0])
+        _, done, _ = self.run_agent([
+            {"action": "left_click", "coordinate": [500, 500]},
+            {"action": "terminate", "status": "success"}], under="Send", answers=("yes",))
+        self.assertEqual(done[0][0], "click")
+
+    def test_stop(self):
+        screen = FakeScreen()
+        n = [0]
+
+        def chat(msgs):
+            n[0] += 1
+            return {"tool_calls": [{"function": {"arguments": {"action": "wait", "time": 0}}}]}
+        with self.assertRaises(computer.Stopped):
+            computer.Agent("m", screen, lambda t: None, lambda q: None,
+                           lambda: n[0] >= 2, chat=chat).run("x")
+
+    def test_only_new_screenshots_kept(self):
+        a = computer.Agent("m", FakeScreen(), print, lambda q: None, chat=lambda m: {})
+        for i in range(5):
+            a._shot(f"s{i}")
+        self.assertEqual(sum(1 for m in a.messages if m.get("images")), computer.KEEP_IMAGES)
+
+    def test_vision_models_only_for_computer_use(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:
+            models = json.load(f)["models"]
+        specs = Specs(32 * GB, 28 * GB, "cpu", 16, gpus=[Gpu("big", 24 * GB, "nvidia", True)],
+                      disk_free=500 * GB)
+        good, _ = picker.rank(models, specs, "computer")
+        self.assertTrue(good)
+        self.assertTrue(all(c.model.get("vision") for c in good))
+        good, _ = picker.rank(models, specs, "chat")
+        self.assertFalse(any(c.model.get("vision") for c in good))
 
 
 class SeveralBrains(unittest.TestCase):

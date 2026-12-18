@@ -15,6 +15,7 @@ Requires:       tar
 Requires:       zstd
 Requires:       python3-cryptography
 Requires:       python3-numpy
+Recommends:     python3-pyqt6-webengine
 # the coding helper's own computer
 Recommends:     qemu-system-x86
 Recommends:     qemu-img

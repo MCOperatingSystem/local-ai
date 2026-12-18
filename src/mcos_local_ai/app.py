@@ -112,6 +112,7 @@ def page(*widgets, stretch=True):
 USE_ICONS = {"chat": "dialog-messages", "coding": "utilities-terminal", "writing": "document-edit",
              "learning": "accessories-dictionary", "game": "applications-games",
              "support": "security-high", "coding_local": "computer",
+             "computer": "internet-web-browser",
              "art": "image-x-generic"}
 
 
@@ -223,7 +224,7 @@ class Window(QMainWindow):
             self.editing = None
             return self.open_chat()
         self.answers = {"use": use}
-        if use in ("coding", "coding_local", "game", "support"):
+        if use in ("coding", "coding_local", "game", "support", "computer"):
             self.answers["ctx"] = 8192 if use == "game" else 16384
         self.ask_priority()
 
@@ -473,8 +474,12 @@ class Window(QMainWindow):
             self.chat_page.shutdown()
             self.stack.removeWidget(self.chat_page)
             self.chat_page.deleteLater()
-        page_cls = BrainPage if self.cfg.get("engine") == "brain" else ChatPage
-        self.chat_page = page_cls(self, self.cfg)
+        if self.cfg.get("use") == "computer":
+            from .computer_page import ComputerPage
+            self.chat_page = ComputerPage(self, self.cfg, profile_bar(self, self.cfg["id"]))
+        else:
+            page_cls = BrainPage if self.cfg.get("engine") == "brain" else ChatPage
+            self.chat_page = page_cls(self, self.cfg)
         self.show_page(self.chat_page)
 
     def set_advanced(self, on):
@@ -1270,6 +1275,10 @@ class PassphraseDialog(QDialog):
 
 
 def main():
+    try:     # the browser part must be loaded before the app starts (if it's installed)
+        import PyQt6.QtWebEngineWidgets  # noqa: F401
+    except ImportError:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName("Local AI")
     app.setDesktopFileName("mcos-local-ai")
