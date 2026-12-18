@@ -2,7 +2,6 @@
 """The task list window: add tasks (or GitHub issues), set how important each one is, and
 watch what the AI is doing on each."""
 
-import threading
 import webbrowser
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
@@ -19,7 +18,6 @@ STATE_TEXT = {"queued": "⏳ waiting", "working": "🟢 working", "paused": "⏸
 
 class _Signals(QObject):
     changed = pyqtSignal()
-    signed_in = pyqtSignal(str)
 
 
 class TaskEditor(QDialog):
@@ -62,6 +60,47 @@ class TaskEditor(QDialog):
                 "prompt": self.prompt.toPlainText().strip() or self.title.text().strip(),
                 "importance": self.importance.value(),
                 "repo": github.parse_repo(self.repo.text()) or ""}
+
+
+class TokenDialog(QDialog):
+    """Two steps: open GitHub's page (boxes already ticked), press Generate, paste here."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Sign in to GitHub")
+        self.resize(520, 220)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("<b>1.</b> Open GitHub's page. Everything is already filled in: "
+                             "scroll down and press <b>Generate token</b>."))
+        open_btn = QPushButton("Open GitHub's token page")
+        open_btn.setProperty("primary", True)
+        open_btn.clicked.connect(lambda: webbrowser.open(github.NEW_TOKEN_URL))
+        lay.addWidget(open_btn)
+        lay.addWidget(QLabel("<b>2.</b> Copy the token GitHub shows and paste it here:"))
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token.setPlaceholderText("ghp_…")
+        lay.addWidget(self.token)
+        self.msg = QLabel()
+        self.msg.setWordWrap(True)
+        lay.addWidget(self.msg)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                              QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.check)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def check(self):
+        tok = self.token.text().strip()
+        if not tok:
+            self.msg.setText("Paste the token first.")
+            return
+        try:
+            github.save(tok)
+        except Exception as e:  # noqa: BLE001
+            self.msg.setText(f"{e} Check that you copied the whole token.")
+            return
+        self.accept()
 
 
 class TasksDialog(QDialog):
@@ -121,7 +160,6 @@ class TasksDialog(QDialog):
                              "gets a turn. Up to %d tasks are open at once." % tasks.MAX_ACTIVE))
 
         self.sig.changed.connect(self.refresh_soon)
-        self.sig.signed_in.connect(lambda _: self.show_github())
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.refresh)
@@ -140,46 +178,17 @@ class TasksDialog(QDialog):
             github.sign_out()
             self.show_github()
             return
-        try:
-            start = github.device_start()
-        except Exception as e:  # noqa: BLE001
-            return self._token_instead(str(e))
-        box = QMessageBox(self)
-        box.setWindowTitle("Sign in to GitHub")
-        box.setText(f"Type this code on GitHub:\n\n{start['user_code']}\n\n"
-                    "The page opens in your browser. This window closes by itself when you're "
-                    "done.")
-        paste = box.addButton("Use a token instead", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        webbrowser.open(start["verification_uri"])
-        done = {"cancel": False}
-
-        def wait():
+        tok = github.from_gh_cli()
+        if tok and QMessageBox.question(
+                self, "Sign in to GitHub", "The GitHub command line (gh) on this computer is "
+                "signed in. Use that account?") == QMessageBox.StandardButton.Yes:
             try:
-                who = github.device_wait(start, lambda: done["cancel"])
-                self.sig.signed_in.emit(who)
-            except Exception:  # noqa: BLE001
-                pass
-        threading.Thread(target=wait, daemon=True).start()
-        self.sig.signed_in.connect(box.accept)
-        box.exec()
-        self.sig.signed_in.disconnect(box.accept)
-        done["cancel"] = True
-        if box.clickedButton() is paste:
-            self._token_instead("")
-        self.show_github()
-
-    def _token_instead(self, why):
-        tok, ok = QInputDialog.getText(
-            self, "GitHub token", (why + "\n\n" if why else "") +
-            "Paste a GitHub token (github.com → Settings → Developer settings → Personal access "
-            "tokens) with access to your repositories' contents, issues and pull requests:",
-            QLineEdit.EchoMode.Password)
-        if ok and tok.strip():
-            try:
-                github.save(tok.strip())
+                github.save(tok)
             except Exception as e:  # noqa: BLE001
                 QMessageBox.warning(self, "GitHub", str(e))
+            self.show_github()
+            return
+        TokenDialog(self).exec()
         self.show_github()
 
     # ----- the list -----

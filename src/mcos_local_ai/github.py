@@ -1,22 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Signing in to GitHub (for the task list): the device flow, so the person only types a short
-code on github.com, or a pasted token. The token stays on this computer (file only the person
-can read) and is handed to the AI's own computer so it can clone, push and open pull
-requests."""
+"""Signing in to GitHub (for the task list): with a token. The app opens GitHub's "new token"
+page with the right boxes ticked, or takes the token of the gh command line if it's signed in.
+The token stays on this computer (file only the person can read) and is handed to the AI's own
+computer so it can clone, push and open pull requests."""
 
 import json
 import os
-import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
 from . import paths
 
 
-# MC OS's OAuth app (MCOperatingSystem org), device flow enabled
-CLIENT_ID = "Ov23lisKRc12sEHa8txf"
-SCOPES = "repo workflow"
 API = "https://api.github.com"
 
 
@@ -64,50 +59,23 @@ def sign_out():
         pass
 
 
-def _post(url, fields):
-    req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode(),
-                                 headers={"Accept": "application/json",
-                                          "User-Agent": "mcos-local-ai"})
+# a classic token with these boxes already ticked: the person only presses "Generate"
+NEW_TOKEN_URL = ("https://github.com/settings/tokens/new?scopes=repo,workflow"
+                 "&description=Local%20AI%20tasks")
+
+
+def from_gh_cli():
+    """The token of the GitHub command line (gh), if it's installed and signed in."""
+    import shutil
+    import subprocess
+    if not shutil.which("gh"):
+        return None
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:      # GitHub says why in the body
-        try:
-            return json.load(e)
-        except ValueError:
-            raise GitHubError(f"GitHub answered with an error ({e.code}).") from e
-    except OSError as e:
-        raise GitHubError(f"Couldn't reach GitHub: {e}") from e
-
-
-def device_start():
-    """-> {"user_code", "verification_uri", "device_code", "interval", "expires_in"}"""
-    r = _post("https://github.com/login/device/code", {"client_id": CLIENT_ID, "scope": SCOPES})
-    if "device_code" not in r:
-        raise GitHubError(r.get("error_description") or "GitHub sign-in isn't available.")
-    return r
-
-
-def device_wait(start, cancelled=lambda: False):
-    """Waits until the person typed the code on github.com. Returns the account name."""
-    interval = int(start.get("interval") or 5)
-    end = time.time() + int(start.get("expires_in") or 900)
-    while time.time() < end:
-        for _ in range(interval * 10):
-            if cancelled():
-                raise GitHubError("Cancelled.")
-            time.sleep(0.1)
-        r = _post("https://github.com/login/oauth/access_token",
-                  {"client_id": CLIENT_ID, "device_code": start["device_code"],
-                   "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
-        if r.get("access_token"):
-            return save(r["access_token"])
-        err = r.get("error")
-        if err == "slow_down":
-            interval += 5
-        elif err != "authorization_pending":
-            raise GitHubError(r.get("error_description") or err or "Sign-in failed.")
-    raise GitHubError("The code ran out. Try again.")
+        r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    tok = r.stdout.strip()
+    return tok if r.returncode == 0 and tok else None
 
 
 def api(path, tok=None, method="GET", body=None):
