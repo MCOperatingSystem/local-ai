@@ -711,16 +711,25 @@ class TaskList(unittest.TestCase):
         g, got = tasks.Gate(), []
         self.assertTrue(g.acquire("busy", 1))
         ths = [threading.Thread(target=lambda n=n, i=i: (g.acquire(n, i), got.append(n),
-                                                         g.release(n)))
+                                                         g.release(n), g.leave(n)))
                for n, i in (("low", 2), ("high", 9), ("mid", 5))]
         for th in ths:
             th.start()
         import time as _t
         _t.sleep(0.3)
         g.release("busy")
+        g.leave("busy")
         for th in ths:
             th.join(5)
         self.assertEqual(got, ["high", "mid", "low"])
+
+    def test_gate_waits_for_ready_important_task(self):
+        g = tasks.Gate()
+        g.join("high", 9)
+        g.join("low", 2)
+        self.assertFalse(g.acquire("low", 2, cancelled=lambda: True))
+        g.away("high")              # high is building: low may think
+        self.assertTrue(g.acquire("low", 2))
 
     def test_next_task_uses_the_wait(self):
         hi = tasks.add("important", "build it", 9)
@@ -745,7 +754,7 @@ class TaskList(unittest.TestCase):
         r.stop()
         self.assertTrue(all(t["state"] == "done" for t in tasks.load()), tasks.load())
         kinds = [(k, i) for k, i in self.events]
-        self.assertEqual(kinds[0], ("think", hi["id"]))
+        # (which one thinks first can vary: setting up a folder lets others go meanwhile)
         # the side job thought while the important one was building
         self.assertLess(kinds.index(("think", lo["id"])), kinds.index(("build end", hi["id"])))
         self.assertEqual(tasks.get(hi["id"])["result"], "All done.")

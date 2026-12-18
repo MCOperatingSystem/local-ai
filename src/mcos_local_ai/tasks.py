@@ -113,26 +113,39 @@ def branch(t):
 # ---------- who gets the model ----------
 
 class Gate:
-    """One model, many tasks: whoever is most important among the waiting tasks goes next."""
+    """One model, many tasks. Every open task counts as "ready" except while it runs a
+    command; the model goes to the most important ready task. So a less important task only
+    gets a turn while every more important one is busy building, testing or downloading."""
 
     def __init__(self):
         self.cond = threading.Condition()
-        self.waiting, self.busy = {}, None
+        self.ready, self.busy = {}, None
+
+    def join(self, tid, importance):
+        with self.cond:
+            self.ready[tid] = importance
+            self.cond.notify_all()
+
+    back = join
+
+    def away(self, tid):
+        with self.cond:
+            self.ready.pop(tid, None)
+            self.cond.notify_all()
+
+    leave = away
 
     def acquire(self, tid, importance, cancelled=lambda: False):
         with self.cond:
-            self.waiting[tid] = importance
-            try:
-                while True:
-                    if cancelled():
-                        return False
-                    top = max(self.waiting.items(), key=lambda kv: kv[1])[0]
-                    if self.busy is None and top == tid:
-                        self.busy = tid
-                        return True
-                    self.cond.wait(0.5)
-            finally:
-                self.waiting.pop(tid, None)
+            self.ready[tid] = importance
+            while True:
+                if cancelled():
+                    return False
+                top = max(self.ready.items(), key=lambda kv: kv[1])[0]
+                if self.busy is None and top == tid:
+                    self.busy = tid
+                    return True
+                self.cond.wait(0.5)
 
     def release(self, tid):
         with self.cond:
@@ -182,6 +195,15 @@ class TaskAgent(agent.Agent):
         self.tools = [RUN_TOOL] + [t for t in agent.TOOLS
                                    if t["function"]["name"] != "run_command"]
         super().__init__(model, ctx, helper)
+
+    on_away = on_back = staticmethod(lambda: None)
+
+    def tool(self, name, args):
+        self.on_away()          # running a command: the model is free for other tasks
+        try:
+            return super().tool(name, args)
+        finally:
+            self.on_back()
 
     def _path(self, p):
         p = str(p or "")
@@ -283,6 +305,7 @@ class Runner:
 
     def _launch(self, t):
         update(t["id"], state="working")
+        self.gate.join(t["id"], int(t.get("importance", 5)))
         th = threading.Thread(target=self._work, args=(t["id"],), daemon=True)
         self.threads[t["id"]] = th
         th.start()
@@ -300,6 +323,7 @@ class Runner:
             update(tid, state="failed", result=str(e))
             log(tid, "✖ " + str(e))
         finally:
+            self.gate.leave(tid)
             if tid in self.yield_ids:
                 self.yield_ids.discard(tid)
                 if (get(tid) or {}).get("state") == "working":
@@ -313,9 +337,14 @@ class Runner:
         tid = t["id"]
         log(tid, "▶ Getting the task's folder ready…")
         self.on_change()
+        self.gate.away(tid)     # setting up isn't thinking: others may go meanwhile
         vm.start()
         prepare_folder(t)
+        self.gate.back(tid, int(t.get("importance", 5)))
         a = TaskAgent(t, self.model, self.ctx, self.helper)
+        imp = lambda: int((get(tid) or t).get("importance", 5))  # noqa: E731
+        a.on_away = lambda: self.gate.away(tid)
+        a.on_back = lambda: self.gate.back(tid, imp())
         saved = _load_chat(tid)
         if saved:
             a.messages = saved
@@ -323,8 +352,7 @@ class Runner:
         gate, cancelled = self.gate, (lambda: self._cancelled(tid))
 
         def chat(model, messages, **kw):
-            imp = int((get(tid) or t).get("importance", 5))
-            if not gate.acquire(tid, imp, cancelled):
+            if not gate.acquire(tid, imp(), cancelled):
                 return {"role": "assistant", "content": ""}
             try:
                 return self.chat(model, messages, **kw)
