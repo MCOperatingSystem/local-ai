@@ -3,12 +3,13 @@
 
 import json
 
-from . import ollama, vm
+from . import ollama, vm, web
 
 SYSTEM = f"""You are a coding assistant with your own Arch Linux computer (a virtual machine).
 You have full access to it: you are user "{vm.USER}" with passwordless sudo, and your work
 folder is {vm.WORK}. Install anything you need with `sudo pacman -S --noconfirm --needed ...`
 (run `sudo pacman -Syu --noconfirm` once first if installs fail).
+You can search the web (web_search) and read pages (open_page) for docs and error messages.
 Use the tools to actually do the work: write the files, run them, read the errors and fix
 them until it works. Keep project files inside {vm.WORK}. When you're done, tell the person
 in a few simple sentences what you made and how to use it. They can copy your work folder to
@@ -76,6 +77,8 @@ class Agent:
 
     def __init__(self, model, ctx=16384, helper=None):
         self.model, self.ctx, self.helper = model, ctx, helper
+        # every coding helper can search the web and read pages
+        self.tools = list(self.tools) + [t for t in web.TOOLS if t not in self.tools]
         if helper:
             self.tools = list(self.tools) + [HELPER_TOOL]
         self.messages = [{"role": "system", "content": self.system}]
@@ -92,6 +95,8 @@ class Agent:
     def tool(self, name, args):
         if name == "ask_helper" and self.helper:
             return self.ask_helper(args.get("task", ""))
+        if name in web.NAMES:
+            return web.run(name, args)
         return self.run_tool(name, args)
 
     def ask(self, text, event=lambda kind, data: None, cancelled=lambda: False,
@@ -124,6 +129,10 @@ class Agent:
                     event("tool", "$ " + str(args.get("command", "")))
                 elif name == "ask_helper":
                     event("tool", "helper model: " + str(args.get("task", ""))[:120])
+                elif name == "web_search":
+                    event("tool", "🔎 " + str(args.get("query", "")))
+                elif name == "open_page":
+                    event("tool", "🌐 " + str(args.get("url", "")))
                 elif name in ("write_file", "read_file"):
                     event("tool", f"{name.replace('_', ' ')}: {args.get('path', '')}")
                 result = self.tool(name, args)

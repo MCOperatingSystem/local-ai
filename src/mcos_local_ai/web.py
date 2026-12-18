@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Web access for every coding helper: search the web and read pages as plain text (docs,
+error messages, package pages). Reading only: nothing is sent except the search words and the
+page address, and no sign-ins are used."""
+
+import html
+import html.parser
+import re
+import urllib.parse
+import urllib.request
+
+UA = "Mozilla/5.0 (X11; Linux x86_64) mcos-local-ai"
+MAX_TEXT = 12000
+SEARCH = "https://html.duckduckgo.com/html/?q="
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "web_search",
+        "description": ("Search the web (documentation, error messages, libraries, how-tos). "
+                        "Returns titles, links and snippets."),
+        "parameters": {"type": "object", "required": ["query"], "properties": {
+            "query": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "open_page",
+        "description": ("Read a web page as plain text (from web_search results or any "
+                        "http(s) link). Use page=2, 3… for long pages."),
+        "parameters": {"type": "object", "required": ["url"], "properties": {
+            "url": {"type": "string"}, "page": {"type": "number"}}}}},
+]
+NAMES = {t["function"]["name"] for t in TOOLS}
+
+
+class _Text(html.parser.HTMLParser):
+    SKIP = {"script", "style", "noscript", "svg", "head", "nav", "footer", "template"}
+    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
+             "section", "article", "table", "ul", "ol", "dt", "dd", "blockquote"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.skip, self.title, self._in_title = [], 0, "", False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        if tag == "title":
+            self._in_title = True
+        if tag in self.BLOCK:
+            self.out.append("\n")
+        if tag == "a" and not self.skip:
+            self._href = dict(attrs).get("href")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+        if tag == "title":
+            self._in_title = False
+        if tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self.skip:
+            self.out.append(data)
+
+
+def page_text(markup):
+    p = _Text()
+    p.feed(markup)
+    text = re.sub(r"[ \t\r\f\v]+", " ", "".join(p.out))
+    text = re.sub(r"\n\s*\n+", "\n\n", text).strip()
+    return p.title.strip(), text
+
+
+def _get(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        kind = r.headers.get("Content-Type", "")
+        data = r.read(3_000_000)
+        charset = r.headers.get_content_charset() or "utf-8"
+    return kind, data.decode(charset, errors="replace")
+
+
+def search_results(markup, limit=8):
+    """DuckDuckGo's plain HTML results -> [(title, url, snippet)]."""
+    out = []
+    for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>(.*?)'
+                         r'(?=<a[^>]+class="result__a"|$)', markup, re.S):
+        href, title, rest = m.groups()
+        href = html.unescape(href)
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        url = q.get("uddg", [href])[0]
+        if url.startswith("//"):
+            url = "https:" + url
+        sn = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', rest, re.S)
+        clean = lambda s: html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()  # noqa: E731
+        if "duckduckgo.com/y.js" in url:       # ads
+            continue
+        out.append((clean(title), url, clean(sn.group(1) if sn else "")))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def run(name, args, get=None):
+    """Runs a web tool for the model. Returns text."""
+    get = get or _get
+    try:
+        if name == "web_search":
+            q = str(args.get("query") or "").strip()
+            if not q:
+                return "empty search"
+            _, markup = get(SEARCH + urllib.parse.quote(q))
+            res = search_results(markup)
+            if not res:
+                return "No results."
+            return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
+        if name == "open_page":
+            url = str(args.get("url") or "").strip()
+            if not re.match(r"https?://", url):
+                return "Only http(s) links can be opened."
+            kind, body = get(url)
+            if "html" in kind or body.lstrip()[:1] == "<":
+                title, text = page_text(body)
+            else:
+                title, text = "", body
+            n = max(1, int(float(args.get("page") or 1)))
+            chunk = text[(n - 1) * MAX_TEXT:n * MAX_TEXT]
+            pages = max(1, -(-len(text) // MAX_TEXT))
+            head = f"{title}\n{url} (page {n} of {pages})\n\n" if title else \
+                f"{url} (page {n} of {pages})\n\n"
+            return head + (chunk or "(no more text)")
+    except Exception as e:  # noqa: BLE001
+        return f"Couldn't load it: {e}"
+    return f"unknown web tool {name}"
