@@ -984,6 +984,133 @@ class MinecraftBrain(unittest.TestCase):
         self.assertEqual(brain.hidden_for(32 << 30), 256)
 
 
+class MinecraftTeam(unittest.TestCase):
+    """One leader (Qwen) picks which small bot plays; bots wait on the disk until called."""
+    ACTIONS = MinecraftBrain.ACTIONS
+
+    def setUp(self):
+        import time as _time
+        self.time = _time
+        config.save({})
+        config.save_profile({"use": "game", "engine": "brain", "model_label": "Minecraft brain"})
+        brain.set_leader(True)
+        general = brain.brain_path()
+        for p in (general, ):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+        shutil.rmtree(brain.bots_dir(general), ignore_errors=True)
+        self.answer = {"bot": "fight", "say": "", "reason": "zombie close"}
+        self.prompts = []
+
+        def chat(model, messages, **kw):
+            self.prompts.append((model, messages, kw))
+            return {"content": json.dumps(self.answer)}
+
+        self.b = bridge.Bridge(chat=chat, start=None, leader_opts={
+            "has": lambda m: True, "every": 0.02, "model": "qwen3:1.7b"})
+
+    def session(self, talk=True):
+        return self.b.handle("/v1/session", {"game": "minecraft", "mode": "play", "chat": talk,
+                                             "actions": self.ACTIONS})[1]["session"]
+
+    def act(self, sid, chat=()):
+        obs = {"features": [0.5] * 6, "chat": list(chat)}
+        code, r = self.b.handle("/v1/act", {"session": sid, "observation": obs})
+        self.assertEqual(code, 200)
+        return r
+
+    def until(self, sid, check, chat=()):
+        for _ in range(200):
+            r = self.act(sid, chat)
+            if check(r):
+                return r
+            self.time.sleep(0.02)
+        self.fail("the leader never got there")
+
+    def test_leader_picks_a_bot_that_learns_in_its_own_file(self):
+        sid = self.session()
+        first = self.act(sid)
+        self.assertEqual(first["skill"], "general")          # general plays until the leader decides
+        self.b.handle("/v1/reward", {"session": sid, "points": 1, "event": "explored"})
+        r = self.until(sid, lambda r: r["skill"] == "fight")
+        self.assertIn("fight bot", r["thought"])
+        self.assertIn("zombie close", r["thought"])
+        self.b.handle("/v1/reward", {"session": sid, "points": 5, "event": "killed zombie"})
+        self.until(sid, lambda r: "killed zombie" in self.prompts[-1][1][1]["content"])
+        self.b.handle("/v1/end", {"session": sid})
+        general = brain.brain_path()
+        fight = os.path.join(brain.bots_dir(general), "fight.npz")
+        self.assertTrue(os.path.exists(general))               # saved when the fight bot took over
+        self.assertTrue(os.path.exists(fight))
+        self.assertEqual(brain.info(fight)["points"], 5)
+        self.assertEqual(brain.info(general)["points"], 1)
+        model, messages, kw = self.prompts[-1]
+        self.assertEqual((model, kw.get("think")), ("qwen3:1.7b", False))
+        self.assertIn("fight bot, playing for", messages[1]["content"])   # the bot's report
+
+    def test_leader_reads_chat_and_talks_like_a_person(self):
+        self.answer = {"bot": "general", "say": "nah im good", "reason": "chat"}
+        sid = self.session()
+        r = self.until(sid, lambda r: r["say"], chat=["<Steve> want to come mining?"])
+        self.assertEqual(r["say"], "nah im good")
+        system, user = self.prompts[-1][1][0]["content"], self.prompts[-1][1][1]["content"]
+        self.assertIn("<Steve> want to come mining?", user)
+        self.assertIn("Never flatter", system)
+        self.assertIn("you're so smart", system)
+        self.b.handle("/v1/end", {"session": sid})
+
+    def test_no_talking_without_the_chat_output(self):
+        self.answer = {"bot": "general", "say": "hi", "reason": ""}
+        sid = self.session(talk=False)
+        self.until(sid, lambda r: self.prompts)
+        for _ in range(20):
+            self.assertEqual(self.act(sid)["say"], "")
+            self.time.sleep(0.01)
+        self.assertIn("can't talk", self.prompts[-1][1][1]["content"])
+        self.b.handle("/v1/end", {"session": sid})
+
+    def test_leader_can_be_turned_off(self):
+        brain.set_leader(False)
+        sid = self.session()
+        for _ in range(10):
+            self.assertEqual(self.act(sid)["skill"], "general")
+            self.time.sleep(0.01)
+        self.assertEqual(self.prompts, [])
+        self.b.handle("/v1/end", {"session": sid})
+
+    def test_only_a_few_bots_stay_in_memory(self):
+        from mcos_local_ai import mc_team
+        cache = mc_team.Cache()
+        paths = [os.path.join(TMP, "cache", f"{n}.npz") for n in ("a", "b", "c", "d", "e")]
+        for p in paths:
+            cache.get(p, 4, ["x"], in_use=[paths[0]])
+        self.assertTrue(cache.is_loaded(paths[0]))             # playing: stays
+        self.assertTrue(cache.is_loaded(paths[-1]))
+        self.assertFalse(cache.is_loaded(paths[1]))            # oldest unused: back on the disk
+        self.assertLessEqual(len(cache.loaded), mc_team.KEEP_LOADED + 2)
+
+    def test_export_and_import_keep_the_bots(self):
+        general = brain.brain_path()
+        brain.Brain(4, ["a"], 8).save(general)
+        brain.Brain(4, ["a"], 8).save(os.path.join(brain.bots_dir(general), "fight--mace_elytra.npz"))
+        z = os.path.join(TMP, "team.zip")
+        brain.export_brain(brain.active(), z)
+        bid = brain.import_brain(z, "Copy")
+        self.assertEqual(brain.active(), bid)
+        from mcos_local_ai import mc_team
+        self.assertEqual(mc_team.bots_on_disk(brain.brain_path()), ["general", "fight/mace_elytra"])
+        brain.delete(bid)
+        self.assertFalse(os.path.isdir(brain.bots_dir(brain.file_of("minecraft", bid))))
+        with self.assertRaises(brain.BadBrain):
+            bad = os.path.join(TMP, "bad.zip")
+            import zipfile
+            with zipfile.ZipFile(bad, "w") as zf:
+                zf.writestr("../../evil.npz", b"x")
+            brain.import_brain(bad, "Bad")
+
+
 class Cleanup(unittest.TestCase):
     def test_only_models_unused_for_a_week(self):
         from mcos_local_ai import cleanup

@@ -54,4 +54,32 @@ code, act = b.handle("/v1/act", {"session": s["session"],
                                  "observation": {"health": 20, "looking_at": "zombie"}})
 print("act:", code, act)
 assert code == 200 and all(a["name"] in ("attack", "jump") for a in act["actions"])
+
+# the Minecraft leader: a real Qwen picks a bot and answers chat like a normal player
+import types  # noqa: E402
+
+from mcos_local_ai import mc_team  # noqa: E402
+
+picked = []
+s = types.SimpleNamespace(skill="farm", goal="", switch=picked.append,
+                          reports={"farm": mc_team.Report()})
+s.reports["farm"].add(-3, "got hurt")
+leader = mc_team.Leader(s, ollama.chat, ollama.start, model="qwen3:1.7b", every=3600)
+leader.thread.join(1800)
+assert not leader.status, leader.status
+leader.observation = {"player": {"health": 6, "max_health": 20, "food": 18, "dimension":
+                                 "overworld", "biome": "plains", "daytime": False},
+                      "entities": [{"id": "zombie", "distance": 2.1},
+                                   {"id": "skeleton", "distance": 9}]}
+leader.chat.extend(["<Steve> yo are you a bot or something", "<Alex> ur so smart, how do i "
+                    "find diamonds?"])
+FLATTERY = ("great question", "so smart", "amazing", "you're right", "love that", "brilliant",
+            "awesome question", "good question")
+for _ in range(3):
+    leader.decide()
+    said = leader.take_say()
+    print("leader:", picked[-1:] or s.skill, "|", leader.reason, "| says:", said)
+    assert not any(f in said.lower() for f in FLATTERY), said
+assert all(b in mc_team.BOTS for b in picked), picked
+leader.stop()
 print("all good")

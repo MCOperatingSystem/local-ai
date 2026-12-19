@@ -142,6 +142,89 @@ def delete(bid, game="minecraft"):
         os.remove(file_of(game, bid))
     except FileNotFoundError:
         pass
+    import shutil
+    shutil.rmtree(bots_dir(file_of(game, bid)), ignore_errors=True)
+
+
+def bots_dir(path):
+    """Folder of the smaller bots (fight, farm...) that belong to the brain file path."""
+    return path[:-4] + ".bots"
+
+
+def leader_on(game="minecraft"):
+    """Whether a ready-made model (Qwen) leads the bots; on unless turned off."""
+    return _load_index(game).get("leader", True) is not False
+
+
+def set_leader(on, game="minecraft"):
+    idx = _load_index(game)
+    idx["leader"] = bool(on)
+    _save_index(game, idx)
+
+
+def export_brain(bid, dest, game="minecraft"):
+    """Writes the brain and all its bots into one .zip file."""
+    import zipfile
+    path = file_of(game, bid)
+    tmp = dest + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        if os.path.exists(path):
+            z.write(path, "brain.npz")
+        d = bots_dir(path)
+        if os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                if f.endswith(".npz") and not f.endswith(".tmp.npz") and "-old-" not in f:
+                    z.write(os.path.join(d, f), "bots/" + f)
+    os.replace(tmp, dest)
+
+
+def _unzip_brain(src, tmp):
+    """(general brain file or None, {bot file name: file}) from an exported .zip."""
+    import shutil
+    import zipfile
+    general, bots = None, {}
+    try:
+        with zipfile.ZipFile(src) as z:
+            for n in z.namelist():
+                base = n.rsplit("/", 1)[-1]
+                ok_bot = (n.startswith("bots/") and n.count("/") == 1 and base.endswith(".npz")
+                          and all(c.isalnum() or c in "-_." for c in base))
+                if n != "brain.npz" and not ok_bot:
+                    continue
+                out = os.path.join(tmp, "general.npz" if n == "brain.npz" else "bot-" + base)
+                with z.open(n) as fi, open(out, "wb") as fo:
+                    shutil.copyfileobj(fi, fo, 1 << 20)
+                if n == "brain.npz":
+                    general = out
+                else:
+                    bots[base] = out
+    except (zipfile.BadZipFile, EOFError) as e:
+        raise BadBrain("This file is damaged.") from e
+    if general is None and not bots:
+        raise BadBrain("This file isn't a Local AI brain.")
+    return general, bots
+
+
+def import_brain(src, name, game="minecraft"):
+    """A new brain from an exported .zip (brain + bots) or a single .npz; checks every file.
+    Raises BadBrain when something isn't right."""
+    import shutil
+    import tempfile
+    import zipfile
+    with tempfile.TemporaryDirectory() as tmp:
+        if zipfile.is_zipfile(src):
+            general, bots = _unzip_brain(src, tmp)
+        else:
+            general, bots = src, {}
+        for f in ([general] if general else []) + list(bots.values()):
+            Brain.load(f)
+        bid = create(name, game, src=general)
+        if bots:
+            d = bots_dir(file_of(game, bid))
+            os.makedirs(d, exist_ok=True)
+            for base, f in bots.items():
+                shutil.copyfile(f, os.path.join(d, base))
+        return bid
 
 
 def brain_path(game="minecraft"):
@@ -351,7 +434,10 @@ class Trainer:
         if now - self._live > 2:          # tells the window that the game is connected
             self._live = now
             try:
-                live = os.path.join(os.path.dirname(self.path), "live")
+                d = os.path.dirname(self.path)
+                if d.endswith(".bots"):          # a bot (fight, farm...) of a brain
+                    d = os.path.dirname(d)
+                live = os.path.join(d, "live")
                 with open(live, "a"):
                     pass
                 os.utime(live)
