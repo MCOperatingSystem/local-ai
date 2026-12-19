@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Local AI's window: a few questions, the best model for this computer, then chat."""
 
+import json
 import os
 import re
 import subprocess
@@ -638,6 +639,17 @@ class BrainPage(QWidget):
             "brain slowly learns what earns them. It learns while it plays, and in watch mode "
             "from what you do and the points that follow. The mod connects by itself and uses "
             "the brain picked here."))
+        self.leader = QCheckBox("Let a ready-made AI (Qwen) lead: it reads the game chat, talks "
+                                "like a normal player, and calls the right bot (fight, farm, "
+                                "fish, mine...)")
+        self.leader.setToolTip(
+            "Each bot is its own small brain that only learns its job, and waits on the disk "
+            "until it's called, so farming isn't in memory during a fight. The first time, "
+            "Local AI downloads Qwen (about 1.4 to 2.6 GB). Turned off, one brain does "
+            "everything.")
+        self.leader.setChecked(brain.leader_on())
+        self.leader.toggled.connect(self.leader_toggled)
+        lay.addWidget(self.leader)
         row = QHBoxLayout()
         row.addWidget(label("Brain:"))
         self.pick = QComboBox()
@@ -655,6 +667,8 @@ class BrainPage(QWidget):
         card.setProperty("card", True)
         cl = QVBoxLayout(card)
         cl.addWidget(self.live)
+        self.team = label("", wrap=True)
+        cl.addWidget(self.team)
         cl.addWidget(self.stats)
         lay.addWidget(card)
         self.note = label("", muted=True)
@@ -694,13 +708,35 @@ class BrainPage(QWidget):
                      "time it starts a world.")
         self.refresh()
 
+    def leader_toggled(self, on):
+        brain.set_leader(on)
+        self.say("The leader will pick the bots from the next world you start." if on else
+                 "No leader: one brain does everything from the next world you start.")
+
     def refresh(self):
+        from . import mc_team
         seen = brain.last_seen()
-        if seen is not None and seen < 10:
+        live = seen is not None and seen < 10
+        if live:
             self.live.setText("🟢 Learning right now: Minecraft is connected.")
         else:
             self.live.setText("⚪ Not running. Start Minecraft with the AI control mod and the "
                               "picked brain plays and learns.")
+        team = ""
+        try:
+            with open(os.path.join(brain.game_dir(), "team.json")) as f:
+                t = json.load(f)
+            if live:
+                team = f"Playing now: {t.get('bot')} bot"
+                team += f" ({t['reason']})" if t.get("reason") else ""
+                team += f"\nLeader: {t['status']}" if t.get("status") else ""
+        except (OSError, ValueError):
+            pass
+        bots = [b for b in mc_team.bots_on_disk(self.path) if b != "general"]
+        if bots:
+            team += ("\n" if team else "") + "Bots that learned something: " + ", ".join(bots)
+        self.team.setText(team)
+        self.team.setVisible(bool(team))
         i = brain.info(self.path)
         if not i:
             self.stats.setText("This brain is empty: it hasn't learned anything yet.")
@@ -743,32 +779,37 @@ class BrainPage(QWidget):
         self.say(f"Deleted \"{name}\". Now using \"{self.pick.currentText()}\".")
 
     def export(self):
-        if not os.path.exists(self.path):
+        from . import mc_team
+        if not mc_team.bots_on_disk(self.path):
             return QMessageBox.information(self, "Local AI", "This brain hasn't learned anything "
                                            "yet, so there's nothing to export.")
         safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in self.pick.currentText())
         dest, _ = QFileDialog.getSaveFileName(
-            self, "Export brain", os.path.expanduser(f"~/{safe or 'brain'}.npz"),
-            "Local AI brain (*.npz)")
+            self, "Export brain", os.path.expanduser(f"~/{safe or 'brain'}.zip"),
+            "Local AI brain with its bots (*.zip)")
         if dest:
-            dest = dest if dest.endswith(".npz") else dest + ".npz"
-            shutil.copyfile(self.path, dest)
-            self.say(f"Exported to {dest}.")
+            dest = dest if dest.endswith(".zip") else dest + ".zip"
+            try:
+                brain.export_brain(brain.active(), dest)
+            except OSError as e:
+                return QMessageBox.warning(self, "Local AI", f"Couldn't save there: {e.strerror}")
+            self.say(f"Exported (with all its bots) to {dest}.")
 
     def import_(self):
         src, _ = QFileDialog.getOpenFileName(self, "Import brain", os.path.expanduser("~"),
-                                             "Local AI brain (*.npz)")
+                                             "Local AI brain (*.zip *.npz)")
         if not src:
             return
-        try:
-            brain.Brain.load(src)
-        except brain.BadBrain as e:
-            return QMessageBox.warning(self, "Local AI", str(e))
         name = self.ask_name("Name the imported brain",
                              os.path.splitext(os.path.basename(src))[0])
         if not name:
             return
-        brain.create(name, src=src)
+        try:
+            brain.import_brain(src, name)
+        except brain.BadBrain as e:
+            return QMessageBox.warning(self, "Local AI", str(e))
+        except OSError as e:
+            return QMessageBox.warning(self, "Local AI", f"Couldn't read that file: {e.strerror}")
         self.fill()
         self.say(f"Imported \"{self.pick.currentText()}\" and picked it.")
 

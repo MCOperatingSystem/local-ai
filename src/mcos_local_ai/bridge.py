@@ -8,9 +8,11 @@ points (rewards). Every step is logged under training/<game>/ and turned into sh
 AI gets better the more it plays or watches.
 
   GET  /v1/status                                   -> {api, ready, model, reason}
-  POST /v1/session {game, mode: play|watch, goal, actions:[{name, description, params}]}
+  POST /v1/session {game, mode: play|watch, goal, actions:[{name, description, params}],
+                    chat: true if the AI may write in the game chat}
                                                     -> {session}
-  POST /v1/act     {session, observation}           -> {actions:[{name, args}], thought}
+  POST /v1/act     {session, observation}           -> {actions:[{name, args}], thought,
+                                                        skill, say}
   POST /v1/observe {session, observation, actions, actor}  -> {}   (watch and learn)
   POST /v1/reward  {session, points, event}         -> {score}
   POST /v1/end     {session}                        -> {}
@@ -24,7 +26,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import block, config, hardware, ollama, paths
+from . import block, config, mc_team, ollama, paths
 
 PORT = int(os.environ.get("MCOS_LOCAL_AI_BRIDGE_PORT", "11450"))
 API = 1
@@ -80,7 +82,12 @@ class Session:
         self.actions = [a for a in body.get("actions") or [] if isinstance(a, dict) and a.get("name")]
         self.names = {a["name"] for a in self.actions}
         self.names_ordered = list(dict.fromkeys(a["name"] for a in self.actions))
-        self.trainer = None
+        self.can_talk = bool(body.get("chat"))
+        self.trainer = None             # the playing bot's learner (Minecraft brain)
+        self.skill = "general"          # the bot playing now (the leader picks it)
+        self.wanted = None              # the bot the leader picked, taken at the next step
+        self.reports = {"general": mc_team.Report()}
+        self.leader = None
         self.score = 0.0
         self.steps = []                 # recent (observation, actions)
         self.last_actions = []
@@ -88,6 +95,10 @@ class Session:
         self.lock = threading.Lock()
         os.makedirs(training_dir(self.game), exist_ok=True)
         self.log = os.path.join(training_dir(self.game), time.strftime("%Y-%m-%d") + ".jsonl")
+
+    def switch(self, bot):
+        """Called by the leader (its own thread): the game step takes it over."""
+        self.wanted = bot
 
     def write(self, entry):
         entry = {"t": round(time.time(), 3), "session": self.id, "mode": self.mode, **entry}
@@ -154,10 +165,11 @@ BRAIN_LABEL = "Minecraft brain (learns from points)"
 
 
 class Bridge:
-    def __init__(self, chat=ollama.chat, start=ollama.start):
+    def __init__(self, chat=ollama.chat, start=ollama.start, leader_opts=None):
         self.sessions = {}
         self.chat, self.start = chat, start
-        self.brains = {}          # brain file -> brain.Brain shared by the sessions using it
+        self.bots = mc_team.Cache()   # loaded bots, shared by the sessions using them
+        self.leader_opts = leader_opts or {}
         self.lock = threading.Lock()
 
     def model(self):
@@ -170,33 +182,52 @@ class Bridge:
         return self.model()[0] == "brain"
 
     def trainer(self, s, features):
-        """The session's learner, made when its first features arrive."""
+        """The playing bot's learner. Bots are loaded from the disk only when they play."""
         from . import brain
+        bot = s.wanted
+        if bot and bot != s.skill:
+            if s.trainer is not None:
+                s.trainer.flush()          # saves what the old bot learned
+                s.trainer = None
+            s.skill = bot
+            s.reports.pop(bot, None)
+            s.reports[bot] = mc_team.Report()
+            while len(s.reports) > 4:
+                s.reports.pop(next(iter(s.reports)))
+            s.write({"bot": bot, "reason": s.leader.reason if s.leader else ""})
+        s.wanted = None
         if s.trainer is not None:
             return s.trainer
-        with self.lock:
-            path = brain.brain_path(training_dir(s.game).rsplit(os.sep, 1)[-1])
-            active = any(x.trainer is not None and x.trainer.path == path
-                         for x in self.sessions.values())
-            b = self.brains.get(path) if active else None
-            if b is None:
-                b = None
-                if os.path.exists(path):
-                    try:
-                        b = brain.Brain.load(path)
-                    except brain.BadBrain:
-                        b = None
-                n = len(features)
-                if b is not None and b.n_in != n:
-                    # the game now sends different numbers: keep the old brain, start a new one
-                    os.replace(path, path.replace(".npz", f"-old-{int(time.time())}.npz"))
-                    b = None
-                if b is None:
-                    b = brain.Brain(n, s.names_ordered,
-                                    brain.hidden_for(hardware.meminfo()[0] or 8 << 30))
-                self.brains[path] = b
-            s.trainer = brain.Trainer(b, s.names_ordered, path)
-            return s.trainer
+        path = mc_team.bot_file(brain.brain_path(training_dir(s.game).rsplit(os.sep, 1)[-1]),
+                                s.skill)
+        in_use = [x.trainer.path for x in list(self.sessions.values()) if x.trainer is not None]
+        b = self.bots.get(path, len(features), s.names_ordered, in_use)
+        s.trainer = brain.Trainer(b, s.names_ordered, path)
+        return s.trainer
+
+    def leader(self, s):
+        """The session's leader (Qwen), when it is wanted and can run."""
+        from . import brain
+        if self.chat is None or not brain.leader_on():
+            return None
+        if s.leader is None or s.leader.stopped and not s.leader.status:
+            s.leader = mc_team.Leader(s, self.chat, self.start, can_talk=s.can_talk,
+                                      **self.leader_opts)
+        return s.leader
+
+    def write_team(self, s, l):
+        """What the window shows: which bot plays and what the leader is up to."""
+        now = time.time()
+        if now - getattr(s, "_team_at", 0) < 1:
+            return
+        s._team_at = now
+        try:
+            with open(os.path.join(training_dir(s.game), "team.json"), "w") as f:
+                json.dump({"t": now, "bot": s.skill, "reason": l.reason if l else "",
+                           "leader": (l.model if l else None),
+                           "status": (l.status if l else "")}, f)
+        except OSError:
+            pass
 
     def status(self):
         name, label = self.model()
@@ -225,12 +256,21 @@ class Bridge:
                 return 400, {"error": "The Minecraft brain needs observation.features "
                                       "(a list of numbers)."}
             try:
-                tr = self.trainer(s, feats)
+                with s.lock:
+                    tr = self.trainer(s, feats)
+                l = self.leader(s)
+                if l is not None:
+                    l.see(obs)
+                self.write_team(s, l)
                 if path == "/v1/act":
                     name = tr.act(feats)
                     acts = [{"name": name, "args": {}}]
                     s.record(obs, acts, "ai")
-                    return 200, {"actions": acts, "thought": ""}
+                    thought = f"{s.skill} bot" + (f": {l.reason}" if l and l.reason else "")
+                    if l and l.status:
+                        thought += f" ({l.status})"
+                    return 200, {"actions": acts, "thought": thought, "skill": s.skill,
+                                 "say": l.take_say() if l else ""}
                 for a in body.get("actions") or []:
                     if isinstance(a, dict) and a.get("name"):
                         tr.observe(feats, a["name"])
@@ -267,10 +307,14 @@ class Bridge:
                 return 400, {"error": "points must be a number"}
             if s.trainer is not None:
                 s.trainer.reward(points)
+            s.reports[s.skill].add(points, str(body.get("event") or ""))
             return 200, {"score": s.reward(points, str(body.get("event") or ""))}
         if path == "/v1/end":
-            if s.trainer is not None:
-                s.trainer.flush()
+            if s.leader is not None:
+                s.leader.stop()
+            with s.lock:
+                if s.trainer is not None:
+                    s.trainer.flush()
             self.sessions.pop(s.id, None)
             return 200, {}
         return 404, {"error": "unknown path"}
