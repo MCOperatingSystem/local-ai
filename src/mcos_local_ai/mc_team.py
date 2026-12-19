@@ -65,8 +65,10 @@ or asks for help, ignore spam, and don't reply to every message. Don't pretend t
 aren't: if someone sincerely asks whether you're an AI, say yes. Never share personal information, \
 and never ask anyone for theirs.
 
+Lines in capitals (DANGER) come first: staying alive matters more than anything else.
+
 Answer only with JSON: {"bot": one of the bot names, "say": "" or a short chat message, \
-"reason": "a few words"}."""
+"reason": "at most 8 words"}."""
 
 SCHEMA = {"type": "object", "required": ["bot", "say", "reason"], "properties": {
     "bot": {"type": "string", "enum": list(BOTS)},
@@ -194,6 +196,50 @@ def describe(observation):
     return "; ".join(parts)
 
 
+def hints(observation):
+    """Plain hints for small leader models, which miss the obvious (a zombie next to a player
+    with 6 health while the farm bot keeps farming)."""
+    if not isinstance(observation, dict):
+        return []
+    health, food, hostile = None, None, None
+    p = observation.get("player")
+    if isinstance(p, dict):
+        try:
+            health = float(p.get("health")) / float(p.get("max_health") or 20)
+            food = float(p.get("food")) / 20
+        except (TypeError, ValueError):
+            pass
+    f = observation.get("features")
+    if isinstance(f, list) and len(f) >= 44:
+        health = f[0] if health is None else health
+        food = f[1] if food is None else food
+        if f[23] > 0.5:
+            hostile = f[27] * 24
+    hostile_ids = ("zombie", "skeleton", "creeper", "spider", "enderman", "witch", "pillager",
+                   "vindicator", "drowned", "husk", "stray", "slime", "phantom", "blaze",
+                   "ghast", "piglin_brute", "hoglin", "wither_skeleton", "warden", "ravager",
+                   "evoker", "silverfish", "magma_cube", "guardian", "breeze", "bogged")
+    for m in observation.get("entities") or []:
+        if isinstance(m, dict) and str(m.get("id", "")).split(":")[-1] in hostile_ids:
+            try:
+                d = float(m.get("distance"))
+            except (TypeError, ValueError):
+                continue
+            hostile = d if hostile is None else min(hostile, d)
+    out = []
+    if hostile is not None and hostile <= 8:
+        if health is not None and health < 0.4:
+            out.append(f"DANGER: a hostile mob is {hostile:.0f} blocks away and health is low: "
+                       "pick flee (or fight if it can't get away).")
+        else:
+            out.append(f"A hostile mob is {hostile:.0f} blocks away: a fight bot fits.")
+    elif health is not None and health < 0.4:
+        out.append("Health is low and nothing is attacking: eat_heal fits.")
+    if food is not None and food < 0.3:
+        out.append("Food is low: eat_heal fits (or farm/fish to get food).")
+    return out
+
+
 class Leader:
     """One session's leader: a thread that looks at the game every few seconds (or right away
     when someone writes in chat) and picks the bot."""
@@ -277,6 +323,7 @@ class Leader:
         reports = [s.reports[b].text(b) for b in list(s.reports)[-4:]]
         user = (f"Now playing: {s.skill} bot.\n"
                 f"Game: {describe(self.observation) or 'unknown'}\n"
+                + "".join(f"{h}\n" for h in hints(self.observation))
                 + ("Bot reports:\n" + "\n".join(f"- {r}" for r in reports) + "\n" if reports else "")
                 + ("Your last choices: " + "; ".join(self.history) + "\n" if self.history else "")
                 + ("Chat (oldest first):\n" + "\n".join(self.chat) + "\n" if self.chat else "Chat: (quiet)\n")

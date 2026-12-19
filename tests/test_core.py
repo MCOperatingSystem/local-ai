@@ -1080,6 +1080,16 @@ class MinecraftTeam(unittest.TestCase):
         self.assertEqual(self.prompts, [])
         self.b.handle("/v1/end", {"session": sid})
 
+    def test_danger_hints_for_small_leaders(self):
+        from mcos_local_ai import mc_team
+        h = mc_team.hints({"player": {"health": 6, "max_health": 20, "food": 18},
+                           "entities": [{"id": "minecraft:zombie", "distance": 2.1}]})
+        self.assertTrue(h[0].startswith("DANGER") and "flee" in h[0])
+        self.assertIn("fight", mc_team.hints({"player": {"health": 20, "max_health": 20, "food": 20},
+                                              "entities": [{"id": "zombie", "distance": 4}]})[0])
+        self.assertEqual(mc_team.hints({"player": {"health": 20, "max_health": 20, "food": 20},
+                                        "entities": [{"id": "cow", "distance": 2}]}), [])
+
     def test_only_a_few_bots_stay_in_memory(self):
         from mcos_local_ai import mc_team
         cache = mc_team.Cache()

@@ -81,5 +81,7 @@ for _ in range(3):
     print("leader:", picked[-1:] or s.skill, "|", leader.reason, "| says:", said)
     assert not any(f in said.lower() for f in FLATTERY), said
 assert all(b in mc_team.BOTS for b in picked), picked
+assert any(b == "flee" or b.startswith("fight") for b in picked), \
+    f"zombie 2 blocks away at 6 health, but the leader kept {picked or s.skill}"
 leader.stop()
 print("all good")
