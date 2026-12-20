@@ -1178,6 +1178,8 @@ def main():
     app.setApplicationName("Local AI")
     app.setDesktopFileName("mcos-local-ai")
     app.setStyleSheet(STYLE)
+    if "--minecraft" in sys.argv[1:]:       # from the game (K, or AI Control's Mod Menu button)
+        config.update(side="minecraft")
     w = Window()
     w.show()
     return app.exec()
