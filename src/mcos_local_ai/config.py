@@ -70,8 +70,9 @@ def is_private(p):
 
 def visible():
     """Profiles shown in the list. Private chats aren't: they open only with their
-    passphrase, so nobody looking at the app can tell one exists."""
-    return [p for p in profiles() if not is_private(p)]
+    passphrase, so nobody looking at the app can tell one exists. Old Minecraft profiles
+    aren't either: Minecraft has its own page (Minecraft AI) now."""
+    return [p for p in profiles() if not is_private(p) and p.get("use") != "game"]
 
 
 def private():
@@ -81,7 +82,7 @@ def private():
 def start_profile():
     """The profile the app opens with: the active one, never a private chat."""
     a = active()
-    if not is_private(a):
+    if a and not is_private(a) and a.get("use") != "game":
         return a
     v = visible()
     return v[0] if v else None

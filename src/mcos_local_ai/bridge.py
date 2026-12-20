@@ -16,6 +16,9 @@ AI gets better the more it plays or watches.
   POST /v1/observe {session, observation, actions, actor}  -> {}   (watch and learn)
   POST /v1/reward  {session, points, event}         -> {score}
   POST /v1/end     {session}                        -> {}
+
+The Minecraft AI (node setup, modes, start/stop) lives in Local AI itself: the game mod only
+links keyboard, mouse and what the game shows, over POST /v2/link (see mc_link.py).
 """
 
 import json
@@ -26,7 +29,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import block, config, mc_team, ollama, paths
+from . import block, config, mc_link, mc_team, ollama, paths
 
 PORT = int(os.environ.get("MCOS_LOCAL_AI_BRIDGE_PORT", "11450"))
 API = 1
@@ -83,6 +86,7 @@ class Session:
         self.names = {a["name"] for a in self.actions}
         self.names_ordered = list(dict.fromkeys(a["name"] for a in self.actions))
         self.can_talk = bool(body.get("chat"))
+        self.brain = body.get("engine") == "brain"     # the Minecraft AI: always the brain
         self.trainer = None             # the playing bot's learner (Minecraft brain)
         self.skill = "general"          # the bot playing now (the leader picks it)
         self.wanted = None              # the bot the leader picked, taken at the next step
@@ -171,6 +175,7 @@ class Bridge:
         self.bots = mc_team.Cache()   # loaded bots, shared by the sessions using them
         self.leader_opts = leader_opts or {}
         self.lock = threading.Lock()
+        self.hub = mc_link.Hub(self)
 
     def model(self):
         p = config.game_profile() or {}
@@ -242,6 +247,8 @@ class Bridge:
     def handle(self, path, body):
         if path == "/v1/status":
             return 200, self.status()
+        if path == "/v2/link":
+            return self.hub.packet(body)
         if path == "/v1/session":
             s = Session(body)
             self.sessions[s.id] = s
@@ -249,7 +256,7 @@ class Bridge:
         s = self.sessions.get(str(body.get("session")))
         if s is None:
             return 404, {"error": "unknown session"}
-        if path in ("/v1/act", "/v1/observe") and self.uses_brain() and s.names:
+        if path in ("/v1/act", "/v1/observe") and (s.brain or self.uses_brain()) and s.names:
             obs = body.get("observation")
             feats = obs.get("features") if isinstance(obs, dict) else None
             if not isinstance(feats, list) or not feats:
