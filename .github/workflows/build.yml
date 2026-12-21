@@ -103,25 +103,6 @@ jobs:
           ls -l /dev/kvm || true
       - run: python3 tests/e2e_vm.py
 
-  net-debug:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-26.04-arm]
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq passt strace >/dev/null
-          uname -r; sysctl kernel.apparmor_restrict_unprivileged_userns
-          python3 tests/net_debug.py | grep -e '->' -e accept -e Failed -e failed
-          sudo dmesg | grep -i passt | tail -15
-          sudo grep -rn "unix" /etc/apparmor.d/usr.bin.passt /etc/apparmor.d/abstractions/passt
-          echo "=== without its AppArmor profile"
-          sudo ln -s /etc/apparmor.d/usr.bin.passt /etc/apparmor.d/disable/; sudo apparmor_parser -R /etc/apparmor.d/usr.bin.passt
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          python3 tests/net_debug.py | grep -e '->' -e accept -e Failed -e failed
-
   web:
     # the coding helpers' web search and page reading, on the real web
     runs-on: ubuntu-latest
