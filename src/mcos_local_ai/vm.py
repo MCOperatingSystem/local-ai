@@ -44,6 +44,7 @@ ARM_FIRMWARE = ("/usr/share/edk2/aarch64/QEMU_EFI.fd", "/usr/share/qemu-efi-aarc
 DISK_SIZE = "30G"
 USER = "ai"
 WORK = "/home/ai/work"
+DNS = "169.254.1.1"      # where the VM asks for names (passt answers, see start())
 
 
 class VmError(Exception):
@@ -121,6 +122,10 @@ users:
     ssh_authorized_keys:
       - {key}
 ssh_pwauth: false
+bootcmd:
+  - mkdir -p /etc/systemd/resolved.conf.d
+  - printf '[Resolve]\\nFallbackDNS={dns}\\n' > /etc/systemd/resolved.conf.d/local-ai.conf
+  - systemctl try-restart systemd-resolved || true
 runcmd:
   - [mkdir, -p, {work}]
   - [chown, "{user}:{user}", {work}]
@@ -144,7 +149,7 @@ def create(progress=lambda s: None):
     with open(key + ".pub") as f:
         pub = f.read().strip()
     with open(os.path.join(seed, "user-data"), "w") as f:
-        f.write(USER_DATA.format(user=USER, key=pub, work=WORK))
+        f.write(USER_DATA.format(user=USER, key=pub, work=WORK, dns=DNS))
     with open(os.path.join(seed, "meta-data"), "w") as f:
         f.write("instance-id: local-ai-1\nlocal-hostname: ai-computer\n")
     subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-o", d("seed.iso"), "-V", "cidata",
@@ -205,7 +210,9 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
         if os.path.exists(sock):
             os.remove(sock)
         # --no-map-gw: the VM can't reach this computer's own services through the gateway
-        subprocess.run(["passt", "--no-map-gw", "-q", "-s", sock, "-P", d("passt.pid"),
+        # --dns-forward: most systems look names up through a service of their own (127.0.0.53),
+        # which the VM can't reach either, so passt hands its questions on
+        subprocess.run(["passt", "--no-map-gw", "--dns-forward", DNS, "-q", "-s", sock, "-P", d("passt.pid"),
                         "-t", f"127.0.0.1/{p}:22", "-u", "none", "-1"], check=True,
                        capture_output=True)
         for _ in range(50):
