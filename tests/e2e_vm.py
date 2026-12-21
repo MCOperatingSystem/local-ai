@@ -34,11 +34,11 @@ try:
     print(out)
     assert "hi" in out
     if vm.network_mode() == "internet":
-        code, out = vm.run("curl -sS -m 20 -o /dev/null -w '%{http_code}' https://geo.mirror.pkgbuild.com/")
+        code, out = vm.run("curl -sS -m 60 -o /dev/null -w '%{http_code}' https://geo.mirror.pkgbuild.com/")
         print("internet:", code, out)
         assert out.strip().endswith("200"), out
         gw = vm.run("ip route | awk '/default/ {print $3; exit}'")[1].strip()
-        code, out = vm.run(f"curl -sS -m 10 http://{gw}:{host_port}/ ; echo rc=$?")
+        code, out = vm.run(f"curl -sS -m 30 http://{gw}:{host_port}/ ; echo rc=$?")
         print("host service through gateway:", out)
         assert "rc=0" not in out, "the VM reached this computer's own service"
     dest = tempfile.mkdtemp()

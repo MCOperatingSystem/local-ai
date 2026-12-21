@@ -222,7 +222,8 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     if ARM:
         accel = ["-machine", "virt,gic-version=max", "-bios", arm_firmware() or "", *accel]
         if not kvm():
-            accel += ["-cpu", "max"]
+            # "max" also imitates pointer signing, which makes everything several times slower
+            accel += ["-cpu", "cortex-a72"]
         screen = ["-device", "virtio-gpu-pci", "-device", "qemu-xhci", "-device", "usb-kbd"]
     else:
         screen = ["-vga", "std", "-device", "qemu-xhci"]
@@ -242,10 +243,15 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     wait_ready(600 if kvm() else 1800, progress)
 
 
+def login_time():
+    """Seconds one login may take. Without KVM the computer is imitated, and logging in is slow."""
+    return 5 if kvm() else 60
+
+
 def ssh_cmd(*extra):
     return ["ssh", "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-            "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
+            "-o", f"ConnectTimeout={login_time()}", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
 
 
 def ready():
@@ -253,7 +259,7 @@ def ready():
         return False
     try:
         return subprocess.run(ssh_cmd() + ["test -d " + WORK], capture_output=True,
-                              timeout=15).returncode == 0
+                              timeout=login_time() + 10).returncode == 0
     except subprocess.TimeoutExpired:
         return False
 
@@ -274,7 +280,7 @@ def run(command, timeout=300):
     """Runs a shell command in the AI's computer (in its work folder). Returns (code, output)."""
     try:
         r = subprocess.run(ssh_cmd() + [f"cd {WORK} 2>/dev/null; " + command],
-                           capture_output=True, text=True, timeout=timeout,
+                           capture_output=True, text=True, timeout=timeout + login_time(),
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) \
@@ -286,7 +292,7 @@ def run(command, timeout=300):
 def write_file(path, content):
     r = subprocess.run(ssh_cmd() + [f"cd {WORK} && mkdir -p \"$(dirname -- {_q(path)})\" && "
                                     f"cat > {_q(path)}"],
-                       input=content, capture_output=True, text=True, timeout=60)
+                       input=content, capture_output=True, text=True, timeout=55 + login_time())
     return r.returncode, r.stderr
 
 
@@ -318,8 +324,11 @@ def terminal_command():
 
 def stop():
     if port() and running():
-        subprocess.run(ssh_cmd() + ["sudo poweroff"], capture_output=True, timeout=20)
-        for _ in range(40):
+        try:
+            subprocess.run(ssh_cmd() + ["sudo poweroff"], capture_output=True, timeout=15 + login_time())
+        except subprocess.TimeoutExpired:
+            pass
+        for _ in range(40 if kvm() else 240):
             if not running():
                 break
             time.sleep(0.5)
