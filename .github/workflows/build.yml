@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v4
       - name: Tools and KVM
@@ -101,13 +101,6 @@ jobs:
             sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
           ls -l /dev/kvm || true
-      - name: A newer passt
-        # Ubuntu 24.04's passt gives an ARM machine no address
-        if: endsWith(matrix.runner, 'arm')
-        run: |
-          curl -fsSLo /tmp/passt.deb http://ports.ubuntu.com/ubuntu-ports/pool/universe/p/passt/passt_0.0~git20260120.386b5f5-1_arm64.deb
-          echo "286241bcb83670aab48764820c4633b848c33d17ff56e20039b7ac52355930e4  /tmp/passt.deb" | sha256sum -c
-          sudo apt-get install -y -qq /tmp/passt.deb
       - run: python3 tests/e2e_vm.py
 
   net-debug:
@@ -115,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -144,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v4
       - name: Tools and KVM
@@ -154,13 +147,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
-      - name: A newer passt
-        # Ubuntu 24.04's passt gives an ARM machine no address
-        if: endsWith(matrix.runner, 'arm')
-        run: |
-          curl -fsSLo /tmp/passt.deb http://ports.ubuntu.com/ubuntu-ports/pool/universe/p/passt/passt_0.0~git20260120.386b5f5-1_arm64.deb
-          echo "286241bcb83670aab48764820c4633b848c33d17ff56e20039b7ac52355930e4  /tmp/passt.deb" | sha256sum -c
-          sudo apt-get install -y -qq /tmp/passt.deb
       - run: python3 tests/e2e_vm_desktop.py
 
   rpm:
