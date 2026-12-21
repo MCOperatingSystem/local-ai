@@ -20,15 +20,13 @@ from mcos_local_ai import agent, vm  # noqa: E402
 def show_logs():
     """What the machine and its network said, for when it doesn't work."""
     print(subprocess.run("ip -br address; ip route", shell=True, capture_output=True, text=True).stdout)
-    for name in ("console.log", "passt.log"):
-        try:
-            with open(vm.d(name), errors="replace") as f:
-                text = f.read()
-        except OSError:
-            continue
-        print(f"--- {name}")
-        print("\n".join(line for line in text.splitlines() if re.search("ci-info|network|enp|eth0", line)))
-        print(text[-3000:])
+    try:
+        with open(vm.d("console.log"), errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return
+    print("\n".join(line for line in text.splitlines() if re.search("ci-info|etwork|enp|eth0", line)))
+    print(text[-3000:])
 
 
 print("kvm:", vm.kvm(), "network:", vm.network_mode(), "missing:", vm.missing_tools())

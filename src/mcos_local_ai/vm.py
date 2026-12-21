@@ -206,7 +206,6 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
             os.remove(sock)
         # --no-map-gw: the VM can't reach this computer's own services through the gateway
         subprocess.run(["passt", "--no-map-gw", "-q", "-s", sock, "-P", d("passt.pid"),
-                        "-l", d("passt.log"),
                         "-t", f"127.0.0.1/{p}:22", "-u", "none", "-1"], check=True,
                        capture_output=True)
         for _ in range(50):
