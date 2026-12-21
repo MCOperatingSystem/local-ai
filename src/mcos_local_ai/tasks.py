@@ -230,7 +230,8 @@ def prepare_folder(t):
     if not tok:
         raise RuntimeError("Sign in to GitHub first (button at the top of the task list).")
     code, out = vm.run("command -v gh >/dev/null && command -v git >/dev/null || "
-                       "(sudo pacman -Sy --noconfirm --needed git github-cli)", 900)
+                       f"({'sudo apt-get update -qq && ' if vm.ARM else ''}"
+                       f"{vm.INSTALL.replace('-S ', '-Sy ')} git {vm.GITHUB_CLI})", 900)
     if code:
         raise RuntimeError("Couldn't install git and gh in the AI's computer:\n" + out[-800:])
     vm.write_file("../.mcos-github", f"export GH_TOKEN={vm._q(tok)}\n")

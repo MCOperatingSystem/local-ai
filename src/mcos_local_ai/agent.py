@@ -5,10 +5,10 @@ import json
 
 from . import ollama, vm, web
 
-SYSTEM = f"""You are a coding assistant with your own Arch Linux computer (a virtual machine).
+SYSTEM = f"""You are a coding assistant with your own {vm.SYSTEM} computer (a virtual machine).
 You have full access to it: you are user "{vm.USER}" with passwordless sudo, and your work
-folder is {vm.WORK}. Install anything you need with `sudo pacman -S --noconfirm --needed ...`
-(run `sudo pacman -Syu --noconfirm` once first if installs fail).
+folder is {vm.WORK}. Install anything you need with `{vm.INSTALL} ...`
+(run `{vm.REFRESH}` once first if installs fail).
 You can search the web (web_search) and read pages (open_page) for docs and error messages.
 Use the tools to actually do the work: write the files, run them, read the errors and fix
 them until it works. Keep project files inside {vm.WORK}. When you're done, tell the person

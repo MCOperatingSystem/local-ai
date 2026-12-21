@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The coding AI's own computer: an Arch Linux virtual machine (QEMU).
+"""The coding AI's own computer: an Arch Linux virtual machine (QEMU). On an ARM computer
+it's Debian, because Arch Linux has no ready-made ARM system.
 
 The AI gets full (root) access inside it and nothing outside it: no shared folders, and its
 network goes through passt with --no-map-gw, so it can reach the internet (to install
@@ -9,6 +10,7 @@ Files only come out when the person presses "Copy the AI's files here".
 
 import hashlib
 import os
+import platform
 import shutil
 import signal
 import socket
@@ -18,7 +20,27 @@ import urllib.request
 
 from . import paths
 
-IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+ARM = platform.machine().lower() in ("aarch64", "arm64")
+if ARM:
+    IMAGE = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2"
+    SUMS = "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS"
+    HASH = "sha512"
+    SYSTEM = "Debian"
+    QEMU = "qemu-system-aarch64"
+    REFRESH = "sudo apt-get update -qq"
+    INSTALL = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y"
+    GITHUB_CLI = "gh"
+else:
+    IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+    SUMS = IMAGE + ".SHA256"
+    HASH = "sha256"
+    SYSTEM = "Arch Linux"
+    QEMU = "qemu-system-x86_64"
+    REFRESH = "sudo pacman -Syu --noconfirm"
+    INSTALL = "sudo pacman -S --noconfirm --needed"
+    GITHUB_CLI = "github-cli"
+# The start-up program (UEFI) an ARM virtual machine needs: Fedora and Arch, then Debian
+ARM_FIRMWARE = ("/usr/share/edk2/aarch64/QEMU_EFI.fd", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")
 DISK_SIZE = "30G"
 USER = "ai"
 WORK = "/home/ai/work"
@@ -30,9 +52,16 @@ class VmError(Exception):
 
 def missing_tools():
     """Programs the AI's computer needs that aren't installed (package names)."""
-    need = {"qemu-system-x86_64": "qemu", "qemu-img": "qemu-img", "ssh": "openssh",
+    need = {QEMU: QEMU if ARM else "qemu", "qemu-img": "qemu-img", "ssh": "openssh",
             "ssh-keygen": "openssh", "xorriso": "xorriso"}
-    return sorted({pkg for exe, pkg in need.items() if not shutil.which(exe)})
+    missing = {pkg for exe, pkg in need.items() if not shutil.which(exe)}
+    if ARM and not arm_firmware():
+        missing.add("edk2-aarch64 (Debian: qemu-efi-aarch64)")
+    return sorted(missing)
+
+
+def arm_firmware():
+    return next((f for f in ARM_FIRMWARE if os.path.exists(f)), None)
 
 
 def kvm():
@@ -56,7 +85,7 @@ def download_image(progress=lambda s: None):
         return base
     tmp = base + ".part"
     req = urllib.request.Request(IMAGE, headers={"User-Agent": "mcos-local-ai"})
-    h = hashlib.sha256()
+    h = hashlib.new(HASH)
     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done, last = 0, 0
@@ -66,10 +95,12 @@ def download_image(progress=lambda s: None):
             done += len(chunk)
             if total and time.time() - last > 0.5:
                 last = time.time()
-                progress(f"Downloading the AI's computer (Arch Linux)… {done * 100 // total}%")
+                progress(f"Downloading the AI's computer ({SYSTEM})… {done * 100 // total}%")
     try:
-        with urllib.request.urlopen(IMAGE + ".SHA256", timeout=30) as r:
-            want = r.read().decode().split()[0]
+        with urllib.request.urlopen(SUMS, timeout=30) as r:
+            sums = [line.split() for line in r.read().decode().splitlines() if line.strip()]
+        name = os.path.basename(IMAGE)
+        want = sums[0][0] if len(sums) == 1 else next((s[0] for s in sums if s[-1] == name), None)
         if want != h.hexdigest():
             os.remove(tmp)
             raise VmError("The download of the AI's computer was damaged. Try again.")
@@ -188,7 +219,14 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     if os.path.exists(d("qmp.socket")):
         os.remove(d("qmp.socket"))
     accel = ["-enable-kvm", "-cpu", "host"] if kvm() else ["-accel", "tcg"]
-    cmd = ["qemu-system-x86_64", *accel, "-m", str(memory_mb), "-smp", str(cpus),
+    if ARM:
+        accel = ["-machine", "virt,gic-version=max", "-bios", arm_firmware() or "", *accel]
+        if not kvm():
+            accel += ["-cpu", "max"]
+        screen = ["-device", "virtio-gpu-pci", "-device", "qemu-xhci", "-device", "usb-kbd"]
+    else:
+        screen = ["-vga", "std", "-device", "qemu-xhci"]
+    cmd = [QEMU, *accel, "-m", str(memory_mb), "-smp", str(cpus),
            "-name", "Local AI computer", "-display", "none", "-daemonize",
            "-pidfile", d("qemu.pid"), "-serial", f"file:{d('console.log')}",
            "-drive", f"file={d('disk.qcow2')},if=virtio,format=qcow2",
@@ -196,7 +234,7 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
            *net, "-device", "virtio-net-pci,netdev=n0",
            "-device", "virtio-rng-pci",
            # its screen and a mouse that goes exactly where it's told (for "use a computer")
-           "-vga", "std", "-device", "qemu-xhci", "-device", "usb-tablet",
+           *screen, "-device", "usb-tablet",
            "-qmp", f"unix:{d('qmp.socket')},server=on,wait=off"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:

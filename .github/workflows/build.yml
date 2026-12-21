@@ -83,15 +83,20 @@ jobs:
 
   vm:
     # the coding helper's own computer, booted for real
+    # (GitHub's ARM machines have no KVM, so there it runs slowly)
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
       - name: Tools and KVM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils xorriso passt openssh-client
+          sudo apt-get install -y -qq ${{ endsWith(matrix.runner, 'arm') && 'qemu-system-arm qemu-efi-aarch64' || 'qemu-system-x86' }} qemu-utils xorriso passt openssh-client
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
@@ -108,14 +113,18 @@ jobs:
   vm-desktop:
     # the AI's own computer with a desktop, used by mouse and keyboard through QEMU
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
       - name: Tools and KVM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils xorriso passt openssh-client
+          sudo apt-get install -y -qq ${{ endsWith(matrix.runner, 'arm') && 'qemu-system-arm qemu-efi-aarch64' || 'qemu-system-x86' }} qemu-utils xorriso passt openssh-client
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
