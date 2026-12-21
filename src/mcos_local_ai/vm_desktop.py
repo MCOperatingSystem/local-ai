@@ -9,6 +9,7 @@ from inside."""
 import json
 import socket
 import threading
+import time
 
 from . import vm
 
@@ -179,6 +180,9 @@ class VmScreen:
         self.qmp = qmp or Qmp(vm.d("qmp.socket"))
         self._mouse, self._size = (0, 0), (WIDTH, HEIGHT)
         self.shot_path = vm.d("screen.png")
+        # ARM machines have no PS/2: the keyboard is on USB, which remembers only 16 presses and
+        # drops the rest, so give the machine time to read them
+        self.pace = (0.02 if vm.kvm() else 0.1) if vm.ARM else 0
 
     def screenshot(self):
         try:
@@ -203,6 +207,8 @@ class VmScreen:
 
     def send(self, events):
         self.qmp.cmd("input-send-event", events=events)
+        if self.pace:
+            time.sleep(self.pace * len(events))
 
     def move(self, x, y):
         self._mouse = (x, y)
