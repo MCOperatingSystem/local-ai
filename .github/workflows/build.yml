@@ -108,6 +108,8 @@ jobs:
           curl -fsSLo /tmp/passt.deb http://ports.ubuntu.com/ubuntu-ports/pool/universe/p/passt/passt_0.0~git20260120.386b5f5-1_arm64.deb
           echo "286241bcb83670aab48764820c4633b848c33d17ff56e20039b7ac52355930e4  /tmp/passt.deb" | sha256sum -c
           sudo apt-get install -y -qq /tmp/passt.deb
+      - if: endsWith(matrix.runner, 'arm')
+        run: sudo apt-get install -y -qq tcpdump && python3 tests/net_debug.py
       - run: python3 tests/e2e_vm.py
 
   web:
