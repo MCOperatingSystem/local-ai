@@ -120,12 +120,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq passt strace >/dev/null
-          python3 tests/net_debug.py
-          if [ "$(uname -m)" = aarch64 ]; then
-            curl -fsSLo /tmp/passt.deb http://ports.ubuntu.com/ubuntu-ports/pool/universe/p/passt/passt_0.0~git20260120.386b5f5-1_arm64.deb && sudo apt-get install -y -qq /tmp/passt.deb >/dev/null
-            echo "=== newer"; python3 tests/net_debug.py
-            echo "=== without its AppArmor profile"; sudo ln -s /etc/apparmor.d/usr.bin.passt /etc/apparmor.d/disable/; sudo apparmor_parser -R /etc/apparmor.d/usr.bin.passt; python3 tests/net_debug.py
-          fi
+          uname -r; sysctl kernel.apparmor_restrict_unprivileged_userns
+          python3 tests/net_debug.py | grep -e '->' -e accept -e Failed -e failed
+          sudo dmesg | grep -i passt | tail -15
+          sudo grep -rn "unix" /etc/apparmor.d/usr.bin.passt /etc/apparmor.d/abstractions/passt
+          echo "=== without its AppArmor profile"
+          sudo ln -s /etc/apparmor.d/usr.bin.passt /etc/apparmor.d/disable/; sudo apparmor_parser -R /etc/apparmor.d/usr.bin.passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 tests/net_debug.py | grep -e '->' -e accept -e Failed -e failed
 
   web:
     # the coding helpers' web search and page reading, on the real web
