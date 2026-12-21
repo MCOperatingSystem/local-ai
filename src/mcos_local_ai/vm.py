@@ -206,6 +206,7 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
             os.remove(sock)
         # --no-map-gw: the VM can't reach this computer's own services through the gateway
         subprocess.run(["passt", "--no-map-gw", "-q", "-s", sock, "-P", d("passt.pid"),
+                        "-l", d("passt.log"),
                         "-t", f"127.0.0.1/{p}:22", "-u", "none", "-1"], check=True,
                        capture_output=True)
         for _ in range(50):
@@ -240,7 +241,7 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise VmError("The AI's computer didn't start: " + (r.stderr.strip() or "unknown"))
-    wait_ready(600 if kvm() else 1800, progress)
+    wait_ready(600 if kvm() else 1200, progress)
 
 
 def login_time():
