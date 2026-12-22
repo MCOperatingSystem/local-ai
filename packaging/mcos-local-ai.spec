@@ -17,7 +17,9 @@ Requires:       python3-cryptography
 Requires:       python3-numpy
 Recommends:     python3-pyqt6-webengine
 # the coding helper's own computer
-Recommends:     qemu-system-x86
+Recommends:     (qemu-system-x86 if glibc(x86-64))
+Recommends:     (qemu-system-aarch64 if glibc(aarch-64))
+Recommends:     (edk2-aarch64 if glibc(aarch-64))
 Recommends:     qemu-img
 Recommends:     passt
 Recommends:     xorriso

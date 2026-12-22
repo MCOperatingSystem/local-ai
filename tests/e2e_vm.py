@@ -6,6 +6,8 @@ services, copies the files out."""
 
 import http.server
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,6 +15,19 @@ import threading
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcos_local_ai import agent, vm  # noqa: E402
+
+
+def show_logs():
+    """What the machine and its network said, for when it doesn't work."""
+    print(subprocess.run("ip -br address; ip route", shell=True, capture_output=True, text=True).stdout)
+    try:
+        with open(vm.d("console.log"), errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return
+    print("\n".join(line for line in text.splitlines() if re.search("ci-info|etwork|enp|eth0", line)))
+    print(text[-3000:])
+
 
 print("kvm:", vm.kvm(), "network:", vm.network_mode(), "missing:", vm.missing_tools())
 assert not vm.missing_tools()
@@ -34,11 +49,11 @@ try:
     print(out)
     assert "hi" in out
     if vm.network_mode() == "internet":
-        code, out = vm.run("curl -sS -m 20 -o /dev/null -w '%{http_code}' https://geo.mirror.pkgbuild.com/")
+        code, out = vm.run("curl -sS -m 60 -o /dev/null -w '%{http_code}' https://geo.mirror.pkgbuild.com/")
         print("internet:", code, out)
         assert out.strip().endswith("200"), out
         gw = vm.run("ip route | awk '/default/ {print $3; exit}'")[1].strip()
-        code, out = vm.run(f"curl -sS -m 10 http://{gw}:{host_port}/ ; echo rc=$?")
+        code, out = vm.run(f"curl -sS -m 30 http://{gw}:{host_port}/ ; echo rc=$?")
         print("host service through gateway:", out)
         assert "rc=0" not in out, "the VM reached this computer's own service"
     dest = tempfile.mkdtemp()
@@ -47,8 +62,5 @@ try:
     assert os.path.exists(os.path.join(dest, "hello", "main.py"))
     print("all good")
 finally:
-    try:
-        print(open(vm.d("console.log"), errors="replace").read()[-3000:])
-    except OSError:
-        pass
+    show_logs()
     vm.stop()

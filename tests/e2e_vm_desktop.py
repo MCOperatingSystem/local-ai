@@ -14,11 +14,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcos_local_ai import vm, vm_desktop  # noqa: E402
 
 W = vm_desktop.WAYLAND
+SLOW = 1 if vm.kvm() else 8      # without KVM everything in it takes this much longer
 
 
 def wait_for(cmd, timeout=180):
     t0 = time.time()
-    while time.time() - t0 < timeout:
+    while time.time() - t0 < timeout * SLOW:
         code, out = vm.run(cmd, 30)
         if code == 0:
             return out
@@ -31,9 +32,10 @@ try:
                      if not s.endswith(" s)") or s.endswith("0 s)") else None)
     assert vm_desktop.has_desktop()
     wait_for("test -S /run/user/$(id -u)/wayland-0")
-    time.sleep(10)
-    vm.run("pkill -x firefox; true")
-    time.sleep(2)
+    time.sleep(10 * SLOW)
+    # Firefox out of the way, or its window takes the typing (it's "firefox-esr" on Debian)
+    wait_for(f"! pkill -x {vm_desktop.FIREFOX}", 30)
+    time.sleep(2 * SLOW)
     s = vm_desktop.VmScreen()
     png = s.screenshot()
     print("screen:", s.size(), len(png), "bytes")
@@ -41,9 +43,10 @@ try:
     w, h = s.size()
 
     # typing arrives in a window, in order, with shifted symbols and Enter
-    vm.run("rm -f /tmp/typed; " + W + "setsid foot --maximized bash -c "
-           "'read -r line; printf %s \"$line\" > /tmp/typed' >/dev/null 2>&1 &")
-    time.sleep(4)
+    vm.run("rm -f /tmp/typed /tmp/ready; " + W + "setsid foot --maximized bash -c "
+           "'touch /tmp/ready; read -r line; printf %s \"$line\" > /tmp/typed' >/dev/null 2>&1 &")
+    wait_for("test -e /tmp/ready", 30)
+    time.sleep(4 * SLOW)
     text = "Hello World 123 a-b_c (x) @home!"
     s.type(text + "\n")
     out = wait_for("cat /tmp/typed", 30)
@@ -51,11 +54,12 @@ try:
     assert out == text, out
 
     # clicks land where the AI says: the terminal reports each click's text cell
-    script = (r'printf "\e[?1000h\e[?1006h"; IFS= read -rsd M -t 60 a; '
-              r'IFS= read -rsd M -t 60 b; printf %s "$a|$b" > /tmp/clicks')
-    vm.run("rm -f /tmp/clicks; " + W + "setsid foot --maximized bash -c " + vm._q(script) +
+    script = (r'touch /tmp/ready; printf "\e[?1000h\e[?1006h"; IFS= read -rsd M -t 600 a; '
+              r'IFS= read -rsd M -t 600 b; printf %s "$a|$b" > /tmp/clicks')
+    vm.run("rm -f /tmp/clicks /tmp/ready; " + W + "setsid foot --maximized bash -c " + vm._q(script) +
            " >/dev/null 2>&1 &")
-    time.sleep(4)
+    wait_for("test -e /tmp/ready", 30)
+    time.sleep(4 * SLOW)
     s.click(w * 0.3, h * 0.5)
     time.sleep(0.5)
     s.click(w * 0.7, h * 0.5)
@@ -70,7 +74,7 @@ try:
 finally:
     try:
         print(open(vm.d("console.log"), errors="replace").read()[-2000:])
-        print(vm.run("tail -30 ~/.labwc.log")[1])
+        print(vm.run("ps -eo etimes,pcpu,args --sort=-pcpu | head -15; tail -30 ~/.labwc.log")[1])
     except OSError:
         pass
     vm.stop()

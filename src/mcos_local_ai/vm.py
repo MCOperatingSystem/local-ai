@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The coding AI's own computer: an Arch Linux virtual machine (QEMU).
+"""The coding AI's own computer: an Arch Linux virtual machine (QEMU). On an ARM computer
+it's Debian, because Arch Linux has no ready-made ARM system.
 
 The AI gets full (root) access inside it and nothing outside it: no shared folders, and its
 network goes through passt with --no-map-gw, so it can reach the internet (to install
@@ -9,6 +10,7 @@ Files only come out when the person presses "Copy the AI's files here".
 
 import hashlib
 import os
+import platform
 import shutil
 import signal
 import socket
@@ -18,10 +20,31 @@ import urllib.request
 
 from . import paths
 
-IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+ARM = platform.machine().lower() in ("aarch64", "arm64")
+if ARM:
+    IMAGE = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2"
+    SUMS = "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS"
+    HASH = "sha512"
+    SYSTEM = "Debian"
+    QEMU = "qemu-system-aarch64"
+    REFRESH = "sudo apt-get update -qq"
+    INSTALL = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y"
+    GITHUB_CLI = "gh"
+else:
+    IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+    SUMS = IMAGE + ".SHA256"
+    HASH = "sha256"
+    SYSTEM = "Arch Linux"
+    QEMU = "qemu-system-x86_64"
+    REFRESH = "sudo pacman -Syu --noconfirm"
+    INSTALL = "sudo pacman -S --noconfirm --needed"
+    GITHUB_CLI = "github-cli"
+# The start-up program (UEFI) an ARM virtual machine needs: Fedora and Arch, then Debian
+ARM_FIRMWARE = ("/usr/share/edk2/aarch64/QEMU_EFI.fd", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")
 DISK_SIZE = "30G"
 USER = "ai"
 WORK = "/home/ai/work"
+DNS = "169.254.1.1"      # where the VM asks for names (passt answers, see start())
 
 
 class VmError(Exception):
@@ -30,9 +53,16 @@ class VmError(Exception):
 
 def missing_tools():
     """Programs the AI's computer needs that aren't installed (package names)."""
-    need = {"qemu-system-x86_64": "qemu", "qemu-img": "qemu-img", "ssh": "openssh",
+    need = {QEMU: QEMU if ARM else "qemu", "qemu-img": "qemu-img", "ssh": "openssh",
             "ssh-keygen": "openssh", "xorriso": "xorriso"}
-    return sorted({pkg for exe, pkg in need.items() if not shutil.which(exe)})
+    missing = {pkg for exe, pkg in need.items() if not shutil.which(exe)}
+    if ARM and not arm_firmware():
+        missing.add("edk2-aarch64 (Debian: qemu-efi-aarch64)")
+    return sorted(missing)
+
+
+def arm_firmware():
+    return next((f for f in ARM_FIRMWARE if os.path.exists(f)), None)
 
 
 def kvm():
@@ -56,7 +86,7 @@ def download_image(progress=lambda s: None):
         return base
     tmp = base + ".part"
     req = urllib.request.Request(IMAGE, headers={"User-Agent": "mcos-local-ai"})
-    h = hashlib.sha256()
+    h = hashlib.new(HASH)
     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done, last = 0, 0
@@ -66,10 +96,12 @@ def download_image(progress=lambda s: None):
             done += len(chunk)
             if total and time.time() - last > 0.5:
                 last = time.time()
-                progress(f"Downloading the AI's computer (Arch Linux)… {done * 100 // total}%")
+                progress(f"Downloading the AI's computer ({SYSTEM})… {done * 100 // total}%")
     try:
-        with urllib.request.urlopen(IMAGE + ".SHA256", timeout=30) as r:
-            want = r.read().decode().split()[0]
+        with urllib.request.urlopen(SUMS, timeout=30) as r:
+            sums = [line.split() for line in r.read().decode().splitlines() if line.strip()]
+        name = os.path.basename(IMAGE)
+        want = sums[0][0] if len(sums) == 1 else next((s[0] for s in sums if s[-1] == name), None)
         if want != h.hexdigest():
             os.remove(tmp)
             raise VmError("The download of the AI's computer was damaged. Try again.")
@@ -90,6 +122,10 @@ users:
     ssh_authorized_keys:
       - {key}
 ssh_pwauth: false
+bootcmd:
+  - mkdir -p /etc/systemd/resolved.conf.d
+  - printf '[Resolve]\\nFallbackDNS={dns}\\n' > /etc/systemd/resolved.conf.d/local-ai.conf
+  - systemctl try-restart systemd-resolved || true
 runcmd:
   - [mkdir, -p, {work}]
   - [chown, "{user}:{user}", {work}]
@@ -113,7 +149,7 @@ def create(progress=lambda s: None):
     with open(key + ".pub") as f:
         pub = f.read().strip()
     with open(os.path.join(seed, "user-data"), "w") as f:
-        f.write(USER_DATA.format(user=USER, key=pub, work=WORK))
+        f.write(USER_DATA.format(user=USER, key=pub, work=WORK, dns=DNS))
     with open(os.path.join(seed, "meta-data"), "w") as f:
         f.write("instance-id: local-ai-1\nlocal-hostname: ai-computer\n")
     subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-o", d("seed.iso"), "-V", "cidata",
@@ -174,7 +210,9 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
         if os.path.exists(sock):
             os.remove(sock)
         # --no-map-gw: the VM can't reach this computer's own services through the gateway
-        subprocess.run(["passt", "--no-map-gw", "-q", "-s", sock, "-P", d("passt.pid"),
+        # --dns-forward: most systems look names up through a service of their own (127.0.0.53),
+        # which the VM can't reach either, so passt hands its questions on
+        subprocess.run(["passt", "--no-map-gw", "--dns-forward", DNS, "-q", "-s", sock, "-P", d("passt.pid"),
                         "-t", f"127.0.0.1/{p}:22", "-u", "none", "-1"], check=True,
                        capture_output=True)
         for _ in range(50):
@@ -188,7 +226,15 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     if os.path.exists(d("qmp.socket")):
         os.remove(d("qmp.socket"))
     accel = ["-enable-kvm", "-cpu", "host"] if kvm() else ["-accel", "tcg"]
-    cmd = ["qemu-system-x86_64", *accel, "-m", str(memory_mb), "-smp", str(cpus),
+    if ARM:
+        accel = ["-machine", "virt,gic-version=max", "-bios", arm_firmware() or "", *accel]
+        if not kvm():
+            # "max" also imitates pointer signing, which makes everything several times slower
+            accel += ["-cpu", "cortex-a72"]
+        screen = ["-device", "virtio-gpu-pci", "-device", "qemu-xhci", "-device", "usb-kbd"]
+    else:
+        screen = ["-vga", "std", "-device", "qemu-xhci"]
+    cmd = [QEMU, *accel, "-m", str(memory_mb), "-smp", str(cpus),
            "-name", "Local AI computer", "-display", "none", "-daemonize",
            "-pidfile", d("qemu.pid"), "-serial", f"file:{d('console.log')}",
            "-drive", f"file={d('disk.qcow2')},if=virtio,format=qcow2",
@@ -196,18 +242,23 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
            *net, "-device", "virtio-net-pci,netdev=n0",
            "-device", "virtio-rng-pci",
            # its screen and a mouse that goes exactly where it's told (for "use a computer")
-           "-vga", "std", "-device", "qemu-xhci", "-device", "usb-tablet",
+           *screen, "-device", "usb-tablet",
            "-qmp", f"unix:{d('qmp.socket')},server=on,wait=off"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise VmError("The AI's computer didn't start: " + (r.stderr.strip() or "unknown"))
-    wait_ready(600 if kvm() else 1800, progress)
+    wait_ready(600 if kvm() else 1200, progress)
+
+
+def login_time():
+    """Seconds one login may take. Without KVM the computer is imitated, and logging in is slow."""
+    return 5 if kvm() else 60
 
 
 def ssh_cmd(*extra):
     return ["ssh", "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-            "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
+            "-o", f"ConnectTimeout={login_time()}", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
 
 
 def ready():
@@ -215,7 +266,7 @@ def ready():
         return False
     try:
         return subprocess.run(ssh_cmd() + ["test -d " + WORK], capture_output=True,
-                              timeout=15).returncode == 0
+                              timeout=login_time() + 10).returncode == 0
     except subprocess.TimeoutExpired:
         return False
 
@@ -236,7 +287,7 @@ def run(command, timeout=300):
     """Runs a shell command in the AI's computer (in its work folder). Returns (code, output)."""
     try:
         r = subprocess.run(ssh_cmd() + [f"cd {WORK} 2>/dev/null; " + command],
-                           capture_output=True, text=True, timeout=timeout,
+                           capture_output=True, text=True, timeout=timeout + login_time(),
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) \
@@ -248,7 +299,7 @@ def run(command, timeout=300):
 def write_file(path, content):
     r = subprocess.run(ssh_cmd() + [f"cd {WORK} && mkdir -p \"$(dirname -- {_q(path)})\" && "
                                     f"cat > {_q(path)}"],
-                       input=content, capture_output=True, text=True, timeout=60)
+                       input=content, capture_output=True, text=True, timeout=55 + login_time())
     return r.returncode, r.stderr
 
 
@@ -280,8 +331,11 @@ def terminal_command():
 
 def stop():
     if port() and running():
-        subprocess.run(ssh_cmd() + ["sudo poweroff"], capture_output=True, timeout=20)
-        for _ in range(40):
+        try:
+            subprocess.run(ssh_cmd() + ["sudo poweroff"], capture_output=True, timeout=15 + login_time())
+        except subprocess.TimeoutExpired:
+            pass
+        for _ in range(40 if kvm() else 240):
             if not running():
                 break
             time.sleep(0.5)

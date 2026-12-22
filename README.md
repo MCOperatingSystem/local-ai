@@ -35,7 +35,7 @@ the app reads it from this repository, so new models reach everyone without an u
 
 ## Coding
 
-When you pick coding, the AI gets its own computer: an Arch Linux virtual machine (QEMU) where
+When you pick coding, the AI gets its own computer: an Arch Linux virtual machine (QEMU; Debian on ARM computers) where
 it has full access (root) to install things, write files, run and fix code. It can't see your
 files, and its network (through passt with `--no-map-gw`) reaches the internet but not your
 computer's own services. Without passt it has no network at all. "Copy the AI's files here"

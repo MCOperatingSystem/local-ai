@@ -10,6 +10,8 @@ license=(GPL-3.0-or-later)
 depends=(python python-pyqt6 python-pyqt6-webengine python-cryptography python-numpy polkit tar zstd)
 optdepends=('ollama: use the system Ollama (else Local AI downloads it)'
             'qemu-base: the coding helper'"'"'s own computer'
+            'qemu-system-aarch64: the same on an ARM computer'
+            'edk2-aarch64: the same on an ARM computer'
             'passt: internet for the coding helper'"'"'s computer'
             'libisoburn: sets up the coding helper'"'"'s computer (xorriso)'
             'openssh: talks to the coding helper'"'"'s computer')

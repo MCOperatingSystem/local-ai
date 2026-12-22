@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The AI's own computer with a desktop it uses by mouse and keyboard.
 
-It's the same Arch Linux virtual machine as for coding (vm.py), with a small desktop (Xfce +
+It's the same virtual machine as for coding (vm.py), with a small desktop (Xfce +
 Firefox) added once. The AI sees its screen and moves its mouse and keyboard through QEMU's
 control socket (QMP), like a person in front of it: nothing on this computer is reachable
 from inside."""
@@ -9,25 +9,32 @@ from inside."""
 import json
 import socket
 import threading
+import time
 
 from . import vm
 
 # Wayland (labwc), not X: no X server to keep in step with, and the screen QEMU shows is the
 # whole picture, pointer included (software cursor).
-PACKAGES = "labwc foot firefox wtype wlr-randr ttf-dejavu noto-fonts"
+if vm.ARM:   # (Debian's names)
+    PACKAGES = "labwc foot firefox-esr wtype wlr-randr fonts-dejavu fonts-noto-core"
+    FIREFOX = "firefox-esr"
+else:
+    PACKAGES = "labwc foot firefox wtype wlr-randr ttf-dejavu noto-fonts"
+    FIREFOX = "firefox"
 MARKER = ".mcos-desktop-2"
 WIDTH, HEIGHT = 1280, 800
 ABS_MAX = 0x7FFF
 
-MENU = """<?xml version="1.0"?>
+MENU = f"""<?xml version="1.0"?>
 <openbox_menu><menu id="root-menu" label="">
-  <item label="Firefox"><action name="Execute" command="firefox"/></item>
+  <item label="Firefox"><action name="Execute" command="{FIREFOX}"/></item>
   <item label="Terminal"><action name="Execute" command="foot"/></item>
 </menu></openbox_menu>
 """
 
 SETUP = f"""set -e
-sudo pacman -Syu --noconfirm --needed {PACKAGES}
+{vm.REFRESH}
+{vm.INSTALL} {PACKAGES}
 sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
 printf '[Service]\\nExecStart=\\nExecStart=-/sbin/agetty --autologin {vm.USER} --noclear %%I $TERM\\n' \\
   | sudo tee /etc/systemd/system/getty@tty1.service.d/autologin.conf >/dev/null
@@ -36,7 +43,7 @@ cat > ~/.config/labwc/menu.xml <<'MENU'
 {MENU}MENU
 cat > ~/.config/labwc/autostart <<'AUTO'
 wlr-randr --output Virtual-1 --custom-mode {WIDTH}x{HEIGHT} || wlr-randr --output Virtual-1 --mode {WIDTH}x{HEIGHT}
-firefox &
+{FIREFOX} &
 AUTO
 cat > ~/.config/labwc/environment <<'ENV'
 WLR_RENDERER=pixman
@@ -173,6 +180,9 @@ class VmScreen:
         self.qmp = qmp or Qmp(vm.d("qmp.socket"))
         self._mouse, self._size = (0, 0), (WIDTH, HEIGHT)
         self.shot_path = vm.d("screen.png")
+        # ARM machines have no PS/2: the keyboard is on USB, which remembers only 16 presses and
+        # drops the rest, so give the machine time to read them
+        self.pace = (0.02 if vm.kvm() else 0.1) if vm.ARM else 0
 
     def screenshot(self):
         try:
@@ -197,6 +207,8 @@ class VmScreen:
 
     def send(self, events):
         self.qmp.cmd("input-send-event", events=events)
+        if self.pace:
+            time.sleep(self.pace * len(events))
 
     def move(self, x, y):
         self._mouse = (x, y)
