@@ -1135,12 +1135,66 @@ class Download(unittest.TestCase):
                 return "error", p.call_count
 
     def test_passing_error_is_tried_again(self):
-        e = ollama.OllamaError("http: no Location header in response")
+        e = ollama.OllamaError("unexpected EOF")
         self.assertEqual(self.pull(e, e, True), (True, 3))
         self.assertEqual(self.pull(*[e] * 5), ("error", 5))
 
     def test_real_error_is_shown_at_once(self):
         self.assertEqual(self.pull(ollama.OllamaError("file does not exist")), ("error", 1))
+
+
+    def test_small_files_ollama_cant_fetch(self):
+        """Hugging Face sends small files without a redirect: the app hands them to Ollama."""
+        import hashlib
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest import mock
+        small, old = b"template", b"already there"
+        d = {b: "sha256:" + hashlib.sha256(b).hexdigest() for b in (small, old)}
+        manifest = {"layers": [{"digest": "sha256:big", "size": 10 ** 9},
+                               {"digest": d[old], "size": len(old)}],
+                    "config": {"digest": d[small], "size": len(small)}}
+        blobs, asked = {d[old]: old}, []
+
+        class Fake(BaseHTTPRequestHandler):
+            def answer(self, code, data=b""):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+
+            def do_HEAD(self):
+                self.answer(200 if self.path.split("/")[-1] in blobs else 404)
+
+            def do_GET(self):
+                asked.append(self.path)
+                if self.path == "/v2/a/b/manifests/Q4":
+                    return self.answer(200, json.dumps(manifest).encode())
+                self.answer(200, small)
+
+            def do_POST(self):
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path == "/api/pull":
+                    ok = d[small] in blobs
+                    return self.answer(200, json.dumps(
+                        {"status": "success"} if ok
+                        else {"error": "http: no Location header in response"}).encode() + b"\n")
+                blobs[self.path.split("/")[-1]] = data
+                self.answer(201)
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_port}"
+        with mock.patch.object(ollama, "HF", url + "/v2/"), mock.patch.object(ollama, "API", url):
+            self.assertTrue(ollama.pull("hf.co/a/b:Q4"))
+        self.assertEqual(blobs[d[small]], small)
+        self.assertEqual(asked, ["/v2/a/b/manifests/Q4", "/v2/a/b/blobs/" + d[small]])
 
 
 class Cleanup(unittest.TestCase):
