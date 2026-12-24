@@ -16,7 +16,7 @@ os.environ["MCOS_LOCAL_AI_HOME"] = TMP
 os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 
 from mcos_local_ai import (vm_desktop, tasks, github, web, agent, local_agent, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
-                           picker, secure, support)
+                           ollama, picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
 from mcos_local_ai import paths  # noqa: E402
 
