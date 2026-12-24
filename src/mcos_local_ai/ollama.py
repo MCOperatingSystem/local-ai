@@ -197,8 +197,27 @@ def has(name):
     return name in names or name.lower() in (n.lower() for n in names)
 
 
-def pull(name, progress=lambda done, total, status: None, cancelled=lambda: False):
+# Download errors that go away when tried again. "no Location header" is Ollama tripping
+# over Hugging Face answering a small file directly instead of with a redirect.
+PASSING_ERRORS = ("no location header", "eof", "connection reset", "connection refused",
+                  "timeout", "timed out", "max retries exceeded", "status code 5")
+
+
+def pull(name, progress=lambda done, total, status: None, cancelled=lambda: False, tries=5):
     """Downloads a model through Ollama (it resumes when started again)."""
+    for attempt in range(1, tries + 1):
+        try:
+            return _pull(name, progress, cancelled)
+        except OllamaError as e:
+            if attempt == tries or not any(p in str(e).lower() for p in PASSING_ERRORS):
+                raise
+        for _ in range(attempt * 4):
+            if cancelled():
+                return False
+            time.sleep(0.5)
+
+
+def _pull(name, progress, cancelled):
     try:
         with request("/api/pull", {"model": name, "stream": True}, timeout=600) as r:
             for line in r:

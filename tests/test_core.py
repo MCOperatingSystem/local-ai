@@ -1124,6 +1124,25 @@ class MinecraftTeam(unittest.TestCase):
             brain.import_brain(bad, "Bad")
 
 
+class Download(unittest.TestCase):
+    def pull(self, *results):
+        from unittest import mock
+        with mock.patch.object(ollama, "_pull", side_effect=results) as p, \
+                mock.patch.object(ollama.time, "sleep"):
+            try:
+                return ollama.pull("m"), p.call_count
+            except ollama.OllamaError:
+                return "error", p.call_count
+
+    def test_passing_error_is_tried_again(self):
+        e = ollama.OllamaError("http: no Location header in response")
+        self.assertEqual(self.pull(e, e, True), (True, 3))
+        self.assertEqual(self.pull(*[e] * 5), ("error", 5))
+
+    def test_real_error_is_shown_at_once(self):
+        self.assertEqual(self.pull(ollama.OllamaError("file does not exist")), ("error", 1))
+
+
 class Cleanup(unittest.TestCase):
     def test_only_models_unused_for_a_week(self):
         from mcos_local_ai import cleanup
