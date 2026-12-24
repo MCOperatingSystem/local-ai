@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Local AI's window: a few questions, the best model for this computer, then chat."""
 
-import json
 import os
 import re
 import subprocess
@@ -9,7 +8,7 @@ import sys
 
 from PyQt6.QtCore import QEvent, QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog,
                              QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QMenu, QMessageBox, QToolButton, QPlainTextEdit, QProgressBar, QPushButton,
@@ -18,7 +17,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialo
 import shutil
 import threading
 
-from . import (agent, block, brain, catalog, cleanup, config, hardware, local_agent, ollama, paths, picker,
+from . import (agent, block, catalog, cleanup, config, hardware, local_agent, ollama, paths, picker,
                remote, secure, support, vm)
 from .hardware import GB
 
@@ -37,6 +36,9 @@ QPushButton[primary="true"]:hover { background: #388e3c; }
 QPushButton[primary="true"]:disabled { background: #6c8f6e; color: #e0e0e0; }
 QPushButton[danger="true"] { background: #c62828; color: white; font-weight: bold; }
 QFrame[card="true"] { border: 1px solid palette(mid); border-radius: 10px; }
+QPushButton[side="true"] { padding: 8px 22px; font-size: 12pt; border-radius: 0; border: none;
+                           border-bottom: 3px solid transparent; background: transparent; }
+QPushButton[side="true"]:checked { border-bottom: 3px solid palette(highlight); font-weight: bold; }
 """
 
 
@@ -111,7 +113,7 @@ def page(*widgets, stretch=True):
 
 
 USE_ICONS = {"chat": "dialog-messages", "coding": "utilities-terminal", "writing": "document-edit",
-             "learning": "accessories-dictionary", "game": "applications-games",
+             "learning": "accessories-dictionary",
              "support": "security-high", "coding_local": "computer",
              "computer": "internet-web-browser",
              "art": "image-x-generic"}
@@ -128,8 +130,30 @@ class Window(QMainWindow):
         self.answers = {}
         self.specs = None
         self.choices, self.refused = [], []
-        self.stack = QStackedWidget()
-        self.setCentralWidget(self.stack)
+        self.stack = QStackedWidget()        # the "AI" side: questions, profiles, chats
+        self.minecraft = None                # the "Minecraft AI" side, made when first opened
+        self.sides = QStackedWidget()
+        self.sides.addWidget(self.stack)
+        central = QWidget()
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(12, 8, 12, 0)
+        self.side_buttons = {}
+        for key, text, icon in (("ai", "AI", "dialog-messages"),
+                                ("minecraft", "Minecraft AI", "applications-games")):
+            b = QPushButton(text)
+            b.setIcon(QIcon.fromTheme(icon))
+            b.setCheckable(True)
+            b.setProperty("side", True)
+            b.clicked.connect(lambda _=False, k=key: self.show_side(k))
+            bar.addWidget(b)
+            self.side_buttons[key] = b
+        bar.addStretch(1)
+        outer.addLayout(bar)
+        outer.addWidget(self.sides, 1)
+        self.setCentralWidget(central)
         self.chat_page = None
         self.unlocked = None         # (vault, data) of a private chat opened by passphrase
         if block.blocked():
@@ -139,6 +163,25 @@ class Window(QMainWindow):
             self.open_chat()
         else:
             self.ask_use()
+        self.show_side("minecraft" if config.load().get("side") == "minecraft" and
+                       not block.blocked() else "ai")
+
+    def show_side(self, key):
+        """AI (any AI: chat, coding, homework...) or Minecraft AI (the AI that plays)."""
+        if key == "minecraft" and block.blocked():
+            key = "ai"
+        if key == "minecraft":
+            if self.minecraft is None:
+                from .mc_page import MinecraftPage
+                self.minecraft = MinecraftPage()
+                self.sides.addWidget(self.minecraft)
+            self.sides.setCurrentWidget(self.minecraft)
+        else:
+            self.sides.setCurrentWidget(self.stack)
+        for k, b in self.side_buttons.items():
+            b.setChecked(k == key)
+        if config.load().get("side") != key:
+            config.update(side=key)
 
     def show_page(self, w):
         old = self.stack.currentWidget()
@@ -218,15 +261,9 @@ class Window(QMainWindow):
     def picked_use(self, use):
         if use == "art":
             return self.art_asked()
-        if use == "game":
-            # an empty model that learns from points: nothing to download
-            self.cfg = config.save_profile({"use": "game", "engine": "brain",
-                                            "model_label": "Minecraft brain"}, self.editing)
-            self.editing = None
-            return self.open_chat()
         self.answers = {"use": use}
-        if use in ("coding", "coding_local", "game", "support", "computer"):
-            self.answers["ctx"] = 8192 if use == "game" else 16384
+        if use in ("coding", "coding_local", "support", "computer"):
+            self.answers["ctx"] = 16384
         self.ask_priority()
 
     def ask_priority(self):
@@ -479,8 +516,7 @@ class Window(QMainWindow):
             from .computer_page import ComputerPage
             self.chat_page = ComputerPage(self, self.cfg, profile_bar(self, self.cfg["id"]))
         else:
-            page_cls = BrainPage if self.cfg.get("engine") == "brain" else ChatPage
-            self.chat_page = page_cls(self, self.cfg)
+            self.chat_page = ChatPage(self, self.cfg)
         self.show_page(self.chat_page)
 
     def set_advanced(self, on):
@@ -575,6 +611,8 @@ class Window(QMainWindow):
     def closeEvent(self, ev):
         if self.chat_page is not None:
             self.chat_page.shutdown()
+        if self.minecraft is not None:
+            self.minecraft.shutdown()
         super().closeEvent(ev)
 
 
@@ -621,200 +659,6 @@ def profile_bar(win, pid, change_model=True):
     top.addStretch(1)
     top._keep = (combo, more, menu)   # keep the Python wrappers alive
     return top
-
-
-class BrainPage(QWidget):
-    """The Minecraft profile: empty models ("brains") that learn from the game's points.
-    Several named brains can be kept; the one picked here is the one the game uses."""
-
-    def __init__(self, win, cfg):
-        super().__init__()
-        self.win, self.cfg = win, cfg
-        lay = QVBoxLayout(self)
-        lay.addLayout(profile_bar(win, cfg["id"], change_model=False))
-        lay.addWidget(label("Minecraft brains", title=True))
-        lay.addWidget(label(
-            "A brain starts empty and learns Minecraft only from points: the AI control mod "
-            "gives or takes points for what happens (hits, kills, placed blocks...), and the "
-            "brain slowly learns what earns them. It learns while it plays, and in watch mode "
-            "from what you do and the points that follow. The mod connects by itself and uses "
-            "the brain picked here."))
-        self.leader = QCheckBox("Let a ready-made AI (Qwen) lead: it reads the game chat, talks "
-                                "like a normal player, and calls the right bot (fight, farm, "
-                                "fish, mine...)")
-        self.leader.setToolTip(
-            "Each bot is its own small brain that only learns its job, and waits on the disk "
-            "until it's called, so farming isn't in memory during a fight. The first time, "
-            "Local AI downloads Qwen (about 1.4 to 2.6 GB). Turned off, one brain does "
-            "everything.")
-        self.leader.setChecked(brain.leader_on())
-        self.leader.toggled.connect(self.leader_toggled)
-        lay.addWidget(self.leader)
-        row = QHBoxLayout()
-        row.addWidget(label("Brain:"))
-        self.pick = QComboBox()
-        self.pick.setMinimumWidth(240)
-        self.pick.activated.connect(self.picked)
-        row.addWidget(self.pick)
-        row.addWidget(button("New empty brain…", self.new, icon="list-add"))
-        row.addWidget(button("Rename…", self.rename, icon="edit-rename"))
-        row.addWidget(button("Delete…", self.delete, icon="edit-delete"))
-        row.addStretch(1)
-        lay.addLayout(row)
-        self.live = label("", wrap=False)
-        self.stats = label("", wrap=False)
-        card = QFrame()
-        card.setProperty("card", True)
-        cl = QVBoxLayout(card)
-        cl.addWidget(self.live)
-        self.team = label("", wrap=True)
-        cl.addWidget(self.team)
-        cl.addWidget(self.stats)
-        lay.addWidget(card)
-        self.note = label("", muted=True)
-        lay.addWidget(self.note)
-        row = QHBoxLayout()
-        row.addWidget(button("Export brain…", self.export, icon="document-export"))
-        row.addWidget(button("Import brain…", self.import_, icon="document-import"))
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addStretch(1)
-        self.fill()
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
-        self.timer.start(2000)
-
-    @property
-    def path(self):
-        return brain.brain_path()
-
-    def fill(self):
-        cur = brain.active()
-        self.pick.clear()
-        for bid, name in brain.brains():
-            self.pick.addItem(name, bid)
-        self.pick.setCurrentIndex(max(0, self.pick.findData(cur)))
-        self.refresh()
-
-    def say(self, text):
-        """Shows what just happened (so every button visibly does something)."""
-        self.note.setText(text)
-
-    def picked(self, i):
-        bid = self.pick.itemData(i)
-        if bid and bid != brain.active():
-            brain.set_active(bid)
-            self.say(f"Now using \"{self.pick.itemText(i)}\". Minecraft switches to it the next "
-                     "time it starts a world.")
-        self.refresh()
-
-    def leader_toggled(self, on):
-        brain.set_leader(on)
-        self.say("The leader will pick the bots from the next world you start." if on else
-                 "No leader: one brain does everything from the next world you start.")
-
-    def refresh(self):
-        from . import mc_team
-        seen = brain.last_seen()
-        live = seen is not None and seen < 10
-        if live:
-            self.live.setText("🟢 Learning right now: Minecraft is connected.")
-        else:
-            self.live.setText("⚪ Not running. Start Minecraft with the AI control mod and the "
-                              "picked brain plays and learns.")
-        team = ""
-        try:
-            with open(os.path.join(brain.game_dir(), "team.json")) as f:
-                t = json.load(f)
-            if live:
-                team = f"Playing now: {t.get('bot')} bot"
-                team += f" ({t['reason']})" if t.get("reason") else ""
-                team += f"\nLeader: {t['status']}" if t.get("status") else ""
-        except (OSError, ValueError):
-            pass
-        bots = [b for b in mc_team.bots_on_disk(self.path) if b != "general"]
-        if bots:
-            team += ("\n" if team else "") + "Bots that learned something: " + ", ".join(bots)
-        self.team.setText(team)
-        self.team.setVisible(bool(team))
-        i = brain.info(self.path)
-        if not i:
-            self.stats.setText("This brain is empty: it hasn't learned anything yet.")
-            return
-        self.stats.setText(
-            f"Steps learned from: {i.get('steps', 0):,} (of which watched: "
-            f"{i.get('watched', 0):,})\nPoints collected: {i.get('points', 0):g}\n"
-            f"Training rounds: {i.get('updates', 0):,}\nActions it knows: {i.get('actions', 0)}"
-            f"\nSize: {i.get('hidden')} neurons per layer")
-
-    def ask_name(self, title, text=""):
-        name, ok = QInputDialog.getText(self, title, "Name:", text=text)
-        return name.strip() if ok and name.strip() else None
-
-    def new(self):
-        name = self.ask_name("New empty brain", f"Brain {len(brain.brains()) + 1}")
-        if not name:
-            return
-        brain.create(name)
-        self.fill()
-        self.say(f"Made a new empty brain \"{self.pick.currentText()}\" and picked it. The "
-                 "others are kept. It starts learning when Minecraft connects.")
-
-    def rename(self):
-        bid = brain.active()
-        name = self.ask_name("Rename brain", self.pick.currentText())
-        if name:
-            brain.rename(bid, name)
-            self.fill()
-            self.say(f"Renamed to \"{self.pick.currentText()}\".")
-
-    def delete(self):
-        name = self.pick.currentText()
-        if QMessageBox.question(self, "Local AI", f"Delete the brain \"{name}\" and everything "
-                                "it learned? (Export it first if you want to keep a copy.)") \
-                != QMessageBox.StandardButton.Yes:
-            return
-        brain.delete(brain.active())
-        self.fill()
-        self.say(f"Deleted \"{name}\". Now using \"{self.pick.currentText()}\".")
-
-    def export(self):
-        from . import mc_team
-        if not mc_team.bots_on_disk(self.path):
-            return QMessageBox.information(self, "Local AI", "This brain hasn't learned anything "
-                                           "yet, so there's nothing to export.")
-        safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in self.pick.currentText())
-        dest, _ = QFileDialog.getSaveFileName(
-            self, "Export brain", os.path.expanduser(f"~/{safe or 'brain'}.zip"),
-            "Local AI brain with its bots (*.zip)")
-        if dest:
-            dest = dest if dest.endswith(".zip") else dest + ".zip"
-            try:
-                brain.export_brain(brain.active(), dest)
-            except OSError as e:
-                return QMessageBox.warning(self, "Local AI", f"Couldn't save there: {e.strerror}")
-            self.say(f"Exported (with all its bots) to {dest}.")
-
-    def import_(self):
-        src, _ = QFileDialog.getOpenFileName(self, "Import brain", os.path.expanduser("~"),
-                                             "Local AI brain (*.zip *.npz)")
-        if not src:
-            return
-        name = self.ask_name("Name the imported brain",
-                             os.path.splitext(os.path.basename(src))[0])
-        if not name:
-            return
-        try:
-            brain.import_brain(src, name)
-        except brain.BadBrain as e:
-            return QMessageBox.warning(self, "Local AI", str(e))
-        except OSError as e:
-            return QMessageBox.warning(self, "Local AI", f"Couldn't read that file: {e.strerror}")
-        self.fill()
-        self.say(f"Imported \"{self.pick.currentText()}\" and picked it.")
-
-    def shutdown(self):
-        self.timer.stop()
 
 
 class MessageBox(QPlainTextEdit):
@@ -913,9 +757,6 @@ class ChatPage(QWidget):
             esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
             esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             esc.activated.connect(win.hide_private)
-        if cfg.get("use") == "game":
-            lay.addWidget(label("Games with the Local AI mod connect by themselves while "
-                                "Local AI is installed. You can also chat here.", muted=True))
 
         self.view = QTextBrowser()
         self.view.setOpenExternalLinks(True)
@@ -1337,6 +1178,8 @@ def main():
     app.setApplicationName("Local AI")
     app.setDesktopFileName("mcos-local-ai")
     app.setStyleSheet(STYLE)
+    if "--minecraft" in sys.argv[1:]:       # from the game (K, or AI Control's Mod Menu button)
+        config.update(side="minecraft")
     w = Window()
     w.show()
     return app.exec()

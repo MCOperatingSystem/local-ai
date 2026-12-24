@@ -1121,6 +1121,142 @@ class MinecraftTeam(unittest.TestCase):
             brain.import_brain(bad, "Bad")
 
 
+class MinecraftLink(unittest.TestCase):
+    """The game mod is only a link (keys, mouse, what the game shows); the node setup, modes
+    and start/stop live in Local AI."""
+
+    def setUp(self):
+        from mcos_local_ai import mc_graph
+        self.g = mc_graph
+        config.save({})
+        shutil.rmtree(self.g.folder(), ignore_errors=True)
+        brain.set_leader(False)
+        try:
+            os.remove(brain.brain_path())
+        except FileNotFoundError:
+            pass
+        self.b = bridge.Bridge(chat=None, start=None)
+        self.n = 0
+
+    def tearDown(self):
+        brain.set_leader(True)
+
+    def send(self, **kw):
+        body = {"link": "game1", "mc": "1.21.11", "world": True, "can_bot": True, "ticks": 1}
+        body.update(kw)
+        code, r = self.b.handle("/v2/link", body)
+        self.assertEqual(code, 200)
+        return r
+
+    def state(self):
+        return {"features": [0.1 * (i + 1) for i in range(6)], "features_version": 1,
+                "player": {"health": 20}, "blocks": {"secret": 1}}
+
+    def test_setup_round_trip_and_defaults(self):
+        s = self.g.load_setup()
+        self.assertFalse(s["running"])
+        self.assertIn("player", s["graph"].inputs())
+        self.assertEqual(s["graph"].rewards()["die"], -10)
+        g = s["graph"]
+        g.remove(g.ai())                                    # the AI node always stays
+        hurt = next(n for n in g.nodes if n.type.id == "take_damage")
+        hurt.points = -4
+        self.g.save_setup(graph=g, mode="watch")
+        s = self.g.load_setup()
+        self.assertEqual((s["mode"], s["graph"].rewards()["take_damage"]), ("watch", -4))
+        empty = self.g.Graph()
+        empty.add("ai")
+        self.assertIn("nothing it may do", self.g.problems({"graph": empty, "mode": "bot"}))
+        self.assertFalse(empty.connect(empty.add("player"), empty.add("jump")))   # can't wire
+
+    def test_off_until_started_in_local_ai(self):
+        r = self.send()
+        self.assertEqual((r["control"], r["want"], r["input"]["keys"]), ("off", [], []))
+
+    def test_take_over_plays_with_keys_and_mouse(self):
+        self.g.save_setup(running=True, mode="take_over")
+        r = self.send()
+        self.assertEqual(r["control"], "take_over")
+        self.assertIn("features", r["want"])
+        self.assertIn("player", r["want"])
+        self.assertIn("AI is playing", r["overlay"])
+        seen_keys = set()
+        for _ in range(400):
+            r = self.send(state=self.state() if r["want"] else None)
+            seen_keys.update(r["input"]["keys"])
+            self.assertTrue(set(r["input"]["keys"]) <= set(
+                ("forward", "back", "left", "right", "jump", "sneak", "sprint", "attack", "use")))
+        self.assertTrue(seen_keys)
+        # points come from Local AI's setup, not from the game
+        r = self.send(events=[{"event": "kill_entity", "detail": "zombie"}])
+        self.assertIn("+5 kill a mob (zombie)", r["overlay"])
+        self.assertEqual(self.b.hub.score, 5)
+        self.send(events=[{"event": "unwired_thing"}])
+        self.assertEqual(self.b.hub.score, 5)
+        # J in the game stops it, and Local AI's switch shows that
+        r = self.send(hotkey="toggle")
+        self.assertEqual(r["control"], "off")
+        self.assertFalse(self.g.load_setup()["running"])
+        self.assertEqual(self.g.read_state()["control"], "off")
+
+    def test_only_wired_senses_are_asked_for(self):
+        g = self.g.Graph.defaults()
+        blocks = next(n for n in g.nodes if n.type.id == "blocks")
+        g.remove(blocks)
+        self.g.save_setup(graph=g, running=True)
+        r = self.send()
+        self.assertNotIn("blocks", r["want"])
+        self.send(state=self.state())
+        obs = self.b.sessions[self.b.hub.sid].steps[-1][0]
+        self.assertNotIn("blocks", obs)
+        self.assertIn("player", obs)
+
+    def test_bot_needs_a_hosted_world(self):
+        self.g.save_setup(running=True, mode="bot")
+        r = self.send(can_bot=False)
+        self.assertEqual(r["control"], "off")
+        self.assertIn("world you host", r["overlay"])
+        self.assertFalse(self.g.load_setup()["running"])
+        self.assertIn("world you host", self.g.read_state()["problem"])
+
+    def test_menus_and_leaving_the_world_let_go_of_the_keys(self):
+        self.g.save_setup(running=True)
+        self.b.hub.runner.replace(["move_forward"])
+        self.send()
+        self.assertEqual(self.send(screen_open=True)["input"]["keys"], [])
+        r = self.send(world=False)
+        self.assertEqual((r["control"], r["input"]["keys"]), ("off", []))
+
+    def test_watch_and_learn_from_the_players_keys(self):
+        self.g.save_setup(running=True, mode="watch")
+        r = self.send()
+        self.assertEqual(r["control"], "watch")
+        for i in range(400):
+            human = {"keys": ["forward"] if (i // 20) % 2 else ["attack"], "turn": [3, 0],
+                     "hotbar": 0}
+            r = self.send(human=human, state=self.state() if r["want"] else None,
+                          events=[{"event": "take_damage"}] if i % 50 == 0 else [])
+            self.assertEqual(r["input"]["keys"], [])          # watching never presses keys
+        self.send(world=False)                                 # ends and saves the session
+        info = brain.info(brain.brain_path())
+        self.assertGreater(info["watched"], 20)
+        self.assertLess(info["points"], 0)
+
+    def test_runner_and_watcher_speak_the_same_choices(self):
+        from mcos_local_ai import mc_link
+        r = mc_link.Runner()
+        r.replace(["move_forward", "look_right", "hotbar_3"])
+        ticks = [r.tick() for _ in range(12)]
+        self.assertEqual(sum("forward" in t["keys"] for t in ticks), 10)
+        self.assertEqual(sum(t["turn"][0] for t in ticks), 15)
+        self.assertEqual([t["hotbar"] for t in ticks if t["hotbar"] >= 0], [2])
+        w = mc_link.Watcher()
+        for _ in range(10):
+            w.tick({"keys": ["forward"], "turn": [1.5, 0], "hotbar": 4})
+        w.tick({"keys": [], "turn": [0, 0], "hotbar": 2})
+        self.assertEqual(w.take(), ["look_right", "move_forward", "hotbar_3", "stop"])
+
+
 class Cleanup(unittest.TestCase):
     def test_only_models_unused_for_a_week(self):
         from mcos_local_ai import cleanup

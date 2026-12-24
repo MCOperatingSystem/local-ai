@@ -14,7 +14,6 @@ USES = {
     "writing": "Write stories, essays and emails",
     "learning": "Homework and learning",
     "computer": "Let it use a browser or a computer for me (mouse and keyboard)",
-    "game": "Let it play Minecraft (an empty AI that learns from points)",
     "support": "Talk about how I feel (private and encrypted)",
     "art": "Make pictures (\"AI art\")",
 }

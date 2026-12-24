@@ -3,6 +3,7 @@
 # Local AI: runs a good AI model on this computer, picked for you.
 #
 #   mcos-local-ai            opens the window
+#   mcos-local-ai --minecraft  opens it on the Minecraft AI side (the game's K key does this)
 #   mcos-local-ai --bridge   the local API games use (what the mcos-local-ai-bridge service runs)
 
 import os
@@ -21,7 +22,7 @@ def main():
         from mcos_local_ai import bridge
         return bridge.serve()
     if args and args[0] in ("-h", "--help"):
-        print("usage: mcos-local-ai [--bridge]")
+        print("usage: mcos-local-ai [--minecraft | --bridge]")
         return 0
     from mcos_local_ai import app
     return app.main()

@@ -2,16 +2,17 @@
 
 Run a good AI model on your own computer without knowing anything about AI models.
 
-1. Say what you want to do: chat, write code, write stories, homework, or let it play
-   Minecraft (with the AI control mod).
+The window has two sides, picked at the top: **AI** (any AI: chat, code, stories, homework,
+a browser helper...) and **Minecraft AI** (the AI that plays Minecraft, see below).
+
+1. Say what you want to do: chat, write code, write stories, homework...
 2. Say what matters more: quick answers or the smartest answers (and if you paste long texts).
 3. Local AI looks at your graphics card (VRAM), memory (RAM), processor and free disk space,
    and picks the best model from Hugging Face that runs **well** here. Models that would be
    too big or too slow are shown greyed out with the reason, and can't be downloaded.
 
-You can make several **profiles** (e.g. Homework, Coding, Minecraft), each with its own model
-and its own saved chat, and switch between them at the top of the window. Games use the
-Minecraft profile if there is one.
+You can make several **profiles** (e.g. Homework, Coding), each with its own model and its own
+saved chat, and switch between them at the top of the window.
 
 Models run with [Ollama](https://ollama.com): Local AI always uses its own copy of Ollama's
 official Linux build (in its own folder, port 11435) with CUDA, ROCm (AMD) and Vulkan switched
@@ -65,19 +66,28 @@ tiny ones): they talk about hard topics, suicide included, with care instead of 
 and never encourage harm. Help lines are always on screen, and shown again in the chat when
 suicide or self-harm comes up. It is not a replacement for a therapist or doctor.
 
-## Games (Minecraft AI control mod)
+## Minecraft AI
 
-A small user service (`mcos-local-ai-bridge`, on at login) answers on
-`http://127.0.0.1:11450` (also written to `~/.local/share/mcos-local-ai/bridge.json`).
-Games declare their actions, send what they see, get actions back and report points. API: see
-[`bridge.py`](src/mcos_local_ai/bridge.py).
+Everything about the AI that plays Minecraft is on the **Minecraft AI** side of the window: the
+mode (take over me, own bot player, watch & learn), Start/Stop, the node editor (what the AI
+sees, which keys and mouse buttons it may use, how many points each event gives or takes) and
+the brains. The setup is kept in `~/.local/share/mcos-local-ai/minecraft/setup.json`.
 
-The **Minecraft** profile is not a downloaded model: it's an empty neural network (the
-"brain", [`brain.py`](src/mcos_local_ai/brain.py)) that learns only from the mod's points, with
-advantage actor-critic. It learns while it plays, and in watch mode from what the player does
-and the points that follow (getting hit after an action teaches "don't", not "copy"). It's tiny
-and trains on the processor; its size follows the computer's memory. Export and import it as
-an `.npz` file from its page.
+The [AI Control mod](https://github.com/MCOperatingSystem/ai-control) in the game is only a
+link: every tick it sends what happened in the game, the keys and mouse of the person playing
+and (when asked) what the game shows, and it presses the keys and moves the mouse Local AI
+sends back. J in the game starts and stops too. A small user service (`mcos-local-ai-bridge`,
+on at login) answers on `http://127.0.0.1:11450` (also written to
+`~/.local/share/mcos-local-ai/bridge.json`); the link is `POST /v2/link`, see
+[`mc_link.py`](src/mcos_local_ai/mc_link.py).
+
+The AI is not a downloaded model: it's an empty neural network (the "brain",
+[`brain.py`](src/mcos_local_ai/brain.py)) that learns only from points, with advantage
+actor-critic. It learns while it plays, and in watch mode from what the player does and the
+points that follow (getting hit after an action teaches "don't", not "copy"). It's tiny and
+trains on the processor; its size follows the computer's memory. A ready-made leader (Qwen) can
+read the chat and pick which small bot (fight, farm, fish...) plays. Brains are exported and
+imported as `.zip` files.
 
 ## "AI art"
 
