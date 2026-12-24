@@ -18,6 +18,9 @@ os.environ["MCOS_BLOCK_DIR"] = os.path.join(TMP, "blocked")
 from mcos_local_ai import (vm_desktop, tasks, github, web, agent, local_agent, block, brain, bridge, catalog, computer, config, fit, hardware, local_agent,  # noqa: E402
                            picker, secure, support)
 from mcos_local_ai.hardware import GB, Gpu, Specs  # noqa: E402
+from mcos_local_ai import paths  # noqa: E402
+
+paths.BLOCK_DIR = os.environ["MCOS_BLOCK_DIR"]   # another test file may have loaded it first
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
 

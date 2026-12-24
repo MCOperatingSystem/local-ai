@@ -61,6 +61,25 @@ FOCUS_JS = """(function() { var e = document.activeElement; if (!e || !e.getBoun
   return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()"""
 
 
+_profile = None
+
+
+def shared_profile():
+    """The app's one browser profile (cookies and sign-ins), used by every browser in it: two
+    profiles writing the same files would break them."""
+    global _profile
+    if _profile is None:
+        os.makedirs(os.path.join(paths.root(), "browser"), exist_ok=True)
+        _profile = QWebEngineProfile("mcos-local-ai", QApplication.instance())
+        _profile.setPersistentStoragePath(os.path.join(paths.root(), "browser"))
+        _profile.setCachePath(os.path.join(paths.root(), "browser", "cache"))
+        # keep every login, also "session" cookies, so sites stay signed in for the AI
+        _profile.setPersistentCookiesPolicy(
+            QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+        _profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
+    return _profile
+
+
 def _history_file():
     return os.path.join(paths.root(), "browser", "history.json")
 
@@ -467,14 +486,7 @@ class ComputerPage(QWidget):
             hist.setMenu(self.hist_menu)
             nav.addWidget(hist)
             bl.addLayout(nav)
-            os.makedirs(os.path.join(paths.root(), "browser"), exist_ok=True)
-            self.profile = QWebEngineProfile("mcos-local-ai", self)
-            self.profile.setPersistentStoragePath(os.path.join(paths.root(), "browser"))
-            self.profile.setCachePath(os.path.join(paths.root(), "browser", "cache"))
-            # keep every login, also "session" cookies, so sites stay signed in for the AI
-            self.profile.setPersistentCookiesPolicy(
-                QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
-            self.profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
+            self.profile = shared_profile()
             self.view = QWebEngineView()
             self.view.setPage(QWebEnginePage(self.profile, self.view))
             self.view.setMinimumSize(640, 400)

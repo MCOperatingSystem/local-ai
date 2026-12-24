@@ -13,11 +13,14 @@ Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
 Depends: python3, python3-pyqt6, python3-cryptography, python3-numpy, polkitd | policykit-1, tar, zstd
-Recommends: python3-pyqt6.qtwebengine, qemu-system-x86 | qemu-system-arm, qemu-efi-aarch64, qemu-utils, passt, xorriso, openssh-client
+Recommends: python3-pyqt6.qtwebengine, poppler-utils, libglib2.0-bin, xdg-utils, qemu-system-x86 | qemu-system-arm, qemu-efi-aarch64, qemu-utils, passt, xorriso, openssh-client
 Section: utils
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/local-ai
-Description: The best AI model your computer can run, picked for you
+Description: MCOS, an AI assistant that can use the web and your computer
+ Chat with an AI on this computer, your ChatGPT plan, or an API key from
+ Claude, OpenAI, Gemini and others. It asks before it changes anything.
+ .
  Answer a few questions (chat, coding, writing...) and Local AI picks the best
  AI model from Hugging Face that runs well on this computer and runs it with
  Ollama. It refuses models that would run badly. The coding helper gets its own

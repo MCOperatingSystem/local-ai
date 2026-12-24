@@ -5,7 +5,9 @@ page address, and no sign-ins are used."""
 
 import html
 import html.parser
+import ipaddress
 import re
+import socket
 import urllib.parse
 import urllib.request
 
@@ -68,6 +70,18 @@ class _Text(html.parser.HTMLParser):
             self.out.append(data)
 
 
+def is_private(url):
+    """True for addresses on this computer or the home network (routers, NAS, local apps)."""
+    host = (urllib.parse.urlparse(url).hostname or "").rstrip(".")
+    if not host:
+        return True
+    try:
+        found = {i[4][0].split("%")[0] for i in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return "." not in host or host.endswith((".local", ".lan", ".home", ".internal"))
+    return any(not ipaddress.ip_address(a).is_global for a in found)
+
+
 def page_text(markup):
     p = _Text()
     p.feed(markup)
@@ -76,10 +90,22 @@ def page_text(markup):
     return p.title.strip(), text
 
 
-def _get(url, timeout=30, data=None):
+class _Guard(urllib.request.HTTPRedirectHandler):
+    """Asks allow(address) before following a redirect."""
+
+    def __init__(self, allow):
+        self.allow = allow
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.allow(newurl):
+            raise OSError(f"it sends you on to {newurl}, which isn't allowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _get(url, timeout=30, data=None, allow=lambda url: True):
     req = urllib.request.Request(url, data=data,
                                  headers={"User-Agent": UA, "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.build_opener(_Guard(allow)).open(req, timeout=timeout) as r:
         kind = r.headers.get("Content-Type", "")
         data = r.read(3_000_000)
         charset = r.headers.get_content_charset() or "utf-8"
