@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 
-from . import config, connections, paths
+from . import config, connections, guard, paths
 
 
 def folder():
@@ -29,15 +29,27 @@ def save(chat):
 
 
 def _write(chat):
-    connections.write_private(_path(chat["id"]), chat)
+    connections.write_private(_path(chat["id"]), guard.for_disk(chat))
 
 
 def load(cid):
+    """A chat to go on with; passwords that are still known are back in the person's words."""
+    chat = _read(cid)
+    guard.restore(chat)
+    return chat
+
+
+def _read(cid):
     with open(_path(cid)) as f:
         return json.load(f)
 
 
 def delete(cid):
+    try:
+        if _read(cid).get("secrets"):
+            guard.forget(cid)
+    except (OSError, ValueError):
+        pass
     try:
         os.remove(_path(cid))
     except FileNotFoundError:
@@ -45,7 +57,7 @@ def delete(cid):
 
 
 def rename(cid, title):
-    chat = load(cid)
+    chat = _read(cid)
     chat["title"] = title
     _write(chat)
 
@@ -61,7 +73,7 @@ def listing(search=""):
         if not n.endswith(".json"):
             continue
         try:
-            c = load(n[:-5])
+            c = _read(n[:-5])
             title, text = c.get("title") or "New chat", ""
             if words:
                 text = " ".join([title] + [m.get("text") or "" for m in c["messages"]

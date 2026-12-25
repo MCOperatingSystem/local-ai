@@ -24,6 +24,12 @@ folder. The file isn't encrypted.
 this computer answers it: never a company, a home PC, a proxy or an Ollama cloud model, and it has
 no web, files or browser. No setting changes that.
 
+**Passwords and keys** don't reach online AIs. A small AI on this computer, next to fixed rules, looks
+for them in what you write, and the company gets a random stand-in; your chat looks the same. The
+root password is only given to `sudo` itself, after your yes. That small AI also stops an online AI
+that wants to do something clearly unwanted and asks you. What it can't catch is listed at the top of
+[`guard.py`](src/mcos_local_ai/guard.py).
+
 **Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own
 browser with its own cookies. [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
 Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs

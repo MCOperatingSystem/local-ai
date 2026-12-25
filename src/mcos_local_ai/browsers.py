@@ -34,6 +34,7 @@ OPENERS = {"xdg-open", "kde-open", "kde-open5", "kde-open6", "gnome-open", "exo-
 WATCHERS = {"grim", "spectacle", "scrot", "maim", "gnome-screenshot", "flameshot", "import", "xwd",
             "wf-recorder", "wl-screenrec", "gpu-screen-recorder", "kooha", "xdotool", "ydotool",
             "kdotool", "wtype", "wmctrl"}
+KEYRINGS = {"secret-tool", "kwallet-query", "kwalletcli", "seahorse"}
 WRAPPERS = {"sudo", "pkexec", "doas", "run0", "su", "env", "nohup", "setsid", "exec", "time",
             "timeout", "nice", "ionice", "command", "bash", "sh", "zsh", "eval", "then", "do",
             "else", "if", "while", "xargs", "dbus-run-session", "systemd-run"}
@@ -245,6 +246,8 @@ def refuse(command):
         if prog in OPENERS or (prog == "gio" and rest[:1] in (["open"], ["launch"])):
             return ("Commands can't open windows. Use open_on_screen for files and apps. For "
                     "websites: " + USE_OWN)
+        if prog in KEYRINGS:
+            return "The person's saved passwords are off limits."
         if prog in WATCHERS:
             return "No AI may look at or control the person's screen."
         if NAMES.match(prog) or (prog in ("flatpak", "snap") and "run" in rest

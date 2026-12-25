@@ -360,9 +360,11 @@ def chat_stream(model, messages, ctx=8192, cancelled=lambda: False):
         raise OllamaError(_error_text(e)) from e
 
 
-def chat(model, messages, tools=None, ctx=8192, fmt=None, timeout=600, think=None):
+def chat(model, messages, tools=None, ctx=8192, fmt=None, timeout=600, think=None, steady=False):
     """One whole answer (with tool calls, for the coding agent and the game bridge)."""
     body = {"model": model, "messages": messages, "stream": False, "options": {"num_ctx": ctx}}
+    if steady:                        # the same question gets the same answer
+        body["options"]["temperature"] = 0
     if think is not None:
         body["think"] = think
     if tools:

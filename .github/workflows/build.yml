@@ -65,6 +65,15 @@ jobs:
       - run: pip install -q numpy
       - run: python3 tests/e2e_ollama.py
 
+  guard:
+    # a real small model keeps passwords from an online AI and stops unwanted things
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy
+      - run: python3 tests/e2e_guard.py
+
   computer:
     # a real vision model drives the window's browser on a test page
     if: github.event_name != 'push'
