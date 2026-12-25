@@ -4,7 +4,8 @@
 A conversation is a list of
     {"role": "user", "text": str, "files": [{"name", "kind": "text"|"image", "data", "mime"}]}
     {"role": "assistant", "text": str, "calls": [{"id", "name", "args"}], "raw": …}
-    {"role": "tool", "id": call id, "name": str, "text": str, "error": bool}
+    {"role": "tool", "id": call id, "name": str, "text": str, "error": bool,
+     "image": a PNG picture of a screen (base64), sometimes}
 "raw" keeps a company's own version of its answer (hidden reasoning, signatures). It's sent
 back only to the same connection and model; every other model gets the plain version.
 
@@ -325,7 +326,11 @@ def _anthropic(conn, model, system, messages, tools, event, cancelled, key, ctx)
                 + [{"type": "text", "text": user_text(m) or "(see the picture)"}])
         elif m["role"] == "tool":
             add("user", [{"type": "tool_result", "tool_use_id": m["id"],
-                          "content": m["text"] or "(nothing)", "is_error": bool(m.get("error"))}])
+                          "content": m["text"] or "(nothing)" if not m.get("image") else [
+                              {"type": "text", "text": m["text"] or "(the screen)"},
+                              {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                           "data": m["image"]}}],
+                          "is_error": bool(m.get("error"))}])
         else:
             add("assistant", _raw(m, key) or
                 ([{"type": "text", "text": m["text"]}] if m["text"].strip() else []) +
@@ -418,7 +423,9 @@ def _responses(conn, model, system, messages, tools, event, cancelled, key, ctx)
                 for f in _images(m)] + [{"type": "input_text", "text": user_text(m)}]})
         elif m["role"] == "tool":
             items.append({"type": "function_call_output", "call_id": m["id"],
-                          "output": m["text"] or "(nothing)"})
+                          "output": m["text"] or "(nothing)" if not m.get("image") else [
+                              {"type": "input_text", "text": m["text"] or "(the screen)"},
+                              {"type": "input_image", "image_url": "data:image/png;base64," + m["image"]}]})
         elif (raw := _raw(m, key)) is not None:
             items += raw
         else:
@@ -479,7 +486,7 @@ def _responses(conn, model, system, messages, tools, event, cancelled, key, ctx)
 def _chat(conn, model, system, messages, tools, event, cancelled, key, ctx):
     """The "OpenAI-compatible" API most other companies offer."""
     msgs = [{"role": "system", "content": system}]
-    for m in messages:
+    for m in pictures_after(messages):
         if m["role"] == "user":
             pics = _images(m)
             text = user_text(m)
@@ -563,7 +570,7 @@ def fitted(messages, room):
     out, total = [], 0
     for m in messages:
         out.append(m)
-        total += len(m.get("text") or "") + len(json.dumps(m.get("calls") or ""))
+        total += len(m.get("text") or "") + len(json.dumps(m.get("calls") or "")) + 3000 * len(_images(m))
         if total <= room:
             continue
         for i, old in enumerate(out[:-1]):
@@ -576,10 +583,29 @@ def fitted(messages, room):
     return out
 
 
+SCREEN = "(The screen, from the tool.)"
+
+
+def pictures_after(messages):
+    """For APIs whose tool results are only text: a tool's picture comes in a message of its own,
+    after all results of that step."""
+    out, pics = [], []
+    for m in [*messages, None]:
+        if pics and (m is None or m["role"] != "tool"):
+            out.append({"role": "user", "text": SCREEN, "files": pics})
+            pics = []
+        if m is not None:
+            out.append(m)
+            if m.get("image"):
+                pics.append({"name": "screen.png", "kind": "image", "mime": "image/png", "data": m["image"]})
+    return out
+
+
 def _ollama_body(model, system, messages, tools, ctx):
     msgs = [{"role": "system", "content": system}]
     # about 3 letters are one token; a third stays free for thinking and the answer
-    messages = fitted(messages, max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or []))))
+    messages = fitted(pictures_after(messages),
+                      max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or []))))
     for m in messages:
         if m["role"] == "user":
             u = {"role": "user", "content": user_text(m)}
@@ -634,6 +660,15 @@ def _ollama_answer(body, messages, event, cancelled):
         if "does not support tools" in why:
             del body["tools"]
             resp = ollama.request("/api/chat", body, timeout=1800)
+        elif ("image" in why.lower() or "vision" in why.lower()) and any(
+                m.get("images") and m["content"] == SCREEN for m in body["messages"]):
+            # it can still work with commands
+            for m in body["messages"]:
+                if m["content"] == SCREEN:
+                    m.pop("images", None)
+                    m["content"] = ("(You can't see pictures, so you can't see the screen. Use commands instead. If it "
+                                    "can't be done without seeing, tell the person to pick an AI that sees pictures.)")
+            return _ollama_answer(body, messages, event, cancelled)
         elif "image" in why.lower() or "vision" in why.lower():
             raise ProviderError("This AI can't look at pictures. Pick another one below.",
                                 detail=why) from e

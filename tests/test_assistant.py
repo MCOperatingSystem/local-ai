@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines,  # noqa: E402
                            ollama, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -1636,6 +1636,149 @@ class OwnAi(unittest.TestCase):
         a.private = True
         self.assertEqual(a.tools, [])
         self.assertTrue(a.run("read_file", {"path": "/etc/hostname"})[1])
+
+
+class ServerLink:
+    """Server Link's service on this computer, with one machine that's made of nothing."""
+
+    def __init__(self, folder):
+        self.did, self.m, fake = [], None, self
+        self.hands = 0
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                path = self.path.partition("?")[0]
+                status, out = 200, {}
+                if self.headers["Authorization"] != "Bearer secret":
+                    status, out = 401, {"error": "token"}
+                elif path == "/places":
+                    out = {"places": [{"device": "pc"}]}
+                elif path == "/machines" and self.command == "POST":
+                    fake.m = {"id": "ab", "place": "pc", "place_name": "Big PC", "name": json.loads(body)["name"], "cores": 4,
+                              "system_name": "Debian", "state": "making", "note": "Installing", "width": 1280, "height": 800}
+                    out = fake.m
+                elif path == "/machines":
+                    out = {"machines": [fake.m] if fake.m else []}
+                elif path == "/on/pc/compute/ab":
+                    fake.m["state"] = {"making": "on"}.get(fake.m["state"], fake.m["state"])
+                    out = {**fake.m, "hands": False}
+                else:
+                    what = path.rsplit("/", 1)[1]
+                    fake.did.append((what, json.loads(body) if self.command == "POST" else body))
+                    if what == "picture":
+                        out = b"\x89PNG" + bytes([len(fake.did)])
+                    elif what == "files":
+                        out = next((b for w, b in fake.did if w == "files" and b), b"")
+                    elif what == "run":
+                        out = {"job": "j", "running": True, "code": None, "out": "one\n", "used": 0}
+                    elif what == "job":
+                        out = {"job": "j", "running": False, "code": 0, "out": "one\ntwo\n", "used": 1}
+                    elif what == "use" and fake.hands:
+                        fake.hands -= 1
+                        status, out = 409, {"error": "A person is using this machine's mouse and keyboard"}
+                    elif what in ("on", "off"):
+                        fake.m["state"] = {"on": "making"}.get(what, what)
+                out = out if isinstance(out, bytes) else json.dumps(out).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            do_GET = do_POST = do_PUT = answer
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        with open(os.path.join(folder, "compute.json"), "w") as f:
+            json.dump({"host": f"127.0.0.1:{self.srv.server_port}", "token": "secret"}, f)
+
+
+class Machines(Base):
+    """Machines with a desktop, on computers of the network that chip in."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = tempfile.mkdtemp()
+        p = mock.patch.object(remote, "_path", lambda: os.path.join(self.folder, "local-ai.json"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def names(self, a):
+        return [t["name"] for t in a.tools if t["name"].startswith("machine_")]
+
+    def test_only_when_a_computer_chips_in(self):
+        self.assertFalse(machines.there())
+        a = assistant.Assistant(lambda r: "once")
+        self.assertEqual(self.names(a), [])
+        link = ServerLink(self.folder)
+        self.assertTrue(machines.there())
+        a.machines = True
+        self.assertEqual(len(self.names(a)), 8)
+        a.private = True
+        self.assertEqual(a.tools, [])
+        link.srv.shutdown()
+
+    def test_working_in_one(self):
+        link, events = ServerLink(self.folder), []
+        a = assistant.Assistant(lambda r: "once")
+        a.machines, a.event = True, lambda *e: events.append(e)
+        a.company, a.model = "OpenAI", "gpt-6"
+        self.assertIn("no machine yet", a.run("machine_look", {})[0])
+        text, bad = a.run("machine_new", {"name": "Try the game"})
+        self.assertFalse(bad, text)
+        self.assertIn("Big PC", text)
+        self.assertTrue(a.picture)
+        self.assertIn(("machine", ("pc", "ab", "Try the game")), events)
+        self.assertEqual(a.run("machine_command", {"command": "make"}), ("exit code 0\none\ntwo\n", False))
+        self.assertEqual("".join(d for k, d in events if k == "output"), "one\ntwo\n")
+        self.assertIn("background", a.run("machine_command", {"command": "kate", "background": True})[0])
+        used = lambda: [w for k, w in link.did if k == "use"][-1]  # noqa: E731
+        a.run("machine_use", {"action": "double_click", "x": 640, "y": 400})
+        self.assertEqual(used(), {"do": "click", "x": 640, "y": 400, "count": 2})
+        a.run("machine_use", {"action": "keys", "keys": "ctrl++"})
+        self.assertEqual(used(), {"do": "keys", "keys": ["ctrl", "+"]})
+        self.assertIn("needs x", a.run("machine_use", {"action": "click", "y": 3})[0])
+        a.company = ""                    # an own AI counts to 1000
+        a.run("machine_use", {"action": "click", "x": 500, "y": 1000})
+        self.assertEqual(used(), {"do": "click", "x": 640, "y": 799})
+        # the person took over: the AI looks again instead of clicking on
+        link.hands = 1
+        text, bad = a.run("machine_use", {"action": "click", "x": 1, "y": 1})
+        self.assertIn("Nothing was done", text)
+        # files there and back
+        src = os.path.join(tempfile.mkdtemp(), "game")
+        os.makedirs(src)
+        with open(os.path.join(src, "a.txt"), "w") as f:
+            f.write("hi")
+        self.assertFalse(a.run("machine_put", {"path": src})[1])
+        new = os.path.join(tempfile.mkdtemp(), "back")
+        self.assertFalse(a.run("machine_get", {"path": "~/work/game", "folder": new})[1])
+        self.assertTrue(os.path.exists(os.path.join(new, "game", "a.txt")))
+        self.assertTrue(a.run("machine_get", {"path": "~/work/game", "folder": new})[1])
+        self.assertTrue(a.run("machine_put", {"path": paths.root()})[1])
+        # off, and on again by itself when it's needed
+        a.run("machine_off", {})
+        self.assertEqual(link.m["state"], "off")
+        self.assertFalse(a.run("machine_look", {"machine": "try the game"})[1])
+        other = assistant.Assistant(lambda r: "once")
+        other.machines = True
+        self.assertIn("Only machines made", other.run("machine_off", {"delete": True})[0])
+        self.assertIn("deleted", a.run("machine_off", {"delete": True})[0])
+        link.srv.shutdown()
+
+    def test_pictures_reach_every_kind_of_ai(self):
+        call = {"id": "c1", "name": "machine_look", "args": {}}
+        msgs = [*ASK, {"role": "assistant", "text": "", "calls": [call, {**call, "id": "c2"}]},
+                {"role": "tool", "id": "c1", "name": "machine_look", "text": "a", "image": "UElD"},
+                {"role": "tool", "id": "c2", "name": "machine_look", "text": "b"}]
+        after = providers.pictures_after(msgs)
+        self.assertEqual([m["role"] for m in after], ["user", "assistant", "tool", "tool", "user"])
+        body = providers._ollama_body("m", "s", msgs, TOOL, 16384)
+        self.assertEqual(body["messages"][-1]["images"], ["UElD"])
+        assistant.see(msgs, 0)
+        self.assertNotIn("UElD", json.dumps(msgs))
 
 
 class Overseers(Base):

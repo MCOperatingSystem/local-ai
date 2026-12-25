@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
                              QToolButton, QVBoxLayout, QWidget)
 
 from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, guard, hardware, home,
-               ollama, overseers, paths, providers, remote, support, vm)
+               machines, ollama, overseers, paths, providers, remote, support, vm)
 from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -267,7 +267,15 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "browser_click": ("Click in the browser", ""),
          "browser_type": ("Type in the browser", "text"),
          "safe_computer": ("Use its safe computer", "command"),
-         "safe_computer_copy": ("Copy its work to your files", "folder")}
+         "safe_computer_copy": ("Copy its work to your files", "folder"),
+         "machine_new": ("Get a machine to work in", "name"),
+         "machine_list": ("Look which machines there are", ""),
+         "machine_command": ("Run in its machine", "command"),
+         "machine_look": ("Look at its machine's screen", ""),
+         "machine_use": ("Use its machine", "action"),
+         "machine_put": ("Copy into its machine", "path"),
+         "machine_get": ("Copy out of its machine", "folder"),
+         "machine_off": ("Switch its machine off", "")}
 
 
 def clock(seconds):
@@ -1517,6 +1525,7 @@ class Window(QMainWindow):
         self.worker.asked.connect(self.on_ask)
         self.worker.ended.connect(self.on_end)
         self.live = self.step = None
+        self.shown_machines = set()
         self.pending = ""
         self.start_thinking()
         self.worker.start()
@@ -1581,6 +1590,11 @@ class Window(QMainWindow):
             self.talk.add(lab(f"⏱ {data}", "soft"))
             if not self.isActiveWindow():
                 QApplication.alert(self)
+        elif kind == "machine":           # once for each: a button to see it live
+            if data not in self.shown_machines:
+                self.shown_machines.add(data)
+                self.talk.add(btn(f"🖥  Watch \"{data[2]}\" live", lambda: machines.open_window(data), "line",
+                                  "Click or type in it to take over"))
         elif kind == "declined":
             who, why = data
             self.talk.add(lab(f"✋ {who} said no: {why}", "soft"))
@@ -1634,6 +1648,7 @@ class Window(QMainWindow):
             QApplication.alert(self)
 
     ask_card = None
+    shown_machines = frozenset()
 
     def on_end(self, err):
         if self.sender() is self.worker:
