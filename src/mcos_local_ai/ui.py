@@ -454,8 +454,12 @@ class Composer(QFrame):
         self.mode = tool("", None, "small", "What MCOS may do without asking")
         self.mode.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.mode)
-        menu.addAction("Asks first (recommended)", lambda: self.set_mode(False))
-        menu.addAction("Works on its own", lambda: self.set_mode(True))
+        menu.setToolTipsVisible(True)
+        menu.addAction("Works on its own", lambda: self.set_mode(True)).setToolTip(
+            "It still asks before it uses administrator rights, buys something, opens passwords "
+            "and keys, or does something you probably don't want.")
+        menu.addAction("Asks first", lambda: self.set_mode(False)).setToolTip(
+            "It asks each time it wants to change, open or use something.")
         self.mode.setMenu(menu)
         line.addWidget(self.mode)
         line.addStretch(1)
@@ -472,15 +476,10 @@ class Composer(QFrame):
         self.refresh()
 
     def set_mode(self, auto):
-        if auto and QMessageBox.question(
-                self, NAME, "In this chat MCOS will change files, run commands and use websites "
-                "without asking you each time.\n\nIt still asks before it uses administrator "
-                "rights, buys something, or opens passwords and keys. Turn this on?") != \
-                QMessageBox.StandardButton.Yes:
-            return
+        config.update(works_alone=auto)
         self.win.auto = auto
         if self.win.worker:
-            self.win.worker.brain.auto = auto
+            self.win.worker.brain.auto = self.win.worker.brain.unchecked = auto
         self.refresh()
 
     def begin(self, text):
@@ -579,7 +578,10 @@ class Worker(QThread):
         self.chat, self.choice, self.stopped = chat, choice, False
         self.messages = chat["messages"]
         self._answer, self._ready = None, threading.Event()
-        self.brain = assistant.Assistant(self.approve, browser, auto, lambda: self.stopped)
+        self.brain = assistant.Assistant(self.approve, browser, auto, lambda: self.stopped,
+                                         config.load().get("works_alone") is True)
+        if not chat.get("vault"):
+            chat["system"] = assistant.renewed(chat["system"], browser_panel.AVAILABLE)
         self.brain.allowed = allowed
         self.brain.guard = guard.Guard(chat)
         self.brain.private = bool(chat.get("vault"))
@@ -881,7 +883,7 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon.fromTheme("applications-science"))
         self.resize(1180, 780)
         self.worker = self.chat = self.live = self.thinking = self.step = None
-        self.auto, self.signing = False, False
+        self.auto, self.signing = config.load().get("works_alone") is not False, False
         self.setup = Setup(self)
         self.setup.ready.connect(self.model_ready)
         self.setup.changed.connect(self.show_download)
@@ -1318,7 +1320,7 @@ class Window(QMainWindow):
             connections.get(self.choice[0]) if self.choice else None
         who = connections.company(conn) if conn else ""
         self.foot.setText(
-            "" if not conn else f"What you write is sent to {who}. AI can make mistakes."
+            "" if not conn else f"What you write and what it looks at is sent to {who}. AI can make mistakes."
             if who else f"This AI runs on {'this PC' if private else place()}. AI can make mistakes."
             + (" It's slow because it runs on the processor: check the graphics card's driver."
                if self.slow else ""))
@@ -1343,7 +1345,7 @@ class Window(QMainWindow):
         self.start_chat(chats.new(assistant.system_prompt(browser_panel.AVAILABLE)))
 
     def start_chat(self, chat):
-        self.chat, self.allowed, self.auto = chat, set(), False
+        self.chat, self.allowed = chat, set()
         if self.panel:
             self.close_browser()
         hour = time.localtime().tm_hour

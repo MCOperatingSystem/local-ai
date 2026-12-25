@@ -13,7 +13,7 @@ their place it gets a random stand-in, while the chat on the screen stays as it 
 * Saved chats hold the stand-ins and a salted, slow hash of each password. The passwords go to the
   system's keyring (KWallet, GNOME Keyring) if there is one, else they're forgotten on exit. The
   hash still recognises one after that. (A plain SHA-256 could be guessed quickly.)
-* The small AI also looks at what the online AI wants to do. Something clearly unwanted needs the
+* The small AI also looks at what the AI wants to do (an own AI looks at itself). Something clearly unwanted needs the
   person's yes, also with "Works on its own".
 
 What this can't catch: passwords in pictures, ones cut into pieces or changed in some way, and
@@ -148,8 +148,9 @@ def shown(chat, text):
 def _message(m, fn):
     """A message with fn over everything written in it."""
     m = dict(m)
-    if m.get("text"):
-        m["text"] = fn(m["text"])
+    for k in ("text", "note"):
+        if m.get(k):
+            m[k] = fn(m[k])
     if m.get("files"):
         m["files"] = [{**f, "name": fn(f["name"]), **({"data": fn(f["data"])} if f["kind"] ==
                                                        "text" else {})} for f in m["files"]]
@@ -234,8 +235,12 @@ class NotReady(Exception):
     pass
 
 
-def small_ai(system, text, schema, status=lambda t: None):
-    """One answer from an own AI on this computer, never the home PC's or a company's."""
+def small_ai(system, text, schema, status=lambda t: None, own=None):
+    """One answer from an own AI on this computer, never the home PC's or a company's. own:
+    (model, context) of the own AI that's answering the chat, wherever it runs: asking that one
+    saves loading a second model."""
+    if own:
+        return _answer(*own, system, text, schema)
     with remote.here():
         have = connections.local_models()
         if not have or ollama.is_cloud(have[0][0]):
@@ -248,15 +253,22 @@ def small_ai(system, text, schema, status=lambda t: None):
             if not ollama.has(model):
                 raise NotReady()
             config.touch_model(model)
-            msg = ollama.chat(model, [{"role": "system", "content": system},
-                                      {"role": "user", "content": text}],
-                              fmt=schema, ctx=8192, timeout=120, think=False, steady=True)
-            out = json.loads(msg["content"])
-            if not isinstance(out, dict):
-                raise NotReady()
-            return out
-        except (ollama.OllamaError, OSError, ValueError, KeyError, TypeError) as e:
+        except (ollama.OllamaError, OSError) as e:
             raise NotReady() from e
+        return _answer(model, 8192, system, text, schema)
+
+
+def _answer(model, ctx, system, text, schema):
+    try:
+        msg = ollama.chat(model, [{"role": "system", "content": system},
+                                  {"role": "user", "content": text}],
+                          fmt=schema, ctx=ctx, timeout=120, think=False, steady=True)
+        out = json.loads(msg["content"])
+        if not isinstance(out, dict):
+            raise NotReady()
+        return out
+    except (ollama.OllamaError, OSError, ValueError, KeyError, TypeError) as e:
+        raise NotReady() from e
 
 
 FIND = """You protect the person's secrets. Below is a message that is about to be sent to an \
@@ -428,13 +440,11 @@ class Guard:
     def real(s):
         return _real.get(s["id"])
 
-    def unwanted(self, action, messages):
-        """Why the small AI thinks the person wouldn't want this, or ""."""
+    def unwanted(self, action, messages, own=None):
+        """Why the small AI thinks the person wouldn't want this, or "". NotReady: it can't
+        say."""
         asked = [mask(self.chat, m["text"])[:1500] for m in messages if m["role"] == "user"][-3:]
-        try:
-            out = small_ai(CHECK, "What the person asked for, newest last:\n" + "\n---\n".join(
-                asked) + "\n\nThe action:\n" + action[:8000], CHECK_SCHEMA)
-        except NotReady:
-            return ""
+        out = small_ai(CHECK, "What the person asked for, newest last:\n" + "\n---\n".join(
+            asked) + "\n\nThe action:\n" + action[:8000], CHECK_SCHEMA, own=own)
         return str(out.get("why") or "It doesn't fit what you asked for.")[:300] \
             if out.get("verdict") == "unwanted" and out.get("harm") != "none" else ""
