@@ -20,7 +20,8 @@ object Http {
     class Answer(val status: Int, val body: InputStream)
 
     fun send(w: Wire, method: String, path: String, headers: Map<String, String>, body: ByteArray?): Answer {
-        val head = StringBuilder("$method $path HTTP/1.1\r\nHost: mcos\r\nConnection: close\r\n")
+        // (Ollama answers 403 with nothing in it to a name it doesn't know: whoever carries this call hands it over on that computer)
+        val head = StringBuilder("$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n")
         for ((k, v) in headers) head.append("$k: $v\r\n")
         if (body != null) head.append("Content-Type: application/json\r\nContent-Length: ${body.size}\r\n")
         else if (method == "POST") head.append("Content-Length: 0\r\n")

@@ -106,4 +106,22 @@ with tempfile.TemporaryDirectory() as d:
     print("assistant:", msgs[-1]["text"])
     assert any(m["role"] == "tool" and not m["error"] for m in msgs)
     assert "pineapple" in msgs[-1]["text"].lower()
+
+# typing gets the AI ready: the question that follows needs no loading, and only itself read
+from mcos_local_ai import providers  # noqa: E402
+
+ollama.call("/api/generate", {"model": CHATS, "keep_alive": 0})
+system = assistant.system_prompt(False)
+helper.warm(CHATS, system, [], 8192)
+r = ollama.call("/api/chat", {**providers._ollama_body(CHATS, system, [
+    {"role": "user", "files": [], "text": "Say hello."}], helper.tools, 8192),
+    "stream": False}, timeout=600)
+print("after getting ready: loading", r["load_duration"] / 1e9, "s, reading",
+      r["prompt_eval_duration"] / 1e9, "s of", r["prompt_eval_count"], "tokens")
+helper.warm(CHATS, system, [], 8192)
+cold = ollama.call("/api/chat", {**providers._ollama_body(CHATS, "Today is odd. " + system, [
+    {"role": "user", "files": [], "text": "Say hello."}], helper.tools, 8192),
+    "stream": False}, timeout=600)
+print("without: reading", cold["prompt_eval_duration"] / 1e9, "s")
+assert r["prompt_eval_duration"] < cold["prompt_eval_duration"] / 2, "it read everything again"
 print("all good")

@@ -258,6 +258,9 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "write_file": ("Write a file", "path"), "edit_file": ("Change a file", "path"),
          "run_command": ("Run a command", "why"),
          "move_to_trash": ("Move to the trash", "path"),
+         "mcos_store_apps": ("Look in the MCOS Store", ""),
+         "mcos_store_install": ("Install from the MCOS Store", "app"),
+         "update_computer": ("Update the computer", ""),
          "open_on_screen": ("Open on your screen", "what"),
          "browser_open": ("Open in the browser", "url"),
          "browser_read": ("Read the page in the browser", ""),
@@ -452,6 +455,7 @@ class Composer(QFrame):
         self.box.sent.connect(self.send)
         self.box.dropped.connect(self.add)
         self.box.textChanged.connect(self.refresh)
+        self.box.textChanged.connect(self.typing)
         lay.addWidget(self.box)
         line = QHBoxLayout()
         self.plus = tool("＋", self.pick, "plus", "Add files or pictures")
@@ -479,6 +483,10 @@ class Composer(QFrame):
         line.addWidget(self.go)
         lay.addLayout(line)
         self.refresh()
+
+    def typing(self):
+        if self.box.toPlainText().strip():
+            self.win.warm()
 
     def set_mode(self, auto):
         config.update(works_alone=auto)
@@ -1363,6 +1371,7 @@ class Window(QMainWindow):
                if self.slow else ""))
 
     slow = False
+    warmed = None, 0                      # what the own AI got ready for, and when
 
     def leave_chat(self):
         """False when the AI is still working and the person wants it to finish. A private chat
@@ -1414,6 +1423,21 @@ class Window(QMainWindow):
         self.talk.add_user(m)
         self.work()
         return True
+
+    def warm(self):
+        """They started typing: the own AI gets ready for the question."""
+        if self.worker or not self.chat or self.private() or not self.choice or \
+                self.choice[0] != "local":
+            return
+        chat, model = self.chat, self.choice[1]
+        what = (chat["id"], model, ollama.api())
+        if what == self.warmed[0] and time.monotonic() - self.warmed[1] < 300:
+            return
+        self.warmed = what, time.monotonic()
+        brain = assistant.Assistant(lambda req: None, self.browser)
+        args = (model, assistant.renewed(chat["system"], browser_panel.AVAILABLE),
+                list(chat["messages"]), chat.get("ctx") or connections.model_context(model))
+        background(lambda w: brain.warm(*args), failed=lambda e: None)
 
     def retry(self):
         """Answers the last question again (or carries on after a problem)."""

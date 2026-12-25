@@ -108,6 +108,40 @@ class CoreTest {
         }
     }
 
+    /** A home PC whose AI runner is reached straight, the way Server Link hands a call over. */
+    private class Straight(val port: Int) : Home {
+        override val id = "pc"
+        override val name = "Big PC"
+        override val specs = emptyMap<String, Any?>()
+        override fun open(): Wire = java.net.Socket("127.0.0.1", port).let { s -> Wire(s.getInputStream(), s.getOutputStream()) { s.close() } }
+    }
+
+    @Test
+    fun `Ollama takes the phone's calls, and an empty refusal is explained`() {
+        java.net.ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { server ->
+            Thread {
+                var n = 0
+                while (true) try {
+                    server.accept().use { s ->
+                        val r = s.getInputStream().bufferedReader()
+                        val head = generateSequence { r.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        // Ollama answers only to names of this computer, others get an empty 403
+                        val ok = "Host: localhost" in head && n++ == 0
+                        s.getOutputStream().write((if (ok) "HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"models\":[]}"
+                            else "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").toByteArray())
+                    }
+                } catch (e: java.io.IOException) { return@Thread }
+            }.apply { isDaemon = true; start() }
+            val r = Runner(Straight(server.localPort))
+            assertEquals(emptyList<String>(), r.installed())
+            assertEquals("Big PC couldn't do that: its AI runner refused the call (error 403)",
+                assertThrows(Problem::class.java) { r.installed() }.message)
+        }
+        // (a real one, when there is one to try)
+        val real = System.getenv("MCOS_TEST_OLLAMA_PORT")?.toIntOrNull() ?: return
+        assertEquals(emptyList<String>(), Runner(Straight(real)).installed())
+    }
+
     @Test
     fun `another certificate is refused`() {
         Pc().use { pc ->
