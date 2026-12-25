@@ -9,7 +9,7 @@ import re
 import threading
 import uuid
 
-from . import catalog, config, paths
+from . import catalog, config, paths, remote
 
 # kind -> name, API style, address, page where a key is made, first letters of its keys.
 # Claude has no plan sign-in on purpose: Anthropic doesn't allow other apps to offer it
@@ -145,13 +145,17 @@ def is_chat_model(mid):
 
 
 def local_models():
-    """[(model name, label, context)] set up on this computer. Private talk isn't listed."""
-    out, seen = [], set()
+    """[(model name, label, context)] set up where the own models run now (this computer or
+    the home PC). Private chats' aren't listed."""
+    out, seen, away = [], set(), bool(remote.active())
     for p in config.visible():
+        if p.get("home", away) != away:
+            continue                      # (without "home": from before there was a switch)
         n = p.get("ollama_name")
         if n and n not in seen:
             seen.add(n)
-            out.append((n, p.get("model_label") or n, int(p.get("ctx") or 8192)))
+            kind = {"fast": "Quick: ", "smart": "Smart: "}.get(p.get("prefer"), "")
+            out.append((n, kind + (p.get("model_label") or n), int(p.get("ctx") or 8192)))
     return out
 
 

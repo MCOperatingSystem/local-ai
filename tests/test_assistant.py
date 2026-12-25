@@ -18,8 +18,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, chatgpt, chats, config, connections, ollama,  # noqa: E402
-                           paths, providers, web)
+from mcos_local_ai import (assistant, chatgpt, chats, config, connections, home, localai,  # noqa: E402
+                           ollama, paths, picker, providers, remote, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
     "type": "object", "required": ["where"], "properties": {"where": {"type": "string"}}}}]
@@ -550,6 +550,134 @@ class HomeNetwork(unittest.TestCase):
                   "http://2130706433/", "http://nas.local/"):
             self.assertTrue(web.is_private(u), u)
         self.assertFalse(web.is_private("https://1.1.1.1/"))
+
+
+class HomePc(unittest.TestCase):
+    """Two computers: the home PC's folder and this one's."""
+
+    def setUp(self):
+        self.pc = tempfile.mkdtemp()
+        self.runner = Fake()
+        self.at(self.pc)
+        for p in (mock.patch.object(ollama, "API", self.runner.url),
+                  mock.patch.object(ollama, "up", lambda base: True)):
+            p.start()
+            self.addCleanup(p.stop)
+        home.share(True)
+        self.host = home.Host(0)
+        self.host.open()
+        self.addCleanup(self.host.close)
+        self.address = f"127.0.0.1:{self.host.port}"
+        self.code = home.new_code()
+
+    def at(self, folder):
+        """The server reads its own folder in its own threads, so both share one environment:
+        the link file is the only one this side writes."""
+        p = mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": folder})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_pair_use_and_take_back(self):
+        with self.assertRaises(home.HomeError):
+            home.connect("AAAAA-AAAAA", self.address)
+        self.assertIsNone(remote.linked())
+        home.connect(self.code.lower().replace("-", " "), self.address)
+        self.assertTrue(remote.active()["own"])
+        self.assertGreater(remote.specs().ram_total, 0)
+        self.assertEqual(oct(os.stat(home.link_file()).st_mode & 0o777), "0o600")
+        self.assertNotIn(home.link()["token"], open(home.share_file()).read())
+        self.runner.answers = [(200, "application/json", '{"version": "1"}'),
+                               (200, "application/json", '{"done": true}')]
+        self.assertEqual(ollama.running(), "1")
+        with ollama.request("/api/chat", {"model": "m"}) as r:
+            self.assertEqual(json.load(r), {"done": True})
+        self.assertNotIn("Authorization", self.runner.seen[-1][1])
+        # only the AI is shared
+        for path in ("/api/create", "/api/../x", "/"):
+            with self.assertRaises(ollama.OllamaError):
+                ollama.call(path, {})
+        self.assertEqual(len(self.runner.seen), 2)
+        # the code worked once
+        with self.assertRaises(home.HomeError):
+            home.connect(self.code, self.address)
+        remote.switch(False)
+        self.assertIsNone(remote.active())
+        self.assertEqual(ollama.api(), self.runner.url)
+        remote.switch(True)
+        home.drop_guest(home.guests()[0][0])
+        with self.assertRaises(ollama.OllamaError):
+            ollama.call("/api/tags")
+
+    def test_too_many_guesses_and_old_codes(self):
+        for _ in range(home.TRIES):
+            with self.assertRaises(home.HomeError):
+                home.connect("AAAAA-AAAAA", self.address)
+        with self.assertRaises(home.HomeError):
+            home.connect(self.code, self.address)
+        code = home.new_code()
+        with mock.patch.object(home.time, "time", lambda: time.monotonic() + 1e12), \
+                self.assertRaises(home.HomeError):
+            home.connect(code, self.address)
+
+    def test_another_certificate_is_refused(self):
+        home.connect(self.code, self.address)
+        d = home._read(home.link_file())
+        home._write(home.link_file(), {**d, "cert": home._make_cert()[0]})
+        self.assertIsNone(ollama.running())
+        self.assertEqual(self.runner.seen, [])
+
+    def test_found_by_itself(self):
+        with mock.patch.object(home, "PORT", self.host.port):
+            found = home.find(0.5, self.host.port)
+        self.assertEqual([f["id"] for f in found], [home.cert_id(home._read(
+            home.share_file())["cert"])])
+
+    def test_only_from_home(self):
+        self.assertTrue(home.at_home("192.168.1.20"))
+        self.assertTrue(home.at_home("::ffff:10.0.0.2"))
+        self.assertFalse(home.at_home("8.8.8.8"))
+
+
+class OwnAi(unittest.TestCase):
+    def test_a_quick_and_a_smart_one(self):
+        def c(name, speed, gb):
+            f = mock.Mock(speed=speed, ok=True)
+            return picker.Choice({"id": name, "name": name}, f, 0, mock.Mock(size=gb << 30))
+        smart, quick = c("smart", 10, 20), c("quick", 60, 5)
+
+        def recommend(models, specs, use, prefer, ctx, want=4):
+            return ([smart, quick] if prefer == "smart" else [quick, smart]), []
+        for free, want in ((100, ["fast", "smart"]), (26, ["smart"])):
+            with mock.patch.object(localai.picker, "recommend", recommend), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [1]), \
+                    mock.patch.object(localai.hardware, "detect",
+                                      lambda *a: mock.Mock(disk_free=free << 30)):
+                self.assertEqual([k for _, k in localai.pair()[1]], want)
+
+    def test_names(self):
+        self.assertRaises(ValueError, localai.named, "a b; rm")
+        self.assertRaises(ValueError, localai.named, "hf.co/x/stable-diffusion")
+        self.assertEqual(localai.named(" qwen3:14b ").model["ollama"], "qwen3:14b")
+
+    def test_safe_computer(self):
+        asked = []
+        a = assistant.Assistant(lambda r: asked.append(r.title))
+        a.safe = True
+        new = os.path.join(tempfile.mkdtemp(), "game")
+        with mock.patch.object(vm, "running", lambda: True), \
+                mock.patch.object(vm, "ready", lambda: True), \
+                mock.patch.object(vm, "run", lambda c: (0, "ran " + c)), \
+                mock.patch.object(vm, "copy_out") as copy:
+            self.assertEqual(a.run("safe_computer", {"command": "ls"}),
+                             ("exit code 0\nran ls", False))
+            self.assertEqual(asked, [])
+            self.assertTrue(a.run("safe_computer_copy", {"folder": new})[1])
+            self.assertEqual(len(asked), 1)
+            self.assertTrue(a.run("safe_computer_copy", {"folder": os.path.dirname(new)})[1])
+            copy.assert_not_called()
+        a.private = True
+        self.assertEqual(a.tools, [])
+        self.assertTrue(a.run("read_file", {"path": "/etc/hostname"})[1])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The real MCOS window against a fake AI company and a small website: connects a key, chats,
-asks before it writes, uses the browser, stops, and survives a restart. Needs a display (or
+sets up an own AI, asks before it writes, uses the browser, stops, keeps a private chat locked,
+and connects to a home PC. Needs a display (or
 QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each screen."""
 
 import http.server
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 HOME = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = os.path.join(HOME, "own")
@@ -19,9 +21,10 @@ SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 import PyQt6.QtWebEngineWidgets  # noqa: E402,F401
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
-from mcos_local_ai import chats, connections, ui  # noqa: E402
+from mcos_local_ai import (cards, chats, connections, home, localai,  # noqa: E402
+                           ollama, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
 posted, requests, slow = [], [], threading.Event()
@@ -55,6 +58,31 @@ echo "hello from MCOS"
 ```
 
 I saved the list in your home folder."""
+
+
+class FakeOllama(http.server.BaseHTTPRequestHandler):
+    """The runner on this computer (and, through home.Host, on the "home PC")."""
+    have, asked = set(), []
+
+    def do_GET(self):
+        self.out({"version": "0", "models": [{"name": n} for n in self.have]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/pull":
+            self.have.add(body["model"])
+            return self.out({"completed": 5, "total": 10}, {"status": "success"})
+        self.asked.append(body)
+        self.out({"message": {"content": "Hi from " + body["model"]}}, {"done": True})
+
+    def out(self, *rows):
+        self.send_response(200)
+        self.end_headers()
+        for x in rows:
+            self.wfile.write(json.dumps(x).encode() + b"\n")
+
+    def log_message(self, *a):
+        pass
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -115,6 +143,18 @@ class Site(http.server.BaseHTTPRequestHandler):
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 WEB = f"http://127.0.0.1:{srv.server_port}"
+runner = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+threading.Thread(target=runner.serve_forever, daemon=True).start()
+ollama.API = f"http://127.0.0.1:{runner.server_port}"
+
+
+def choice(name, speed):
+    return picker.Choice({"id": name, "name": name.title(), "ollama": name + ":1b"},
+                         types.SimpleNamespace(ok=True, label="Fast", speed=speed, reason=""), 1)
+
+
+localai.pair = lambda: (None, [(choice("rabbit", 50), "fast"), (choice("owl", 9), "smart")])
+localai.find = lambda use="chat": (None, [choice("owl", 9)], [])
 
 app = QApplication([sys.argv[0]])
 ui.look(app)
@@ -150,12 +190,17 @@ def allow(win, which=0):
     until(lambda: win.ask_card is not None)
     card = win.ask_card
     shot(win, f"ask-{len(requests)}")
-    QTest.mouseClick(card.findChildren(ui.QPushButton)[which], Qt.MouseButton.LeftButton)
+    QTest.mouseClick(card.findChildren(QPushButton)[which], Qt.MouseButton.LeftButton)
 
 
 w = ui.Window()
 w.show()
-assert isinstance(w.stack.currentWidget(), ui.Settings), "the first start shows the AIs"
+assert w.stack.currentWidget() is w.chat_page and w.starter.isVisible(), "no menus at the start"
+write(w, "hello")
+assert w.composer.box.toPlainText() == "hello" and w.worker is None
+shot(w, "0-first-start")
+w.open_settings()
+assert not w.findChildren(cards.LocalCard)[0].findChildren(ui.QLineEdit), "advanced is off"
 shot(w, "1-settings")
 s = w.stack.currentWidget()
 s.kind.setCurrentIndex(s.kind.findData("custom"))
@@ -202,10 +247,77 @@ w.search.setText("hobbit")
 w._open_item(w.list.item(0))
 assert w.chat["id"] == saved and len(w.chat["messages"]) == n
 w.search.clear()
-w.open_more()
-shot(w, "5-more")
-w.open_tool("support")
-shot(w, "6-private")
+
+# one click gets a quick and a smart AI, and both can be picked
+w.setup.start()
+until(lambda: w.setup.job is None)
+assert not w.setup.error, w.setup.error
+assert [n for _, _, n in connections.choices()][:2] == ["Quick: Rabbit", "Smart: Owl"]
+w.pick_model("local", "rabbit:1b")
+w.new_chat()
+write(w, "hello")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Hi from rabbit:1b" and FakeOllama.asked[-1]["tools"]
+
+# a private chat: encrypted, not in the list, no tools, locked by Esc
+listed = len(chats.listing())
+w.open_private()
+shot(w, "5-private")
+page = w.stack.currentWidget()
+page.old.setText("wrong one")
+page.open()
+assert "doesn't open" in page.note.text()
+page.a.setText("correct horse")
+page.b.setText("correct horse")
+page.create()
+until(lambda: w.private())
+write(w, "a secret")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Hi from owl:1b" and "tools" not in FakeOllama.asked[-1]
+shot(w, "6-private-chat")
+pid = w.chat["vault"].pid
+QTest.keyClick(w, Qt.Key.Key_Escape)
+until(lambda: not w.private())
+assert w.chat["messages"] == [] and len(chats.listing()) == listed
+assert "secret" not in open(secure.vault_path(pid)).read()
+w.open_private()
+page = w.stack.currentWidget()
+page.old.setText("correct horse")
+page.open()
+assert [m["text"] for m in w.chat["messages"]] == ["a secret", "Hi from owl:1b"]
+w.open_settings()
+assert w.chat is None
+
+# the home PC (here: this computer, over the real encrypted connection)
+w.new_chat()
+w.host.stop()
+home.share(True)
+host = home.Host(0)
+host.open()
+code = home.new_code()
+w.set_home(True)
+page = w.stack.currentWidget()
+assert isinstance(page, ui.HomePage)
+shot(w, "8-home")
+page.code.setText(code)
+page.address.setText(f"127.0.0.1:{host.port}")
+page.connect_home()
+until(lambda: remote.active() or page.note.text())
+assert remote.active(), page.note.text()
+until(lambda: w.stack.currentWidget() is w.chat_page)
+assert w.home_btn.isChecked() and w.choice is None, "nothing is set up there yet"
+shot(w, "9-home-start")
+w.starter.local.click()
+until(lambda: w.setup.job is None)
+assert w.choice == ("local", "owl:1b")
+write(w, "hello home")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Hi from owl:1b", w.chat["messages"]
+w.set_home(False)
+assert w.here_btn.isChecked() and not remote.active() and w.choice[0] == "local"
+w.open_settings()
+shot(w, "10-settings-full")
+host.close()
 w.new_chat()
 ui.LIGHT.update(ui.DARK)
 ui.look(app)
