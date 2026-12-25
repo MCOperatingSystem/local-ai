@@ -1,2 +1,6 @@
 __pycache__/
 /out/
+android/.gradle/
+android/.kotlin/
+build/
+local.properties
