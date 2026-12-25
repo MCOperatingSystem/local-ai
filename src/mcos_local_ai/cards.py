@@ -377,8 +377,7 @@ class HomeCard(QFrame):
                                    "left and type this code. It works once, for 10 minutes.",
                                    "soft"))
         for gid, name in home.guests():
-            r = ratings.of(mid)
-            self.lay.addLayout(row(lab("✓ " + name + (f"   {r.text}" if r.text else ""), wrap=False), btn(
+            self.lay.addLayout(row(lab("✓ " + name, wrap=False), btn(
                 "Remove", lambda g=gid: (home.drop_guest(g), self.fill()), "line"), stretch=0))
         self.lay.addLayout(row(btn("Connect another PC" if self.code or home.guests() else
                                    "Show a code", self.new_code, "line"),
