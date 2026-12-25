@@ -2,6 +2,7 @@
 package org.mcos.localai
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -34,6 +35,6 @@ fun McosTheme(content: @Composable () -> Unit) {
         surfaceContainerHigh = k.card, surfaceContainerHighest = k.card, secondaryContainer = k.bubble, onSecondaryContainer = k.text, error = k.bad)
     MaterialTheme(colorScheme = colours) {
         CompositionLocalProvider(LocalColours provides k,
-            LocalTextStyle provides TextStyle(color = k.text, fontSize = 16.sp, lineHeight = 24.sp), content = content)
+            LocalContentColor provides k.text, LocalTextStyle provides TextStyle(fontSize = 16.sp, lineHeight = 24.sp), content = content)
     }
 }

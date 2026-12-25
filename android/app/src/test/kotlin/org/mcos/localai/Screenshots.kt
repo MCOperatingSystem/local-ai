@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Rule
@@ -84,8 +85,8 @@ echo "hello from MCOS"
         }
         var n = 0
         fun shot(name: String, set: () -> Unit) {
-            rule.runOnUiThread { set(); screen = name }
-            rule.mainClock.advanceTimeBy(1500)
+            rule.runOnUiThread { set(); screen = name; Snapshot.sendApplyNotifications() }
+            repeat(2) { rule.mainClock.advanceTimeBy(1000) }  // (once to take the change in, once to draw it)
             var bmp: Bitmap? = null
             rule.runOnUiThread {
                 val v = rule.activity.window.decorView
