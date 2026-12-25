@@ -1,0 +1,11 @@
+name: Bench
+on: {push: {branches: ["claude/overseers-179817149417861"]}}
+jobs:
+  bench:
+    strategy: {fail-fast: false, matrix: {m: ["Gemma Gemma1 Gemma4","Phi Granite Granite33 Granite1b","Llama Llama1 Ministral","Qwen Qwen17 Nemotron","Olmo Falcon Smol"]}}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy
+      - run: echo "${{ matrix.m }}" | python3 tests/bench_tmp.py
