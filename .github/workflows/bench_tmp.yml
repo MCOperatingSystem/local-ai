@@ -2,7 +2,7 @@ name: Bench
 on: {push: {branches: ["claude/overseers-179817149417861"]}}
 jobs:
   bench:
-    strategy: {fail-fast: false, matrix: {m: ["qwen3:1.7b","hf.co/unsloth/gemma-4-E2B-it-GGUF:Q4_K_M","hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M"]}}
+    strategy: {fail-fast: false, matrix: {m: ["Gemma","Gemma1 Gemma4","Phi","Granite Granite1b","Llama","Ministral","Qwen Qwen17","Olmo Falcon Nemotron"]}}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
