@@ -187,9 +187,9 @@ def remind(messages):
                 and m.get("error") and m["id"] in calls), None)
     if bad:
         args = json.dumps(bad["args"], ensure_ascii=False)
-        new["note"] = (f"(From MCOS: earlier {bad['name']} {args[:300]} didn't work. If I'm asking "
-                       "for that again, call the tool again now. It may work this time, so don't "
-                       "answer from memory.)")
+        new["note"] = (f"(Note from MCOS: {bad['name']} {args[:300]} didn't work earlier, but it may "
+                       "work now. If this message asks to do that or to try again, your reply has "
+                       f"to be a new {bad['name']} call, not text. Only then say how it went.)")
 
 
 class Request:
