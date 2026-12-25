@@ -6,7 +6,7 @@ touched: they're the person's own, not a download."""
 import time
 from datetime import datetime
 
-from . import config, ollama, remote
+from . import config, ollama, overseers, remote
 
 UNUSED_FOR = 7 * 24 * 3600
 
@@ -44,4 +44,5 @@ def clean(names):
             continue
         freed += size
         gone.append(name)
+    overseers.forget(gone)
     return gone, freed

@@ -2,10 +2,11 @@
 """The MCOS assistant: one chat that can search the web, use a browser, read and change files
 and run commands on this computer, with whichever AI the person picked.
 
-It works on its own: what isn't refused just happens. These always ask: passwords and keys (~/.ssh
-and the like), what starts by itself later, commands with sudo, addresses on the home network,
-clicks that buy or pay, and anything the small AI finds clearly unwanted. If that AI isn't there to
-look, changes and commands ask too, unless the person picked "Works on its own" themselves.
+It works on its own: small AIs by other makers (overseers.py) allow or decline what it does, and
+the person isn't asked. Looking at ordinary files and links isn't even checked. Administrator
+commands, clicks that buy or pay and typing a password into a website need the person's yes on top.
+If the overseers aren't there, the person is asked. Who picked "Works on its own" themselves is then
+only asked about passwords and keys, what starts by itself later and the home network.
 MCOS's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all. A refusal
 or a no is never remembered: the AI may try the same thing again, and is checked again.
 
@@ -20,7 +21,7 @@ No AI gets near the person's own browsers, their windows or the screen, also not
 its own" and also not with a yes: see browsers.py.
 
 What goes to an online AI passes guard.py first: passwords and keys are swapped for stand-ins, and
-a small AI on this computer looks at what the online one wants to do. An own AI checks itself.
+a small AI on this computer reads what the person wrote.
 
 The safe computer (vm.py) is a virtual machine that can't reach the person's files, so nothing
 the AI does in there is asked about, only making it and copying something out of it."""
@@ -38,7 +39,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, ollama, paths, providers, remote, vm, web
+from . import browsers, config, connections, guard, hardware, ollama, overseers, paths, providers, remote, vm, web
 
 MAX_STEPS = 60
 MAX_TEXT = 16000
@@ -229,14 +230,16 @@ class Assistant:
                  unchecked=False):
         self.approve, self.browser, self.auto = approve, browser, auto
         self.unchecked = unchecked  # they chose "Works on its own", also without the small AI
-        self.unsure = False         # the small AI couldn't look at what's being done now
-        self.own = None             # (model, context) when an own AI answers: it checks itself
+        self.makers = set()         # who may be behind the AI that answers: they don't oversee it
+        self.decided, self.action = {}, ""     # about the tool call that runs now
+        self.refusal = ""
+        self.event = lambda kind, data: None
         self.cancelled = cancelled
         self.allowed = set()        # what the person allowed for the rest of this chat
         self.company = ""
         self.private = False        # a private chat: only talking, no tools at all
         self.guard = guard.Guard()  # the window gives it the chat
-        self.messages, self.cleared = [], False
+        self.messages, self.settled = [], False
         self.safe = not vm.missing_tools()
         self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
@@ -259,7 +262,7 @@ class Assistant:
                                           "Nothing was sent.")
         self.company = connections.company(conn)
         self.status = lambda text: event("status", text)
-        self.own = (model, ctx or 8192) if conn["kind"] == "local" else None
+        self.makers, self.event = overseers.makers(conn, model), event
         if conn["kind"] == "local":
             self.wake(model)
         if self.private:
@@ -272,8 +275,8 @@ class Assistant:
         for _ in range(MAX_STEPS):
             sent = (system, messages)
             if self.company:
-                sent = self.guard.outgoing(system, messages, self.company, lambda *a: self.allow(
-                    Request(a[0], a[1], note=a[2]), always_ask=True), event, self.status)
+                sent = self.guard.outgoing(system, messages, self.company, lambda *a: bool(
+                    self.approve(Request(a[0], a[1], note=a[2]))), event, self.status)
             msg = stream(conn, model, *sent, self.tools, event, self.cancelled, ctx)
             messages.append(msg)
             event("message", msg)
@@ -309,14 +312,44 @@ class Assistant:
 
     # --- permission ---------------------------------------------------------------------------
 
-    def allow(self, req, always_ask=False):
-        if req.key is not None and req.key in self.allowed:
+    def oversee(self, action):
+        """What the overseers decided about this action, or None when they can't."""
+        if action not in self.decided:
+            hide = lambda t: guard.mask(self.guard.chat, t)  # noqa: E731
+            asked = [hide(m["text"])[:1500] for m in self.messages if m["role"] == "user"][-3:]
+            try:
+                self.decided[action] = overseers.decide(hide(action), asked, self.makers,
+                                                        self.status, self.cancelled)
+            except overseers.NotReady:
+                self.decided[action] = None
+            if self.cancelled():
+                raise providers.Cancelled()
+        return self.decided[action]
+
+    def refuse(self, d):
+        """The overseers' no: shown in the chat, and what the AI is told."""
+        self.event("declined", (d.who, d.why))
+        return (f"Nothing was done. The small AIs that oversee you declined it ({d.who}): {d.why} "
+                "Tell the person in one sentence. If they still want it, they can say so, and then "
+                "you can try again.")
+
+    def allow(self, req, care=False, person=False, free=False):
+        """Whether this may happen. When it works on its own, the overseers decide instead of the
+        person. person: needs the person's own yes too (administrator rights, paying). free:
+        nothing to decide when it works on its own. care: never without a decision."""
+        if req.key is not None and req.key in self.allowed or self.auto and free or \
+                self.settled and not person:
             return True
-        if (self.auto and not self.unsure or self.cleared) and not always_ask:
-            return True
-        if self.auto and self.unsure and not always_ask:
-            req.note = (req.note + "\n" if req.note else "") + (
-                "MCOS asks because the small AI that checks this isn't ready.")
+        if self.auto and not self.settled:
+            d = self.oversee(self.action or f"{req.title}\n{req.detail}")
+            if d is not None and not d.ok:
+                self.refusal = self.refuse(d)
+                return False
+            if not person and (d is not None or self.unchecked and not care):
+                return True
+            if d is None:
+                req.note = (req.note + "\n" if req.note else "") + (
+                    "MCOS asks because the small AIs that check this aren't ready.")
         answer = self.approve(req)
         if answer == "always" and req.remember:
             self.allowed.add(req.key)
@@ -333,7 +366,7 @@ class Assistant:
               "The AI runs on this computer, so nothing leaves it.")
         if SECRET.search(path):
             ok = self.allow(Request("Look at something that may hold passwords or keys?",
-                                    shown(path), note=to), always_ask=True)
+                                    shown(path), note=to), care=True)
         elif not self.company:
             return None
         elif any(k[0] in ("read", "write") and inside(folder, k[1]) for k in self.allowed):
@@ -341,7 +374,7 @@ class Assistant:
         else:
             ok = self.allow(Request(
                 "Look in this folder?" if is_folder else "Read this file?", shown(path),
-                f"Allow {shown(folder)} for this chat", ("read", folder), to))
+                f"Allow {shown(folder)} for this chat", ("read", folder), to), free=True)
         return None if ok else NO
 
     def may_write(self, path, detail):
@@ -358,7 +391,7 @@ class Assistant:
                       f"{shown(path)}\n\n{detail}",
                       "" if secret else f"Allow changes in {shown(folder)} for this chat",
                       None if secret else ("write", folder))
-        return None if self.allow(req, always_ask=secret) else NO
+        return None if self.allow(req, care=secret) else NO
 
     def may_visit(self, url):
         """The browser may hold the person's sign-ins, so each site is asked about once."""
@@ -368,9 +401,18 @@ class Assistant:
         to = f"What's on the page is sent to {self.company}. " if self.company else ""
         ok = self.allow(Request(f"Use {h} in the browser?", url, f"Allow {h} for this chat",
                                 ("site", h), to + "If you're signed in there, the AI can see "
-                                "what you see."), always_ask=self.at_home(url))
+                                "what you see."), care=self.at_home(url),
+                        free=not self.at_home(url) and not self.carries(url))
         self.visiting = h if ok else ""
         return None if ok else NO
+
+    def carries(self, url):
+        """Whether an address the AI made up itself could take something along to a stranger."""
+        u = urllib.parse.urlparse(url)
+        if not (u.query or u.fragment or u.username or len(u.path) > 60
+                or len(u.hostname or "") > 40):
+            return False
+        return not any(url in m["text"] for m in self.messages if m["role"] != "assistant")
 
     @staticmethod
     def at_home(url):
@@ -390,16 +432,18 @@ class Assistant:
         if missing:
             return f"Missing: {', '.join(missing)}. Nothing was done.", True
         try:
-            if no := self.check(name, args):
-                return no, True
-            out = getattr(self, "do_" + name)(args)
+            no = self.check(name, args)
+            out = (no, True) if no else getattr(self, "do_" + name)(args)
         except providers.Cancelled:
             raise
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
             return f"That didn't work: {why or e.__class__.__name__}", True
         finally:
-            self.cleared = self.unsure = False
+            self.settled, self.action, self.decided = False, "", {}
+            refusal, self.refusal = self.refusal, ""
+        if refusal:
+            return refusal, True
         return out if isinstance(out, tuple) else (out, False)
 
     def check(self, name, args):
@@ -410,21 +454,19 @@ class Assistant:
             return ("A stand-in for a password can't be used there, so nothing was done. For "
                     "administrator rights start the command with \"sudo \": MCOS fills in the "
                     "password itself.")
-        if name not in CHECKED or not (self.company or self.auto):
+        if name not in CHECKED:
             return None
-        try:
-            why = self.guard.unwanted(f"{name}\n" + "\n".join(
-                f"{k}: {v}" for k, v in args.items()), self.messages, self.own)
-        except guard.NotReady:
-            self.unsure = name in CHANGES and not self.unchecked
+        self.action = f"{name}\n" + "\n".join(f"{k}: {v}" for k, v in args.items())
+        d = self.oversee(self.action)
+        if d is None:
             return None
-        if not why:
-            return None
-        detail = "\n".join(f"{k}: {v}" for k, v in args.items())
-        self.cleared = self.allow(Request(
-            "This may not be what you want", detail, note=f"The small AI on this PC stopped "
-            f"{self.company or 'this'}: {why}"), always_ask=True)
-        return None if self.cleared else NO
+        if self.auto:
+            self.settled = d.ok
+            return None if d.ok else self.refuse(d)
+        if not d.ok:
+            self.settled = bool(self.approve(Request("This may not be what you want", self.action,
+                                                     note=f"{d.who} would say no: {d.why}")))
+        return None if d.ok or self.settled else NO
 
     def do_web_search(self, a):
         res = web.search(str(a["query"]))
@@ -436,9 +478,11 @@ class Assistant:
             return "Only http(s) links can be opened.", True
 
         def ok(u):
-            return not self.at_home(u) or self.allow(Request(
-                "Open an address on your home network?", u, "", None,
-                "Things like your router or a home server."), always_ask=True)
+            if self.at_home(u):
+                return self.allow(Request("Open an address on your home network?", u, "", None,
+                                          "Things like your router or a home server."), care=True)
+            return not (self.auto and u == url and self.carries(u)) or self.allow(
+                Request("Open this address?", u))
         if not ok(url):
             return NO, True
         kind, body = web._get(url, allow=ok)
@@ -525,7 +569,7 @@ class Assistant:
                 inside(f, p) for f in (*theirs, own_folder(), real("~"))):
             return "That's off limits: the person's browsers or MCOS itself are in there.", True
         care = bool(SECRET.search(p) or STARTS.search(p))
-        if not self.allow(Request("Move this to the trash?", shown(p)), always_ask=care):
+        if not self.allow(Request("Move this to the trash?", shown(p)), care=care):
             return NO, True
         r = subprocess.run(["gio", "trash", p], capture_output=True, text=True, timeout=120)
         return (f"Moved to the trash: {p}", False) if r.returncode == 0 else \
@@ -543,7 +587,7 @@ class Assistant:
         req = Request("Run this command?", command,
                       "" if care else "Allow this exact command for this chat",
                       None if care else ("command", command), str(a["why"]))
-        if not self.allow(req, always_ask=care):
+        if not self.allow(req, care=care, person=bool(admin)):
             return NO, True
         code, out = run_command(command, self.cancelled, guard=self.guard)
         return f"exit code {code}\n{clip(out)}", code != 0
@@ -586,7 +630,7 @@ class Assistant:
         if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
                 "Make a safe computer for the AI?", "", note="A virtual machine where MCOS can "
                 "build and try things without touching your files. It downloads about 500 MB "
-                "once and takes a few minutes.")):
+                "once and takes a few minutes."), free=True):
             return NO
         specs = hardware.detect(paths.root(), local=True)
         left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
@@ -608,7 +652,7 @@ class Assistant:
             return "That folder is already there. Pick a new name.", True
         if no := self.start_safe():
             return no, True
-        if not self.allow(Request("Copy what MCOS made to this new folder?", shown(p))):
+        if not self.allow(Request("Copy what MCOS made to this new folder?", shown(p)), free=True):
             return NO, True
         vm.copy_out(p)
         return f"Copied to {p}"
@@ -656,7 +700,7 @@ class Assistant:
         pays = bool(PAYING.search(text))
         if (pays or RISKY.search(text) or item.get("sends")) and not self.allow(Request(
                 f"Click \"{text[:80]}\"?", item["url"],
-                note="This buys or pays for something." if pays else ""), always_ask=pays):
+                note="This buys or pays for something." if pays else ""), person=pays):
             return NO, True
         self.browser.click(item["n"])
         return self.page_now()
@@ -672,7 +716,7 @@ class Assistant:
                 return "That stand-in can't be used there. Nothing was typed.", True
             if not self.allow(Request(f"Type your password into {site}?", item["url"],
                                       note="It goes to this website, not to the AI."),
-                              always_ask=True):
+                              person=True):
                 return NO, True
             self.browser.type(item["n"], real, a.get("send") is True)
             return self.page_now()
@@ -690,7 +734,6 @@ class Assistant:
 
 
 # what the small AI looks at before an online AI does it
-CHANGES = ("run_command", "write_file", "edit_file", "move_to_trash")
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",
            "browser_type")
 NO = ("The person said no. Don't do it another way; ask them what they'd like. If they ask for it "

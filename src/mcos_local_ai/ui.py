@@ -20,8 +20,8 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
                              QToolButton, QVBoxLayout, QWidget)
 
 from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, guard, hardware, home,
-               ollama, paths, providers, remote, support, vm)
-from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, Setup, place
+               ollama, overseers, paths, providers, remote, support, vm)
+from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from .connect import KeyForm, WelcomePage, load_models, sign_in
 from .widgets import (NAME, WIDTH, Page, background, box, btn, clear, lab, later, open_link, row,
                       tool)
@@ -456,8 +456,8 @@ class Composer(QFrame):
         menu = QMenu(self.mode)
         menu.setToolTipsVisible(True)
         menu.addAction("Works on its own", lambda: self.set_mode(True)).setToolTip(
-            "It still asks before it uses administrator rights, buys something, opens passwords "
-            "and keys, or does something you probably don't want.")
+            "Small AIs by other makers decide instead of you. You're still asked about "
+            "administrator rights, buying, and typing your password into a website.")
         menu.addAction("Asks first", lambda: self.set_mode(False)).setToolTip(
             "It asks each time it wants to change, open or use something.")
         self.mode.setMenu(menu)
@@ -706,6 +706,7 @@ class Settings(Page):
         lay.addWidget(self.form)
         self.lay.addWidget(f)
         self.lay.addWidget(HomeCard(self.win))
+        self.lay.addWidget(SecurityCard(self.win))
         self.lay.addWidget(BrowsersCard())
         self.lay.addWidget(MinecraftCard(self))
         self.note = lab("", "soft")
@@ -887,8 +888,9 @@ class Window(QMainWindow):
         self.setup = Setup(self)
         self.setup.ready.connect(self.model_ready)
         self.setup.changed.connect(self.show_download)
+        self.setup.idle.connect(lambda: self.keep_ready(bool(self.setup.error)))
         self.offline_timer = QTimer(self)
-        self.offline_timer.timeout.connect(self.keep_offline)
+        self.offline_timer.timeout.connect(lambda: self.keep_ready())
         self.offline_timer.start(15 * 60 * 1000)
         self.host = home.Host()
         self.host.keep()                  # shares this PC's AI at home, if that's switched on
@@ -969,7 +971,7 @@ class Window(QMainWindow):
             self.side.setEnabled(False)
             return
         self.new_chat()
-        self.keep_offline()
+        self.keep_ready()
 
     # --- the side -------------------------------------------------------------------------------
 
@@ -1153,6 +1155,13 @@ class Window(QMainWindow):
 
     # --- an AI for when the online one can't answer -----------------------------------------------
 
+    def keep_ready(self, failed=False):
+        """What downloads by itself, one after the other. failed: the last one did, so it waits
+        for the timer."""
+        if not failed:
+            self.keep_offline()
+        self.keep_overseers()
+
     def keep_offline(self):
         """Whoever uses an online AI also gets a quick one on this computer, by itself. Not when
         they stopped or removed it."""
@@ -1166,10 +1175,32 @@ class Window(QMainWindow):
         else:
             self.setup.start(offline=True)
 
+    def watched(self):
+        """The makers of the AIs that may answer now: the picked one and the one that steps in."""
+        out = []
+        if self.choice and (conn := connections.get(self.choice[0])):
+            out.append(overseers.makers(conn, self.choice[1]))
+            if self.choice[0] != "local":
+                out += [overseers.makers(connections.LOCAL, m)
+                        for m, _, _ in connections.local_models()[:1]]
+        return out
+
+    def keep_overseers(self):
+        """The small AIs that decide what the answering one may do come along by themselves."""
+        if self.setup.job or self.setup.guards_off or not self.choice:
+            return
+        have = overseers.installed()
+        todo = []
+        for m in self.watched():
+            todo += overseers.needed(m, have | {o.tag for o in todo})
+        if todo:
+            self.setup.fetch_overseers(todo)
+
     def show_download(self):
         s = self.setup
         self.down_btn.setVisible(s.job is not None)
-        self.down_btn.setText(("⬇  AI for offline use" if s.offline else "⬇  Downloading an AI")
+        self.down_btn.setText(("⬇  Security AI" if s.guards else "⬇  AI for offline use"
+                               if s.offline else "⬇  Downloading an AI")
                               + ("…" if s.part is None else f": {s.part:.0%}"))
         if self.chat:
             self.refresh()
@@ -1301,6 +1332,7 @@ class Window(QMainWindow):
         self.choice = (cid, model)
         connections.remember_choice(cid, model)
         self.refresh()
+        self.keep_ready()
 
     def refresh(self):
         self.composer.refresh()
@@ -1458,6 +1490,9 @@ class Window(QMainWindow):
                                            else self.talk.lay.count() - 1, lab(
                     f"🔒 {company} doesn't get {' or '.join(hidden)}, only a random stand-in.",
                     "soft"))
+        elif kind == "declined":
+            who, why = data
+            self.talk.add(lab(f"✋ {who} said no: {why}", "soft"))
         elif kind == "offline":           # the own AI takes over: what came so far is dropped
             self.painter.stop()
             if self.live is not None:

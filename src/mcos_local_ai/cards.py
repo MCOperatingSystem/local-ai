@@ -6,9 +6,11 @@ import os
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDialog, QLineEdit,
-                             QMenu, QMessageBox, QProgressBar, QToolButton, QVBoxLayout, QWidget)
+                             QMenu, QMessageBox, QProgressBar, QRadioButton, QToolButton,
+                             QVBoxLayout, QWidget)
 
-from . import brain, browsers, cleanup, config, home, localai, mc_team, ollama, remote, secure
+from . import (brain, browsers, cleanup, config, home, localai, mc_team, ollama, overseers, remote,
+               secure)
 from .hardware import GB
 from .widgets import NAME, Page, background, box, btn, clear, lab, row, tool
 
@@ -24,11 +26,13 @@ class Setup(QObject):
     """The one download that can run, wherever the person is in the window."""
     changed = pyqtSignal()
     ready = pyqtSignal(object)            # the new profile
+    idle = pyqtSignal()                   # a download ended, one way or another
 
     def __init__(self, owner):
         super().__init__(owner)
         self.job, self.text, self.part, self.error = None, "", None, ""
         self.offline = self.hopeless = False
+        self.guards, self.guards_off = False, ""      # why the overseers aren't downloaded
         self.again = None
 
     def start(self, choice=None, use="chat", then=None, offline=False):
@@ -37,7 +41,7 @@ class Setup(QObject):
         if self.job:
             return
         self.again = lambda: self.start(choice, use, then, offline)
-        self.offline, self.hopeless = offline, False
+        self.offline, self.hopeless, self.guards = offline, False, False
         private = use == "support"
         where = "this PC" if private else place()
         self.text, self.part, self.error = f"Finding the best AI for {where}…", None, ""
@@ -77,22 +81,42 @@ class Setup(QObject):
                     return
                 w.progress.emit(p)
 
+        self.run(work, then or self.ready.emit)
+
+    def fetch_overseers(self, todo):
+        """The small AIs that oversee the others (overseers.py)."""
+        if self.job:
+            return
+        self.again = lambda: self.fetch_overseers(todo)
+        self.offline, self.guards, self.guards_off = False, True, ""
+        self.text, self.part, self.error = "Getting the small AIs that oversee the others…", None, ""
+
+        def work(w):
+            try:
+                if not overseers.fetch(todo, lambda text, part: w.progress.emit((text, part)),
+                                       lambda: w.stop):
+                    self.guards_off = "You stopped the download."
+            except Exception as e:
+                self.guards_off = str(e)
+                raise
+        self.run(work, lambda _: None)
+
+    def run(self, work, got):
         def progress(p):
             if isinstance(p, dict):       # one is ready
                 return got(p)
             self.text, self.part = p
             self.changed.emit()
 
-        def got(profile):
-            (then or self.ready.emit)(profile)
-
         def done(_):
             self.job = None
             self.changed.emit()
+            self.idle.emit()
 
         def failed(why):
             self.job, self.error = None, why
             self.changed.emit()
+            self.idle.emit()
         self.job = background(work, done, failed, progress)
         self.changed.emit()
 
@@ -375,6 +399,61 @@ class HomeCard(QFrame):
         home.unlink()
         self.win.set_home(False)
         self.win.open_settings()
+
+
+class SecurityCard(QFrame):
+    """Settings: how many small AIs decide what the assistant may do."""
+    TEXTS = {"low": ("Low", "One small AI decides."),
+             "medium": ("Medium", "Two decide. If one says no, it doesn't happen."),
+             "high": ("High", "Five decide and talk about it until all agree. Each can say a final "
+                      "no that the others can't talk it out of. This is slow.")}
+
+    def __init__(self, win):
+        super().__init__()
+        self.setObjectName("card")
+        self.win = win
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+        lay.addWidget(lab("Security", "sub"))
+        lay.addWidget(lab("Small AIs on this PC decide whether MCOS may do something, so you aren't "
+                          "asked. They're never by the maker of the AI they watch. Administrator "
+                          "commands, buying, and typing your password into a website still need "
+                          "your yes.", "soft"))
+        self.levels = {}
+        for key, (name, about) in self.TEXTS.items():
+            b = self.levels[key] = QRadioButton(name)
+            b.setChecked(overseers.level() == key)
+            b.clicked.connect(lambda _, k=key: self.pick(k))
+            lay.addWidget(b)
+            t = lab(about, "soft")
+            t.setContentsMargins(26, 0, 0, 4)
+            lay.addWidget(t)
+        self.state = lab("", "soft")
+        lay.addWidget(self.state)
+        win.setup.changed.connect(self.show_state)
+        self.show_state()
+
+    def pick(self, key):
+        config.update(security=key)
+        self.win.setup.guards_off = ""
+        self.win.keep_overseers()
+        self.show_state()
+
+    def show_state(self):
+        watched, setup = self.win.watched(), self.win.setup
+        if not watched:
+            return self.state.setText("")
+        have = overseers.installed()
+        us, todo = overseers.team(watched[0], have), overseers.needed(watched[0], have)
+        names = ", ".join(f"{o.name} ({o.maker})" for o in us)
+        if not todo:
+            self.state.setText(f"✓ {names}")
+        elif setup.guards_off:
+            self.state.setText(f"{setup.guards_off} Until they're here, MCOS asks you.")
+        else:
+            self.state.setText(f"{names}: {sum(o.gb for o in todo):.0f} GB to download. Until "
+                               "they're here, MCOS asks you.")
 
 
 class BrowsersCard(QFrame):

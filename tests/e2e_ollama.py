@@ -85,11 +85,14 @@ assert any(b == "flee" or b.startswith("fight") for b in picked), \
     f"zombie 2 blocks away at 6 health, but the leader kept {picked or s.skill}"
 leader.stop()
 
-# the MCOS assistant: a real local model uses a tool and answers from its result
+# the MCOS assistant: a real local model uses a tool and answers from its result. (The smallest model
+# that people get for this; qwen3:1.7b sometimes listed the folder instead of reading the file.)
 import tempfile  # noqa: E402
 
 from mcos_local_ai import assistant, connections  # noqa: E402
 
+CHATS = "hf.co/unsloth/gemma-4-E2B-it-GGUF:Q4_K_M"
+assert ollama.pull(CHATS), "pull failed"
 with tempfile.TemporaryDirectory() as d:
     note = os.path.join(d, "note.txt")
     with open(note, "w") as f:
@@ -97,7 +100,7 @@ with tempfile.TemporaryDirectory() as d:
     helper = assistant.Assistant(lambda req: None)
     msgs = [{"role": "user", "files": [], "text": f"Read the file {note} with the read_file "
              "tool and tell me the code word in it."}]
-    helper.ask(connections.LOCAL, "qwen3:1.7b", assistant.system_prompt(False), msgs,
+    helper.ask(connections.LOCAL, CHATS, assistant.system_prompt(False), msgs,
                lambda kind, data: print(kind, data) if kind in ("call", "result") else None,
                ctx=8192)
     print("assistant:", msgs[-1]["text"])
