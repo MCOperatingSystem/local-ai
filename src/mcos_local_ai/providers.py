@@ -556,8 +556,30 @@ def _merge_call(calls, index, tc):
             cur[k] = v
 
 
+def fitted(messages, room):
+    """The chat with older tool results shortened, so that it fits into room letters. Otherwise the
+    runner drops the oldest messages, and with them what the person asked for. Several are
+    shortened at once: what the runner has read already then stays the same for a while."""
+    out, total = [], 0
+    for m in messages:
+        out.append(m)
+        total += len(m.get("text") or "") + len(json.dumps(m.get("calls") or ""))
+        if total <= room:
+            continue
+        for i, old in enumerate(out[:-1]):
+            if total <= room * 0.6:
+                break
+            text = old.get("text") or ""
+            if old["role"] == "tool" and len(text) > 500:
+                out[i] = {**old, "text": text[:200] + "\n…(older result, shortened)…\n" + text[-200:]}
+                total -= len(text) - len(out[i]["text"])
+    return out
+
+
 def _ollama_body(model, system, messages, tools, ctx):
     msgs = [{"role": "system", "content": system}]
+    # about 3 letters are one token; a third stays free for thinking and the answer
+    messages = fitted(messages, max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or []))))
     for m in messages:
         if m["role"] == "user":
             u = {"role": "user", "content": user_text(m)}
@@ -572,7 +594,8 @@ def _ollama_body(model, system, messages, tools, ctx):
                 a["tool_calls"] = [{"function": {"name": c["name"], "arguments": c["args"]}}
                                    for c in m["calls"]]
             msgs.append(a)
-    body = {"model": model, "messages": msgs, "stream": True,
+    # shift: with it a model that thinks in circles forgets the question and goes on for hours
+    body = {"model": model, "messages": msgs, "stream": True, "shift": False,
             "options": {"num_ctx": ctx or 8192}}
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
@@ -590,6 +613,20 @@ def warm(model, system, messages, tools, ctx):
 
 def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
     body = _ollama_body(model, system, messages, tools, ctx)
+    msg, lost = _ollama_answer(body, messages, event, cancelled)
+    if lost:                          # it thought until its memory was full: once more without
+        try:
+            msg, lost = _ollama_answer({**body, "think": False}, messages, event, cancelled)
+        except ollama.OllamaError:
+            pass                      # this one can't answer without thinking
+    if lost:
+        raise ProviderError("The AI thought until its memory was full and never got to an answer. Ask "
+                            "for a smaller step, start a new chat, or pick another AI below.")
+    return msg
+
+
+def _ollama_answer(body, messages, event, cancelled):
+    """(message, whether it only thought until it was cut off)"""
     try:
         resp = ollama.request("/api/chat", body, timeout=1800)
     except urllib.error.HTTPError as e:
@@ -624,7 +661,8 @@ def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
                               "args": a if isinstance(a, dict) else args_of(a)})
             if d.get("done"):
                 done, cut = True, d.get("done_reason") == "length"
-                ratings.note(model, d)
+                ratings.note(body["model"], d)
     if not done:
         raise OSError("the answer was cut off")
-    return {"text": text + _cut(cut), "calls": [] if cut else calls}
+    return {"text": text + _cut(cut), "calls": [] if cut else calls}, \
+        cut and not text.strip() and not calls

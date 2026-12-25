@@ -88,7 +88,9 @@ class Runner(val home: Home) {
     }
 
     private fun body(model: String, messages: List<Map<String, Any?>>, tools: List<Any>, stream: Boolean): Map<String, Any?> {
-        val b = linkedMapOf<String, Any?>("model" to model, "messages" to messages, "stream" to stream, "options" to mapOf("num_ctx" to CTX))
+        val b = linkedMapOf<String, Any?>("model" to model, "messages" to messages, "stream" to stream,
+            "shift" to false,  // (with it a model that thinks in circles goes on for hours)
+            "options" to mapOf("num_ctx" to CTX))
         if (tools.isNotEmpty()) b["tools"] = tools
         return b
     }
@@ -141,6 +143,9 @@ class Runner(val home: Home) {
                 throw e
             }
         }
+        if (cut && text.isBlank() && calls.isEmpty())
+            throw Problem("The AI thought until its memory was full and never got to an answer. Ask for a smaller step, " +
+                "start a new chat, or pick another AI at the top.")
         if (cut) text.append("\n\n*(The answer reached its maximum length. Say \"go on\" for the rest.)*")
         return Msg("assistant", text.toString(), calls = if (cut) emptyList() else calls)
     }

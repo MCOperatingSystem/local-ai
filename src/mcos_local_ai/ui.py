@@ -270,6 +270,19 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "safe_computer_copy": ("Copy its work to your files", "folder")}
 
 
+def clock(seconds):
+    m = int(seconds) // 60
+    return f"{int(seconds)} s" if m < 1 else f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min"
+
+
+def tidy(text, most=20_000):
+    """The end of what a command printed, as a terminal would show it: progress bars write over
+    themselves, and colour codes aren't text."""
+    text = re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))", "", text[-2 * most:])
+    text = re.sub(r"[^\n]*\r(?=[^\r\n])", "", text.replace("\r\n", "\n"))
+    return text[-most:]
+
+
 class Step(QWidget):
     """One thing the AI did, in a line; click it for the details."""
 
@@ -279,6 +292,8 @@ class Step(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         self.title, self.state = title + (f": {about}" if about else ""), "…"
+        self.wait, self.printed = "", ""
+        self.began = self.news = time.monotonic()
         self.head = tool("", self.flip)
         self.head.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         lay.addWidget(self.head)
@@ -299,26 +314,56 @@ class Step(QWidget):
         return cls(title, about[:70] + ("…" if len(about) > 70 else ""), rows)
 
     def _label(self):
-        self.head.setText(f"{self.state}  {self.title}  {'▾' if not self.body.isHidden() else '▸'}")
+        took = ""
+        if self.state == "…":
+            now = time.monotonic()
+            if now - self.began >= 10:
+                took = f" · {clock(now - self.began)}"
+            if now - self.news >= 60:
+                took += f" · nothing new for {clock(now - self.news)}"
+        self.head.setText(f"{self.state}  {self.wait or self.title}{took}  "
+                          f"{'▾' if not self.body.isHidden() else '▸'}")
+
+    def output(self, text):
+        """What a command prints while it runs. It opens by itself, unless they closed it."""
+        self.news = time.monotonic()
+        self.wait = ""
+        if not self.printed and self.body.isHidden():
+            self.flip()
+        self.printed = tidy(self.printed + text)
+        if not self.body.isHidden():
+            bar = self.body.verticalScrollBar()
+            end, at = bar.value() >= bar.maximum() - 2, bar.value()
+            self.body.setPlainText(self.details + "\n\n" + self.printed)
+            bar.setValue(bar.maximum() if end else at)
+        self._label()
 
     def add(self, text):
+        self.news = time.monotonic()
         self.details += text
         if not self.body.isHidden():
             self.body.setPlainText(self.details)
 
     def finish(self, ok=True, text=""):
-        self.state = "✓" if ok else "✕"
+        self.state, self.wait = "✓" if ok else "✕", ""
+        if self.printed:                  # the result has it too
+            if not text or text == "Stopped.":
+                self.add("\n\n" + self.printed)
+            self.printed = ""
+            if ok and not self.body.isHidden():
+                self.body.hide()
         self.add(("\n\n" if self.details and text else "") + text)
         self._label()
 
     def waiting(self, text):
         """What it waits for, like a download."""
-        self.head.setText(f"{self.state}  {text}")
+        self.wait, self.news = text, time.monotonic()
+        self._label()
 
     def flip(self):
         self.body.setVisible(self.body.isHidden())
         if not self.body.isHidden():
-            self.body.setPlainText(self.details)
+            self.body.setPlainText(self.details + ("\n\n" + self.printed if self.printed else ""))
         self._label()
 
 
@@ -984,6 +1029,10 @@ class Window(QMainWindow):
         self.painter = QTimer(self)
         self.painter.setInterval(60)
         self.painter.timeout.connect(self.paint_text)
+        self.ticker = QTimer(self)        # how long the current step takes
+        self.ticker.setInterval(1000)
+        self.ticker.timeout.connect(self.tick)
+        self.ticker.start()
         if block.blocked():
             page = Page()
             page.lay.addWidget(lab("MCOS AI was removed from this computer", "head"))
@@ -1501,6 +1550,12 @@ class Window(QMainWindow):
         if self.live is not None:
             self.live.show_text(guard.shown(self.chat, self.pending))
 
+    def tick(self):
+        if self.worker is not None and self.ask_card is None:
+            for step in (self.step, self.thinking):
+                if step is not None:
+                    step._label()
+
     def on_event(self, kind, data):
         if self.sender() is not self.worker:
             return                        # it was stopped
@@ -1529,6 +1584,13 @@ class Window(QMainWindow):
                                            else self.talk.lay.count() - 1, lab(
                     f"🔒 {company} doesn't get {' or '.join(hidden)}, only a random stand-in.",
                     "soft"))
+        elif kind == "output":
+            if self.step:
+                self.step.output(guard.shown(self.chat, data))
+        elif kind == "stuck":
+            self.talk.add(lab(f"⏱ {data}", "soft"))
+            if not self.isActiveWindow():
+                QApplication.alert(self)
         elif kind == "declined":
             who, why = data
             self.talk.add(lab(f"✋ {who} said no: {why}", "soft"))

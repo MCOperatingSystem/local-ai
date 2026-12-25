@@ -36,14 +36,16 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, knowledge, ollama, overseers, paths, providers, remote, store, vm, web
+from . import browsers, config, connections, guard, hardware, jobs, knowledge, ollama, overseers, paths, providers, remote, store, vm, web
 
 MAX_STEPS = 60
+SAME = 3                      # so often the same step with the same result is going in circles
 MAX_TEXT = 16000
-COMMAND_TIMEOUT = 600
+OWN_OUTPUT = 6000             # what an own AI gets of a command's output: its memory is small
 
 SECRET = re.compile(r"(^|/)(\.ssh|\.gnupg|\.pki|\.password-store|\.aws|\.kube|\.docker|\.netrc|"
                     r"\.git-credentials|\.pgpass|\.mozilla|\.librewolf|\.thunderbird|\.env[^/]*|"
@@ -64,6 +66,10 @@ def _tool(name, description, required=(), /, **props):
         "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}}}
 
 
+LONG = ("You get the answer when it's done. It's stopped when nothing moves for "
+        f"{jobs.QUIET // 60} minutes, and after {jobs.LIMIT // 60} minutes unless you set minutes. Try "
+        "your own programs with `timeout 20 ...`, and start a server with & behind it.")
+MINUTES = ("integer", f"Only for long builds: how long it may take, up to {jobs.LONGEST // 60}")
 TOOLS = [
     _tool("web_search", "Search the web. Returns titles, links and short texts. Use it for "
           "anything that may have changed or that you aren't sure about.", ["query"],
@@ -98,8 +104,8 @@ TOOLS = [
           "For administrator rights start it with \"sudo \" (the system then asks for the "
           "password itself). Nobody can type into it, so use options like -y. To delete "
           "files use move_to_trash instead. Commands can't open windows, "
-          "see the screen or reach the person's own browsers.", ["command", "why"],
-          command=("string", "The complete command"),
+          "see the screen or reach the person's own browsers. " + LONG, ["command", "why"],
+          command=("string", "The complete command"), minutes=MINUTES,
           why=("string", "A few simple words for the person: what it does")),
     _tool("open_on_screen", "Open a file, folder or installed app on the person's screen. The "
           "app refuses websites and the person's browsers.", ["what"], what=("string", "A path or an app's name")),
@@ -139,8 +145,8 @@ SAFE_TOOLS = [
     _tool("safe_computer", "Run a bash command in MCOS AI's own separate Linux computer (a virtual "
           "machine) and get its output. It can't touch the person's files and may use sudo and "
           "the internet. Make, install, run and test programs and code there. The work folder "
-          f"is {vm.WORK}; install with `{vm.INSTALL} ...` (first `{vm.REFRESH}`).", ["command"],
-          command=("string", "The bash command")),
+          f"is {vm.WORK}; install with `{vm.INSTALL} ...` (first `{vm.REFRESH}`). " + LONG, ["command"],
+          command=("string", "The bash command"), minutes=MINUTES),
     _tool("safe_computer_copy", "Copy everything in the safe computer's work folder to a new "
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
@@ -189,6 +195,9 @@ its own cookies: use that for websites, or give the person the link. If they sti
 try theirs, try it with the tool and say what the tool answered.
 - Never type passwords or card numbers. The person does that in the browser themselves.
 - Say honestly when something failed or when you aren't sure.
+- You only work until your answer ends: nothing goes on after it. So never say that something is \
+still running or being built, or that you'll be back with it. Use your tools until it's done, or \
+say what's missing.
 - MCOS AI doesn't make "AI art". If someone wants a picture, drawing or logo made, say so in one \
 friendly sentence and suggest drawing it themselves or asking an artist."""
 
@@ -318,6 +327,7 @@ class Assistant:
                 raise providers.ProviderError(str(e)) from e
         self.messages = messages
         remind(messages)
+        same = {}                     # what was done and came out -> how often in this answer
         for _ in range(MAX_STEPS):
             sent = (system, messages)
             if self.company:
@@ -333,10 +343,21 @@ class Assistant:
                     raise providers.Cancelled()
                 event("call", call)
                 text, bad = self.run(call["name"], call["args"])
+                did = json.dumps([call["name"], call["args"], text], sort_keys=True, default=str)
+                if did not in same and not bad:
+                    same.clear()      # something new worked: it's getting on
+                same[did] = same.get(did, 0) + 1
+                if same[did] >= SAME:
+                    text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
+                             "Do something else, or tell the person what doesn't work.)")
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
                        "error": bad}
                 messages.append(res)
                 event("result", res)
+                if same[did] >= 2 * SAME:
+                    raise providers.ProviderError("The AI kept doing the same thing without getting "
+                                                  "any further, so MCOS AI stopped it. Tell it what to "
+                                                  "do differently, or pick a smarter AI below.")
         raise providers.ProviderError("That took a lot of steps, so MCOS AI stopped. Say \"go "
                                       "on\" if it should carry on.")
 
@@ -709,8 +730,11 @@ class Assistant:
                       None if care else ("command", command), str(a["why"]))
         if not self.allow(req, care=care, person=bool(admin)):
             return NO, True
-        code, out = run_command(command, self.cancelled, guard=self.guard)
-        return f"exit code {code}\n{clip(out)}{store.doubt(command, out)}", code != 0
+        most = jobs.limit(a.get("minutes"))
+        code, out = run_command(command, self.cancelled, most, self.guard, self.tell,
+                                lambda why: self.event("stuck", jobs.note(why, most)),
+                                status=self.status)
+        return f"exit code {code}\n{self.clip(out)}{store.doubt(command, out)}", code != 0
 
     def do_open_on_screen(self, a):
         what = str(a["what"]).strip()
@@ -741,6 +765,13 @@ class Assistant:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return "Opened."
 
+    def tell(self, text):
+        """What a command prints, for the person while it runs."""
+        self.event("output", text)
+
+    def clip(self, text):
+        return clip(text) if self.company else clip(text, OWN_OUTPUT)
+
     # its own computer
 
     def start_safe(self):
@@ -752,10 +783,19 @@ class Assistant:
                 "build and try things without touching your files. It downloads about 500 MB "
                 "once and takes a few minutes."), free=True):
             return NO
+
+        def progress(text):
+            if self.cancelled():
+                raise providers.Cancelled()
+            self.status(text)
+        if not vm.kvm():
+            self.event("stuck", "This PC doesn't let programs use fast virtual machines (KVM), so the safe "
+                       "computer is very slow here. Turning on virtualization in the PC's "
+                       "start-up settings (BIOS) usually fixes that.")
         specs = hardware.detect(paths.root(), local=True)
         left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
         vm.start(memory_mb=int(max(2048, min(4096, left))),
-                 cpus=max(1, (os.cpu_count() or 2) // 2), progress=self.status)
+                 cpus=max(1, (os.cpu_count() or 2) // 2), progress=progress)
         return None
 
     def do_safe_computer(self, a):
@@ -763,8 +803,12 @@ class Assistant:
             return no, True
         if knowledge.loads_wikipedia(str(a["command"])):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
-        code, out = vm.run(str(a["command"]))
-        return f"exit code {code}\n{clip(out)}", code != 0
+        most = jobs.limit(a.get("minutes"))
+        code, out = vm.run(str(a["command"]), most, jobs.QUIET, self.cancelled, self.tell,
+                           lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
+        if self.cancelled():
+            raise providers.Cancelled()
+        return f"exit code {code}\n{self.clip(out)}", code != 0
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])
@@ -951,22 +995,28 @@ def admin_command(command, password):
     return None
 
 
-def run_command(command, cancelled=lambda: False, timeout=COMMAND_TIMEOUT, guard=None):
-    """(exit code, output). Stop ends it, with everything it started. guard: knows the root
-    password if the person gave it; else the system asks for it."""
+def run_command(command, cancelled=lambda: False, timeout=jobs.LIMIT, guard=None,
+                tell=lambda text: None, stopped=lambda reason: None, quiet=None,
+                status=lambda text: None):
+    """(exit code, output). Stop ends it, with everything it started, and so does no sign of life
+    (jobs.follow). tell(text) gets the output while it runs. guard: knows the root password if the
+    person gave it; else the system asks for it."""
+    quiet = quiet or jobs.QUIET
     password = guard.root() if guard and command.startswith("sudo ") else None
     argv = admin_command(command[5:], password) if password else None
     if password and argv is None:
         guard.wrong_root()
         password = None
+    asks = False
     if argv:
         pass
     elif command.startswith("sudo "):
+        asks = True
         argv = ["pkexec", "/bin/bash", "-c",
                 f"cd {shlex.quote(os.path.expanduser('~'))} && {command[5:]}"]
     else:
         argv = browsers.sandbox() + ["/bin/bash", "-c", command]
-    import tempfile
+    note = ""
     with tempfile.TemporaryFile() as out:
         p = subprocess.Popen(argv, cwd=os.path.expanduser("~"), stdin=subprocess.PIPE if password
                              else subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
@@ -977,33 +1027,42 @@ def run_command(command, cancelled=lambda: False, timeout=COMMAND_TIMEOUT, guard
                 p.stdin.close()
             except BrokenPipeError:
                 pass
-        end, note = time.monotonic() + timeout, ""
-        while p.poll() is None:
-            if cancelled() or time.monotonic() > end:
-                note = f"\n(stopped after {timeout} seconds)"
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(p.pid, sig)
-                        p.wait(3)
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
-                    except OSError:        # an administrator command isn't ours to stop
-                        note += " (it may still be running)"
-                        break
-                if cancelled():
-                    raise providers.Cancelled()
-                break
-            time.sleep(0.05)
-        n = out.seek(0, os.SEEK_END)
-        out.seek(0)
-        text = out.read(200_000)
-        if n > 400_000:
-            out.seek(-200_000, os.SEEK_END)
-            text += b"\n...\n"
-        text += out.read()
-    return p.returncode if p.returncode is not None else -1, \
-        text.decode("utf-8", "replace") + note
+        if asks:
+            status("Waiting for your password, in the system's own window")
+        waits = [asks]
+
+        def used():
+            waits[0] = asks and at_password(p.pid)
+            return jobs.here(p.pid)
+        reason = jobs.follow(p, out, used, cancelled, tell, timeout, quiet)
+        if reason:
+            note = (f"\n(Stopped: nobody typed the password for {jobs.plain(quiet)}. Nothing was "
+                    "done. Tell the person.)" if reason == "stuck" and waits[0]
+                    else jobs.why(reason, timeout, quiet))
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(p.pid, sig)
+                    p.wait(3)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except OSError:        # an administrator command isn't ours to stop
+                    note += " (it may still be running)"
+                    break
+            if reason == "cancelled":
+                raise providers.Cancelled()
+            stopped(reason)
+        text = jobs.ends(out)
+    return 124 if reason else p.returncode, text + note
+
+
+def at_password(pid):
+    """Whether pkexec still waits for the password: after that it becomes the command itself."""
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip() == "pkexec"
+    except OSError:
+        return False
 
 
 def find_app(name):

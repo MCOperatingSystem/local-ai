@@ -11,14 +11,16 @@ Files only come out when the person presses "Copy the AI's files here".
 import hashlib
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
 
-from . import paths
+from . import jobs, paths
 
 ARM = platform.machine().lower() in ("aarch64", "arm64")
 if ARM:
@@ -174,7 +176,9 @@ def _pid(name):
         with open(d(name)) as f:
             pid = int(f.read().strip())
         os.kill(pid, 0)
-        return pid
+        # after a restart of this computer the number may belong to another program
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return pid if name.split(".")[0].encode() in f.read() else None
     except (OSError, ValueError):
         return None
 
@@ -200,6 +204,13 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
         if os.path.exists(d("qmp.socket")):
             return
         stop()      # started by an older version without a screen link: restart once
+    elif running():
+        # still starting, or so busy that it doesn't answer. A second one can't use its disk
+        try:
+            return wait_ready(120 if kvm() else 1200, progress)
+        except VmError:
+            progress("The AI's computer hangs. Restarting it…")
+            stop()
     create(progress)
     progress("Starting the AI's computer…")
     p = _free_port()
@@ -258,6 +269,7 @@ def login_time():
 def ssh_cmd(*extra):
     return ["ssh", "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
             "-o", f"ConnectTimeout={login_time()}", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
 
 
@@ -283,17 +295,82 @@ def wait_ready(timeout, progress=lambda s: None):
     raise VmError("The AI's computer took too long to start.")
 
 
-def run(command, timeout=300):
-    """Runs a shell command in the AI's computer (in its work folder). Returns (code, output)."""
+# Runs a command as a session of its own. Its output goes through a file, so that something it
+# leaves running in the background (a server to try out) doesn't keep us waiting.
+JOB = """cd {work} 2>/dev/null
+L=$(mktemp -p /var/tmp) || exit 1
+setsid bash -c {command} </dev/null >"$L" 2>&1 &
+P=$!
+echo "mcos-job $P" >&2
+tail -n +1 -s 0.2 -f --pid=$P "$L" &
+T=$!
+wait $P; C=$?
+wait $T
+rm -f "$L"
+exit $C"""
+
+
+def _quick(script):
+    """The output of a small helper script, or None when the computer doesn't answer."""
     try:
-        r = subprocess.run(ssh_cmd() + [f"cd {WORK} 2>/dev/null; " + command],
-                           capture_output=True, text=True, timeout=timeout + login_time(),
-                           stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) \
-            else (e.stdout or "")
-        return 124, out + f"\n(stopped after {timeout} seconds)"
-    return r.returncode, r.stdout + r.stderr
+        r = subprocess.run(ssh_cmd() + [script], capture_output=True, text=True, errors="replace",
+                           timeout=login_time() + 15, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
+    return r.stdout if r.returncode != 255 else None
+
+
+def _used(first):
+    """What a command in the AI's computer has used so far (see jobs.follow)."""
+    text = first and _quick("cat /proc/[0-9]*/stat 2>/dev/null; echo; cat /proc/net/dev")
+    if not text:
+        return None
+    net = sum(int(n) for n in re.findall(r"^\s*(?!lo:)\S+:\s*(\d+)", text, re.M))
+    return sum(jobs.tree(text, first).values()) / 100, net
+
+
+def _end(first):
+    """Ends a command with everything it started. Left alone it would go on in there, and the next
+    build would wait for its lock."""
+    text = first and _quick("cat /proc/[0-9]*/stat 2>/dev/null")
+    if not text:
+        return
+    pids = " ".join(str(p) for p in jobs.tree(text, first))
+    if pids:
+        _quick(f"sudo kill -TERM {pids}; for i in 1 2 3 4 5 6; do sleep 0.5; "
+               f"sudo kill -0 {pids} || break; done; sudo kill -KILL {pids}; "
+               "pgrep -x pacman || sudo rm -f /var/lib/pacman/db.lck")
+
+
+def run(command, timeout=300, quiet=None, cancelled=lambda: False, tell=lambda text: None,
+        stopped=lambda reason: None):
+    """Runs a shell command in the AI's computer (in its work folder). Returns (code, output).
+    tell(text) gets the output while it runs. quiet: seconds without any sign of life after which
+    it's ended. stopped(reason): it was ended, see jobs.follow."""
+    script = JOB.format(work=WORK, command=_q(command))
+    quiet = quiet or timeout + 1
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(ssh_cmd() + [script], stdout=out, stderr=err, stdin=subprocess.DEVNULL)
+
+        def first():
+            m = re.search(rb"mcos-job (\d+)", os.pread(err.fileno(), 65536, 0))
+            return int(m[1]) if m else None
+        reason = jobs.follow(p, out, lambda: _used(first()), cancelled, tell, timeout, quiet)
+        if reason:
+            _end(first())
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            stopped(reason)
+        text = jobs.ends(out)
+        if p.returncode == 255 and not reason:
+            err.seek(0)
+            text += re.sub(r"mcos-job \d+\n", "", err.read().decode("utf-8", "replace"))
+    if reason:
+        return 124, text + (jobs.why(reason, timeout, quiet) if reason != "cancelled" else "")
+    return p.returncode, text
 
 
 def write_file(path, content):

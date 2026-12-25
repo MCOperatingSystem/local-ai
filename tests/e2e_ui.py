@@ -25,7 +25,7 @@ from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton  # noqa: E402
 
 from mcos_local_ai import (cards, chats, config, connect, connections, home, localai,  # noqa: E402
-                           ollama, overseers, picker, remote, secure, ui)
+                           jobs, ollama, overseers, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
 posted, requests, slow = [], [], threading.Event()
@@ -123,6 +123,10 @@ class Site(http.server.BaseHTTPRequestHandler):
             out = (call("browser_open", url=WEB + "/") if n == 0 else
                    call("browser_type", number=1, text="Hobbit", send=True) if n == 1 else
                    say("They have it." if "The Hobbit" in last["content"] else "Not there."))
+        elif "Build" in users[-1]:
+            out = say("The build waits for an answer. Shall I overwrite the old one?") if done else call(
+                "run_command", why="Build it", command="echo '[1/3] Compiling main.c'; sleep 1; echo '[2/3] "
+                "Linking game'; echo 'Overwrite the old build? [y/N]'; sleep 60")
         elif not done:
             out = call("write_file", path=TARGET, content="bread\ncheese\n")
         else:
@@ -271,6 +275,17 @@ until(lambda: w.setup.job is None)
 assert len(config.load()["overseers"]) == 2 and card.state.text().startswith("✓")
 w.stack.currentWidget().ensureWidgetVisible(card)
 shot(w, "3-security")
+# a build shows what it prints while it runs, and one that hangs is noticed
+w.new_chat()
+with mock.patch.object(jobs, "QUIET", 4):
+    write(w, "Build my test project")
+    until(lambda: w.step is not None and "Overwrite" in w.step.printed)
+    assert not w.step.body.isHidden() and "[2/3]" in w.step.body.toPlainText()
+    shot(w, "3-build-running")
+    until(lambda: w.worker is None)
+assert any(x.text().startswith("⏱ Nothing moved") for x in w.talk.findChildren(QLabel))
+assert "Stopped: for 4 seconds" in w.chat["messages"][-2]["text"], w.chat["messages"][-2]
+shot(w, "3-build-stuck")
 w.new_chat()
 w.composer.set_mode(False)
 assert w.composer.mode.text().startswith("Asks first") and config.load()["works_alone"] is False
