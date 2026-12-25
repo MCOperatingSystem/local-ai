@@ -39,7 +39,7 @@ class Runner(val home: Home) {
             home.open().use { w ->
                 stop.on(w)
                 val a = Http.send(w, method, path, home.headers, body?.let { Json.dumps(it).toByteArray() })
-                if (a.status >= 400) throw Refused(a.status, errorText(a.body))
+                if (a.status >= 400) throw Refused(a.status, errorText(a.status, a.body))
                 return read(a.body)
             }
         } catch (e: IOException) {
@@ -54,9 +54,10 @@ class Runner(val home: Home) {
     /** The home computer answered with an error. */
     class Refused(val status: Int, val why: String) : Exception(why)
 
-    private fun errorText(body: InputStream): String {
+    private fun errorText(status: Int, body: InputStream): String {
         val text = String(body.readBytes().let { if (it.size > 4000) it.copyOf(4000) else it })
-        return try { Json.obj(text)["error"].asStr(text) } catch (e: Exception) { text }.ifBlank { "it gave no reason" }
+        return try { Json.obj(text)["error"].asStr(text) } catch (e: Exception) { text }
+            .ifBlank { if (status == 403) "its AI runner refused the call (error 403)" else "its AI runner answered with error $status and no reason" }
     }
 
     private inline fun <T> plain(work: () -> T): T = try { work() } catch (e: Refused) {
