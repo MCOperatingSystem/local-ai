@@ -270,7 +270,7 @@ jobs:
           gradle -p android :app:assembleRelease
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk "out/mcos-local-ai-$APP_VERSION.apk"
-          "$ANDROID_HOME"/build-tools/35*/apksigner verify --print-certs "out/mcos-local-ai-$APP_VERSION.apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)" verify --print-certs "out/mcos-local-ai-$APP_VERSION.apk"
           ls -l out
       - uses: actions/upload-artifact@v4
         with:
