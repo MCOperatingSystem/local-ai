@@ -569,6 +569,21 @@ class Permission(Base):
         self.assertTrue(a.run("run_command", {"command": "sudo true", "why": "x"})[1])
         self.assertEqual(len(self.asked), 2)
 
+    def test_a_failure_is_noted_under_the_next_question(self):
+        msgs = [{"role": "user", "text": "Open Firefox", "files": []}]
+        assistant.remind(msgs)
+        self.assertEqual(providers.user_text(msgs[0]), "Open Firefox")
+        msgs += [{"role": "assistant", "text": "", "calls": [
+            {"id": "a", "name": "open_on_screen", "args": {"what": "Firefox"}}]},
+            {"role": "tool", "id": "a", "name": "open_on_screen", "text": "no", "error": True},
+            {"role": "user", "text": "again", "files": []}]
+        assistant.remind(msgs)
+        self.assertIn('open_on_screen {"what": "Firefox"}', providers.user_text(msgs[-1]))
+        self.assertEqual(msgs[-1]["text"], "again")
+        before = json.dumps(msgs)
+        assistant.remind(msgs)
+        self.assertEqual(json.dumps(msgs), before)
+
     def test_older_chats_get_todays_rules(self):
         old = "You are MCOS, a friendly assistant.\nThis chat started on Monday 1 June 2026.\nOld."
         new = assistant.renewed(old, False)

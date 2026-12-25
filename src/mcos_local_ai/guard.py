@@ -148,8 +148,9 @@ def shown(chat, text):
 def _message(m, fn):
     """A message with fn over everything written in it."""
     m = dict(m)
-    if m.get("text"):
-        m["text"] = fn(m["text"])
+    for k in ("text", "note"):
+        if m.get(k):
+            m[k] = fn(m[k])
     if m.get("files"):
         m["files"] = [{**f, "name": fn(f["name"]), **({"data": fn(f["data"])} if f["kind"] ==
                                                        "text" else {})} for f in m["files"]]
