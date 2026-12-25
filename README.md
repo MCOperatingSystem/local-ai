@@ -62,6 +62,17 @@ to type on the other one. It works on the home network only, over TLS 1.3 with a
 certificate, and shares only the AI, no files. See [`home.py`](src/mcos_local_ai/home.py).
 Files and commands always mean the computer you're sitting at.
 
+## Android
+
+`mcos-local-ai-VERSION.apk` from the release: the same chat on a phone, with web search, pictures
+and text files. A phone can't run an AI like this, so there's no "this phone" option: it uses the
+**Connected AI** of the home network through [Server Link](https://github.com/MCOperatingSystem/Server-Link)
+on the phone (it asks once), or a home PC connected with the code from "Share this PC's AI".
+There's no private chat on the phone, because a private chat never leaves the computer it's
+typed on. The code is in [`android/`](android/).
+
+## How it runs
+
 Models run with [Ollama](https://ollama.com): Local AI always uses its own copy of Ollama's
 official Linux build (in its own folder, port 11435) with CUDA, ROCm (AMD) and Vulkan switched
 on, because distribution packages are often built without graphics card support. If a model

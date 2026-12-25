@@ -1,5 +1,5 @@
-# Tests Local AI and builds it as .rpm (Fedora), .deb (Debian, Ubuntu) and Arch package.
-# Every merge to main publishes all three as a new release by itself: the newest release's
+# Tests Local AI and builds it as .rpm (Fedora), .deb (Debian, Ubuntu), Arch package and Android app.
+# Every merge to main publishes all four as a new release by itself: the newest release's
 # version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger version, make
 # that release on GitHub's Releases page (e.g. v0.2.0); the packages are added to it. The
 # MCOS Store lists the app from these releases.
@@ -233,9 +233,67 @@ jobs:
           name: mcos-local-ai-deb
           path: out/*.deb
 
+  # The phone app: chats with the AI on a computer at home (a phone can't run one itself)
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Test against the computers' own home PC code
+        run: |
+          pip install -q cryptography
+          gradle -p android :core:test
+      - name: Build the APK
+        # signed with android/release-key.jks (the same key as Server Link's app) unless the
+        # repository has its own in the secrets ANDROID_KEYSTORE (base64 of a .jks, alias
+        # server-link) and ANDROID_KEYSTORE_PASSWORD
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/key.jks"
+            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/key.jks" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          else
+            export ANDROID_KEYSTORE_FILE="$PWD/android/release-key.jks" ANDROID_KEYSTORE_PASSWORD=server-link-public
+          fi
+          gradle -p android :app:assembleRelease
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/mcos-local-ai-$APP_VERSION.apk"
+          "$ANDROID_HOME"/build-tools/35*/apksigner verify --print-certs "out/mcos-local-ai-$APP_VERSION.apk"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcos-local-ai-android
+          path: out/*.apk
+      - name: Pictures of the phone's screens
+        continue-on-error: true
+        run: gradle -p android :app:testDebugUnitTest
+      - name: Keep the pictures on the phone-screenshots branch
+        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd android/app/build/screenshots
+          git init -q -b phone-screenshots
+          git add *.png
+          git -c user.name=mcos-ci -c user.email=ci@users.noreply.github.com commit -qm "Phone screens of ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" phone-screenshots
+
   release:
     if: github.event_name == 'push'
-    needs: [version, rpm, arch, deb]
+    needs: [version, rpm, arch, deb, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
