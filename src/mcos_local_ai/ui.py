@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
                              QToolButton, QVBoxLayout, QWidget)
 
 from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, guard, hardware, home,
-               ollama, overseers, paths, providers, remote, support, vm)
+               ollama, overseers, paths, providers, ratings, remote, support, vm)
 from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -475,6 +475,7 @@ class Composer(QFrame):
         self.model = tool("", None, "small", "Which AI answers")
         self.model.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.models = QMenu(self.model)
+        self.models.setToolTipsVisible(True)
         self.models.aboutToShow.connect(self.fill)
         self.model.setMenu(self.models)
         line.addWidget(self.model)
@@ -503,14 +504,23 @@ class Composer(QFrame):
     def fill(self):
         self.models.clear()
         last = None
-        for c, m, name in connections.choices():
+        every = connections.choices()
+        own = {m: ratings.of(m) for c, m, _ in every if c["kind"] == "local"}
+        best = ratings.best(own)
+        for c, m, name in every:
             if c["id"] != last:
                 if last is not None:
                     self.models.addSeparator()
                 last = c["id"]
                 where = f"On {place()} (private)" if c["kind"] == "local" else c.get("name")
                 self.models.addAction(where).setEnabled(False)
-            a = self.models.addAction(name, lambda c=c["id"], m=m: self.win.pick_model(c, m))
+            r = own[m] if c["kind"] == "local" else ratings.online(c["kind"], m)
+            if c["kind"] == "local" and m in best:
+                name += f"  ({best[m]})"
+            # (what comes after a tab stands in its own column on the right)
+            a = self.models.addAction(name + (f"\t{r.text}" if r.text else ""),
+                                      lambda c=c["id"], m=m: self.win.pick_model(c, m))
+            a.setToolTip(r.about or name)
             a.setCheckable(True)
             a.setChecked((c["id"], m) == self.win.choice)
         self.models.addSeparator()

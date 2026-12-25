@@ -67,16 +67,6 @@ class Fit:
     need_vram: int
     reason: str           # why it's refused, or a short "how it runs" line
 
-    @property
-    def label(self):
-        if not self.ok:
-            return "Won't run well here"
-        if self.speed >= 25:
-            return "Very fast"
-        if self.speed >= 12:
-            return "Fast"
-        return "Good"
-
 
 def check(model, size, specs, ctx=8192):
     """How model (a catalog entry) with a file of `size` bytes runs on specs."""

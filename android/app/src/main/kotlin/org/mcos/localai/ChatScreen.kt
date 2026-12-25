@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -82,6 +83,7 @@ import org.mcos.localai.core.Attached
 import org.mcos.localai.core.Call
 import org.mcos.localai.core.Msg
 import org.mcos.localai.core.asStr
+import kotlinx.coroutines.delay
 import java.util.Calendar
 
 @Composable
@@ -108,7 +110,7 @@ fun ChatScreen(m: Mcos, menu: () -> Unit, fix: () -> Unit) {
             else Conversation(m)
         }
         if (!m.ready && !m.busy) Trouble(m, fix)
-        Composer(m, box, { box = it }, focus)
+        Composer(m, box, { box = it; if (it.text.isNotBlank()) m.warm() }, focus)
     }
     if (picking) ModelSheet(m) { picking = false }
 }
@@ -157,7 +159,14 @@ private fun Conversation(m: Mcos) {
                     if (m.writing.isNotEmpty()) Rich(m.writing)
                     else Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(16.dp), color = c.accent, strokeWidth = 2.dp)
-                        Text(m.working?.let { doing(it) } ?: "Thinking…", Modifier.padding(start = 10.dp), color = c.soft, fontSize = 15.sp)
+                        var long by remember { mutableStateOf(false) }
+                        LaunchedEffect(m.waking, m.working) { long = false; delay(20_000); long = true }
+                        Text(m.working?.let { doing(it) } ?: when {
+                            m.waking -> "Starting ${m.model?.name ?: "the AI"} on ${m.home?.name ?: "your PC"}. The first answer can take a minute or two."
+                            long -> "Still thinking. " + if (m.models.orEmpty().any { it.speed > (m.model?.speed ?: 5) })
+                                "Tap the name at the top to pick a faster AI." else "Hard questions take longer."
+                            else -> "Thinking…"
+                        }, Modifier.padding(start = 10.dp), color = c.soft, fontSize = 15.sp)
                     }
                 } else {
                     if (m.problem.isNotEmpty()) Text(m.problem, color = c.bad, fontSize = 15.sp)
@@ -274,16 +283,36 @@ private fun Composer(m: Mcos, box: TextFieldValue, change: (TextFieldValue) -> U
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelSheet(m: Mcos, close: () -> Unit) = ModalBottomSheet(onDismissRequest = close, containerColor = c.card) {
+private fun ModelSheet(m: Mcos, close: () -> Unit) = ModalBottomSheet(onDismissRequest = close, containerColor = c.card) { ModelList(m, close) }
+
+@Composable
+internal fun ModelList(m: Mcos, close: () -> Unit) {
     LazyColumn(Modifier.navigationBarsPadding()) {
+        item { Text("Pick an AI", Modifier.padding(start = 24.dp, bottom = 6.dp), fontFamily = FontFamily.Serif, fontSize = 22.sp, lineHeight = 30.sp) }
         itemsIndexed(m.models.orEmpty()) { _, x ->
             Row(Modifier.fillMaxWidth().clickable { m.use(x); close() }.padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(x.name, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(x.name, Modifier.weight(1f, false), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (x.best.isNotEmpty()) Text(x.best, Modifier.padding(start = 10.dp).clip(CircleShape).background(c.bubble)
+                            .padding(horizontal = 9.dp, vertical = 2.dp), color = c.accent, fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                    if (x.speed > 0 || x.smart > 0) Row(Modifier.padding(vertical = 5.dp), Arrangement.spacedBy(20.dp)) {
+                        if (x.speed > 0) Rating("Speed", x.speed)
+                        if (x.smart > 0) Rating("Smart", x.smart)
+                    }
                     if (x.about.isNotEmpty()) Text(x.about, color = c.soft, fontSize = 14.sp, lineHeight = 20.sp)
                 }
-                if (x == m.model) Icon(Icons.Default.Check, "In use", Modifier.padding(start = 12.dp), tint = c.accent)
+                if (x.tag == m.model?.tag) Icon(Icons.Default.Check, "In use", Modifier.padding(start = 12.dp), tint = c.accent)
             }
         }
     }
+}
+
+/** "Speed" or "Smart" with 1 to 5 filled dots. */
+@Composable
+private fun Rating(name: String, dots: Int) = Row(Modifier.clearAndSetSemantics { contentDescription = "$name: $dots of 5" },
+    Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+    Text(name, Modifier.padding(end = 3.dp), fontSize = 13.sp, lineHeight = 18.sp)
+    repeat(5) { Box(Modifier.size(9.dp).clip(CircleShape).background(if (it < dots) c.accent else c.line)) }
 }

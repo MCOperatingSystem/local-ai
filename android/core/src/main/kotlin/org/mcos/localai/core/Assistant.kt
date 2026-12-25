@@ -8,6 +8,8 @@ class Assistant(private val runner: Runner, private val web: Web = Web()) {
         fun piece(kind: String, text: String) {}
         fun message(m: Msg) {}
         fun working(c: Call) {}
+        /** The AI isn't in the computer's memory yet: the first word takes longer. */
+        fun waking() {}
     }
 
     fun answer(model: String, chat: Chat, stop: Runner.Stop, on: Events) {
@@ -15,9 +17,8 @@ class Assistant(private val runner: Runner, private val web: Web = Web()) {
         val can = runner.abilities(model, stop)
         if (messages.last().files.any { it.picture } && "vision" !in can)
             throw Problem("This AI can't look at pictures. Pick another one at the top, or send it without the picture.")
-        // (only MCOS on the home PC can say yes here, not one reached through Server Link)
-        val wiki = "tools" in can && try { runner.call("GET", "/specs", stop = stop)["wikipedia"].asBool() } catch (e: Problem) { false }
-        val tools = if ("tools" in can) Web.TOOLS + Knowledge.COUNTRIES + (if (wiki) listOf(Knowledge.WIKIPEDIA) else emptyList()) else emptyList()
+        val (tools, wiki) = tools(can, stop)
+        if (!runner.awake(model, stop)) on.waking()
         repeat(STEPS) {
             val m = runner.chat(model, wire(chat.day, messages, tools.isNotEmpty(), "vision" in can), tools, stop) { k, t -> on.piece(k, t) }
             if (m.text.isBlank() && m.calls.isEmpty()) throw Problem("The AI gave an empty answer. Try again.")
@@ -35,6 +36,20 @@ class Assistant(private val runner: Runner, private val web: Web = Web()) {
             }
         }
         throw Problem("That took a lot of steps, so MCOS AI stopped. Say \"go on\" if it should carry on.")
+    }
+
+    private fun tools(can: Set<String>, stop: Runner.Stop): Pair<List<Any>, Boolean> {
+        if ("tools" !in can) return Pair(emptyList(), false)
+        // (only MCOS AI on the home PC can say yes here, not one reached through Server Link)
+        val wiki = try { runner.call("GET", "/specs", stop = stop)["wikipedia"].asBool() } catch (e: Problem) { false }
+        return Pair(Web.TOOLS + Knowledge.COUNTRIES + (if (wiki) listOf(Knowledge.WIKIPEDIA) else emptyList()), wiki)
+    }
+
+    /** Gets the AI ready for the next question while it's being typed. */
+    fun warm(model: String, chat: Chat, stop: Runner.Stop) {
+        val can = runner.abilities(model, stop)
+        val (tools, _) = tools(can, stop)
+        runner.warm(model, wire(chat.day, chat.messages, tools.isNotEmpty(), "vision" in can), tools, stop)
     }
 
     private fun run(c: Call, wiki: Boolean, stop: Runner.Stop): Pair<String, Boolean> {

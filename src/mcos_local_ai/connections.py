@@ -154,8 +154,7 @@ def local_models():
         n = p.get("ollama_name")
         if n and n not in seen:
             seen.add(n)
-            kind = {"fast": "Quick: ", "smart": "Smart: "}.get(p.get("prefer"), "")
-            out.append((n, kind + (p.get("model_label") or n), int(p.get("ctx") or 8192)))
+            out.append((n, p.get("model_label") or n, int(p.get("ctx") or 8192)))
     return out
 
 

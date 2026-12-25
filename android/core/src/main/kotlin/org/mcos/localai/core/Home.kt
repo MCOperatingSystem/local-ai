@@ -72,7 +72,29 @@ class Runner(val home: Home) {
         throw IOException("garbled")
     }
 
-    fun installed(): List<String> = call("GET", "/api/tags")["models"].asList().map { it.asMap()["name"].asStr() }.filter { it.isNotEmpty() }
+    fun there(): List<Installed> = call("GET", "/api/tags")["models"].asList().map { it.asMap() }
+        .map { Installed(it["name"].asStr(), it["size"].asLong(), it["details"].asMap()["parameter_size"].asStr()) }.filter { it.tag.isNotEmpty() }
+
+    fun installed(): List<String> = there().map { it.tag }
+
+    /** Whether a model is in memory; if not, its first answer takes a while. Unknown counts as yes. */
+    fun awake(model: String, stop: Stop = Stop()): Boolean = try {
+        call("GET", "/api/ps", stop = stop)["models"].asList().any { it.asMap()["name"].asStr().equals(model, true) }
+    } catch (e: Problem) { true }
+
+    /** Has a model loaded, and everything up to the next question read; the one word it says is thrown away. */
+    fun warm(model: String, messages: List<Map<String, Any?>>, tools: List<Any>, stop: Stop = Stop()) {
+        call("POST", "/api/chat", body(model, messages, tools, false) + ("options" to mapOf("num_ctx" to CTX, "num_predict" to 1)), stop)
+    }
+
+    private fun body(model: String, messages: List<Map<String, Any?>>, tools: List<Any>, stream: Boolean): Map<String, Any?> {
+        val b = linkedMapOf<String, Any?>("model" to model, "messages" to messages, "stream" to stream, "options" to mapOf("num_ctx" to CTX))
+        if (tools.isNotEmpty()) b["tools"] = tools
+        return b
+    }
+
+    /** Told how fast each answer was, in words per second. */
+    var onSpeed: (String, Double) -> Unit = { _, _ -> }
 
     /** What a model can do: "tools", "vision", "thinking"… */
     fun abilities(model: String, stop: Stop = Stop()): Set<String> =
@@ -95,9 +117,7 @@ class Runner(val home: Home) {
 
     /** One answer; event("text" or "thinking", piece) while it's written. */
     fun chat(model: String, messages: List<Map<String, Any?>>, tools: List<Any>, stop: Stop, event: (String, String) -> Unit): Msg {
-        val body = linkedMapOf<String, Any?>("model" to model, "messages" to messages, "stream" to true,
-            "options" to mapOf("num_ctx" to CTX))
-        if (tools.isNotEmpty()) body["tools"] = tools
+        val body = body(model, messages, tools, true)
         val text = StringBuilder()
         val calls = ArrayList<Call>()
         var cut = false
@@ -111,6 +131,9 @@ class Runner(val home: Home) {
                         calls += Call(it["name"].asStr(), it["arguments"].asMap())
                     }
                     cut = d["done_reason"] == "length"
+                    // (a very short answer says nothing about the speed)
+                    val took = d["eval_duration"].asLong()
+                    if (took > 0 && d["eval_count"].asLong() >= 30) onSpeed(model, d["eval_count"].asLong() * 1e9 / took)
                     d["done"] == true
                 }
             } catch (e: Refused) {

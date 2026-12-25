@@ -20,6 +20,7 @@ import org.mcos.localai.core.Call
 import org.mcos.localai.core.Chat
 import org.mcos.localai.core.Entry
 import org.mcos.localai.core.Home
+import org.mcos.localai.core.Installed
 import org.mcos.localai.core.Models
 import org.mcos.localai.core.Msg
 import org.mcos.localai.core.Problem
@@ -76,6 +77,7 @@ echo "hello from MCOS AI"
                         when (screen.substringBefore('-')) {
                             "setup" -> SetupScreen(m, null)
                             "chat" -> ChatScreen(m, {}, {})
+                            "models" -> ModelList(m) {}
                             "side" -> Side(m, {}, {})
                             "settings" -> SettingsScreen(m, {}, {})
                         }
@@ -104,10 +106,19 @@ echo "hello from MCOS AI"
         shot("setup-5") { m.download = 0.42f }
         shot("chat-new") {
             m.download = null
-            m.models = Models.shown(listOf("gpt-oss:20b", "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M"))
+            m.models = Models.shown(listOf("gpt-oss:20b", "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M")
+                .map { Installed(it) }, pc.specs, emptyMap())
             m.model = m.models!![0]
         }
+        shot("models") { }
+        shot("chat-waking") {
+            m.chat = Chat("w", "Hello", "today", listOf(Msg("user", "Hello?")))
+            m.busy = true
+            m.waking = true
+        }
         shot("chat-answer") {
+            m.busy = false
+            m.waking = false
             m.chat = Chat("a", "Plan my Saturday", "today", listOf(Msg("user", "Plan my Saturday and write me a small script"),
                 Msg("assistant", "", calls = listOf(Call("web_search", mapOf("query" to "post office opening hours")))), Msg("tool", "x", name = "web_search"), Msg("assistant", answer)))
         }

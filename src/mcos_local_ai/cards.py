@@ -9,8 +9,8 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDi
                              QMenu, QMessageBox, QProgressBar, QRadioButton, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import (brain, browsers, cleanup, config, home, localai, mc_team, ollama, overseers, remote,
-               secure)
+from . import (brain, browsers, cleanup, config, home, localai, mc_team, ollama, overseers, ratings,
+               remote, secure)
 from .hardware import GB
 from .widgets import NAME, Page, background, box, btn, clear, lab, row, tool
 
@@ -191,7 +191,8 @@ class LocalCard(QFrame):
         self.lay.addWidget(lab("Free and private: what you write stays "
                                + ("in your home." if remote.active() else "here."), "soft"))
         for mid, name, _ in have:
-            self.lay.addLayout(row(lab("✓ " + name, wrap=False), btn(
+            r = ratings.of(mid)
+            self.lay.addLayout(row(lab("✓ " + name + (f"   {r.text}" if r.text else ""), wrap=False), btn(
                 "Remove", lambda m=mid, n=name: self.settings.remove_local(m, n), "line"),
                 stretch=0))
         self.progress = Progress(self.win.setup)
@@ -263,8 +264,10 @@ class LocalCard(QFrame):
                                 stretch=0))
 
     def choice(self, c, text):
-        about = (f"{c.model['name']}\n{c.model.get('about', '')} {c.fit.label}: about "
-                 f"{c.fit.speed:.0f} words per second. {c.size / GB:.1f} GB.") if c.fit.ok else \
+        r = ratings.of(c.model.get("ollama") or c.resolved.ollama_name if c.resolved
+                       else c.model["name"], c.size, c.model)
+        about = (f"{c.model['name']}   {r.text}\n{c.model.get('about', '')} "
+                 f"{c.size / GB:.1f} GB to download.") if c.fit.ok else \
             f"{c.model['name']}\n{c.fit.reason}"
         return row(lab(about, "soft"), btn(text, lambda: self.win.setup.start(c), "line"),
                    stretch=0)
@@ -374,7 +377,8 @@ class HomeCard(QFrame):
                                    "left and type this code. It works once, for 10 minutes.",
                                    "soft"))
         for gid, name in home.guests():
-            self.lay.addLayout(row(lab("✓ " + name, wrap=False), btn(
+            r = ratings.of(mid)
+            self.lay.addLayout(row(lab("✓ " + name + (f"   {r.text}" if r.text else ""), wrap=False), btn(
                 "Remove", lambda g=gid: (home.drop_guest(g), self.fill()), "line"), stretch=0))
         self.lay.addLayout(row(btn("Connect another PC" if self.code or home.guests() else
                                    "Show a code", self.new_code, "line"),

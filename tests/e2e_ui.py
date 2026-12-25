@@ -239,7 +239,7 @@ assert w.choice[1] == "smart-1" and w.side.isVisible()
 # an own AI for offline use comes along by itself, and doesn't take over
 until(lambda: w.setup.job is None)
 assert not w.setup.error, w.setup.error
-assert [n for _, n, _ in connections.local_models()] == ["Quick: Rabbit"]
+assert [n for _, n, _ in connections.local_models()] == ["Rabbit"]
 assert w.choice[1] == "smart-1"
 shot(w, "2-new-chat")
 
@@ -326,7 +326,7 @@ shot(w, "3-password")
 w.setup.start()
 until(lambda: w.setup.job is None)
 assert not w.setup.error, w.setup.error
-assert [n for _, _, n in connections.choices()][:2] == ["Quick: Rabbit", "Smart: Owl"]
+assert [n for _, _, n in connections.choices()][:2] == ["Rabbit", "Owl"]
 w.pick_model("local", "rabbit:1b")
 w.new_chat()
 write(w, "hello")
