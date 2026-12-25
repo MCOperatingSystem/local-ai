@@ -136,14 +136,16 @@ jobs:
   rpm:
     needs: version
     runs-on: ubuntu-latest
-    container: fedora:latest
+    container:
+      image: fedora:latest
+      options: --privileged       # the tests run commands in the real sandbox (bubblewrap)
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-cryptography python3-numpy mesa-libEGL libxkbcommon
+        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-cryptography python3-numpy mesa-libEGL libxkbcommon bubblewrap
       - name: Test
         run: |
           bash -n packaging/install.sh packaging/debian/build-deb.sh

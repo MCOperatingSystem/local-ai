@@ -8,7 +8,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDialog, QLineEdit,
                              QMenu, QMessageBox, QProgressBar, QToolButton, QVBoxLayout, QWidget)
 
-from . import brain, cleanup, config, home, localai, mc_team, ollama, remote, secure
+from . import brain, browsers, cleanup, config, home, localai, mc_team, ollama, remote, secure
 from .hardware import GB
 from .widgets import NAME, Page, background, box, btn, clear, lab, row, tool
 
@@ -28,29 +28,47 @@ class Setup(QObject):
     def __init__(self, owner):
         super().__init__(owner)
         self.job, self.text, self.part, self.error = None, "", None, ""
+        self.offline = self.hopeless = False
         self.again = None
 
-    def start(self, choice=None, use="chat", then=None):
-        """choice: a picker.Choice, or None for the best ones (a quick and a smart one)."""
+    def start(self, choice=None, use="chat", then=None, offline=False):
+        """choice: a picker.Choice, or None for the best ones (a quick and a smart one).
+        offline: just a quick one, by itself, for when the online AI can't answer."""
         if self.job:
             return
-        self.again = lambda: self.start(choice, use, then)
-        self.text, self.part, self.error = f"Finding the best AI for {place()}…", None, ""
+        self.again = lambda: self.start(choice, use, then, offline)
+        self.offline, self.hopeless = offline, False
+        private = use == "support"
+        where = "this PC" if private else place()
+        self.text, self.part, self.error = f"Finding the best AI for {where}…", None, ""
 
         def work(w):
+            if private:
+                with remote.here():
+                    return get(w)
+            get(w)
+
+        def get(w):
             specs = None
             if choice is not None:
                 todo = [(choice, None)]
+            elif offline:
+                specs, todo = localai.offline()
+                if not todo:
+                    self.hopeless = True
+                    raise RuntimeError("This PC can't have an AI for offline use: none runs well "
+                                       "on it, or the disk is too full.")
             elif use == "chat":
                 specs, todo = localai.pair()
             else:
                 specs, good, _ = localai.find(use)
                 todo = [(c, "smart") for c in good[:1]]
             if not todo:
-                raise RuntimeError(f"No AI runs well on {place()}: it would be too slow or "
-                                   "crash. Use a ChatGPT plan or an API key instead"
+                raise RuntimeError(f"No AI runs well on {where}: it would be too slow or "
+                                   "crash." + ("" if private else
+                                   " Use a ChatGPT plan or an API key instead"
                                    + (", or the AI on your home PC." if not remote.active()
-                                      else "."))
+                                      else ".")))
             for i, (c, prefer) in enumerate(todo, 1):
                 count = f" ({i} of {len(todo)})" if len(todo) > 1 else ""
                 p = localai.get(c, use, prefer, specs=specs, progress=lambda text, part: (
@@ -81,6 +99,8 @@ class Setup(QObject):
     def cancel(self):
         if self.job:
             self.job.stop = True
+            if self.offline:
+                config.update(offline_ai=False)      # they don't want it: don't start it again
             self.text, self.part = "Stopping…", None
             self.changed.emit()
 
@@ -124,41 +144,6 @@ class Progress(QWidget):
         else:
             self.bar.setRange(0, 1000)
             self.bar.setValue(int(s.part * 1000))
-
-
-class Starter(QFrame):
-    """Under the message box while no AI is picked yet."""
-
-    def __init__(self, win):
-        super().__init__()
-        self.win = win
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 10, 0, 0)
-        lay.setSpacing(8)
-        self.title = lab("First, pick the AI that answers:", "soft")
-        self.local = btn("", lambda: win.setup.start(), "card")
-        self.plan = btn("Use my ChatGPT plan\nSign in on OpenAI's page.", win.open_settings, "card")
-        self.key = btn("Use an API key\nClaude, OpenAI, Gemini and others.", win.open_settings,
-                       "card")
-        self.choices = [self.title, self.local, self.plan, self.key]
-        for w in self.choices:
-            lay.addWidget(w)
-        f, inner = box()
-        self.card = f
-        inner.addWidget(Progress(win.setup))
-        lay.addWidget(f)
-        win.setup.changed.connect(self.refresh)
-        self.refresh()
-
-    def refresh(self):
-        s = self.win.setup
-        busy = bool(s.job or s.error)
-        self.card.setVisible(busy)
-        for w in self.choices:
-            w.setVisible(not busy)
-        where = remote.name() if remote.active() else "this PC"
-        self.local.setText(f"Set up a free AI on {where}\nPrivate. Downloads a quick one "
-                           "and a smart one.")
 
 
 class LocalCard(QFrame):
@@ -392,6 +377,24 @@ class HomeCard(QFrame):
         self.win.open_settings()
 
 
+class BrowsersCard(QFrame):
+    """Settings: the browsers no AI can reach. Only shows it, there's nothing to switch off."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+        lay.addWidget(lab("Your own browsers", "sub"))
+        lay.addWidget(lab("No AI can open them, see their windows or read their cookies, "
+                          "passwords and history. The AI has its own browser with its own "
+                          "cookies.", "soft"))
+        found = browsers.names()
+        lay.addWidget(lab("✓ " + ", ".join(found) if found else "None found on this PC.",
+                          "soft"))
+
+
 # --- private chats -----------------------------------------------------------------------------------
 
 class PrivatePage(Page):
@@ -402,8 +405,10 @@ class PrivatePage(Page):
         self.win = win
         self.lay.addWidget(lab("Private chat", "head"))
         self.lay.addWidget(lab("For things nobody else should read. It's saved encrypted with your "
-                               "passphrase and isn't in the list of chats. The AI runs on "
-                               f"{place()}, never at a company."))
+                               "passphrase and isn't in the list of chats. Only an AI on this PC "
+                               "answers. Nothing you write here is ever sent to Anthropic, "
+                               "OpenAI, any other company or your home PC, and no setting "
+                               "changes that."))
         f, lay = box()
         self.old = self._secret("Your passphrase", self.open)
         lay.addWidget(self.old)
@@ -444,9 +449,26 @@ class PrivatePage(Page):
                 vault, data = secure.Vault.open(p["id"], self.old.text())
             except (secure.WrongPassphrase, OSError, ValueError):
                 continue
+            if p.get("home"):             # made when these could run on the home PC
+                return self.bring_here(vault, data, p)
             return self.win.start_private(vault, data, p)
         self.old.clear()
         self.note.setText("That passphrase doesn't open a private chat.")
+
+    def bring_here(self, vault, data, old):
+        if self.win.setup.job:
+            vault.lock()
+            return self.note.setText("An AI is still downloading. Wait until that's done.")
+
+        def ready(new):
+            p = config.save_profile({**old, "home": False, **{k: new.get(k) for k in (
+                "model_id", "ollama_name", "model_label", "prefer", "ctx")}}, old["id"])
+            config.delete_profile(new["id"])
+            if self.win.stack.currentWidget() is self:
+                self.win.start_private(vault, data, p)
+            else:
+                vault.lock()
+        self.win.setup.start(use="support", then=ready)
 
     def create(self):
         secret = self.a.text()
@@ -466,7 +488,8 @@ class PrivatePage(Page):
             self.win.start_private(vault, {}, profile)
         self.win.setup.changed.connect(self.setup_changed)
         # one was downloaded for a private chat before: the same model does
-        known = next((p for p in config.private() if p.get("ollama_name")), None)
+        known = next((p for p in config.private() if p.get("ollama_name")
+                      and not p.get("home")), None)
         if known:
             return ready(config.save_profile(
                 {k: known.get(k) for k in ("use", "prefer", "ctx", "model_id", "ollama_name",

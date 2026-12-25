@@ -6,6 +6,8 @@ writes ~/.config/server-link/local-ai.json:
   {"server": ID, "name": "Home server", "host": "127.0.0.1:11436", "specs": {…}}
 "specs" is the home PC's hardware, so the model choice fits it, not this computer."""
 
+import contextlib
+import contextvars
 import json
 import os
 
@@ -17,9 +19,23 @@ def _path():
     return os.path.join(base, "server-link", "local-ai.json")
 
 
+_here = contextvars.ContextVar("here", default=False)
+
+
+@contextlib.contextmanager
+def here():
+    """Inside this, for this thread, there is no home PC: private chats never leave this
+    computer."""
+    token = _here.set(True)
+    try:
+        yield
+    finally:
+        _here.reset(token)
+
+
 def active():
     """The home PC's record, or None when the models run on this computer."""
-    return None if config.load().get("ai_where") == "here" else linked()
+    return None if _here.get() or config.load().get("ai_where") == "here" else linked()
 
 
 def switch(home):

@@ -11,6 +11,7 @@ back only to the same connection and model; every other model gets the plain ver
 Plain HTTP from Python's standard library, because the app ships as a .deb, .rpm and Arch
 package and the companies' SDKs aren't packaged for all three."""
 
+import http.client
 import json
 import re
 import urllib.error
@@ -29,12 +30,15 @@ BAD_JSON = "__bad_json__"
 
 
 class ProviderError(Exception):
-    """Shown to the person. link: a page that helps, with its button text."""
+    """Shown to the person. link: a page that helps, with its button text. away: the company
+    can't answer now, but another AI could."""
 
-    def __init__(self, text, link=None, link_text="", settings=False, detail=""):
+    def __init__(self, text, link=None, link_text="", settings=False, detail="", away=False):
         super().__init__(text)
+        self.away = away
         self.link, self.link_text, self.settings = link, link_text, settings
         self.detail = detail
+        self.asked_wrong = False
 
 
 class Cancelled(Exception):
@@ -48,7 +52,27 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None               # a key must only ever go to the address it was given for
 
 
-_opener = urllib.request.build_opener(_NoRedirect)
+CONNECT_TIMEOUT = 15
+
+
+class _Connection(http.client.HTTPSConnection):
+    """Gives up soon when there's no way to the company, but lets a slow answer take its time."""
+
+    def connect(self):
+        wait, self.timeout = self.timeout, CONNECT_TIMEOUT
+        try:
+            super().connect()
+        finally:
+            self.timeout = wait
+        self.sock.settimeout(wait)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Connection, req, context=self._context)
+
+
+_opener = urllib.request.build_opener(_NoRedirect, _Https)
 
 
 def _open(url, headers, body=None, timeout=600):
@@ -105,6 +129,12 @@ def _details(body):
 
 def explain(conn, status, code, message):
     """A company's error in one plain sentence with what to do."""
+    e = _explain(conn, status, code, message)
+    e.away = conn["kind"] != "local" and not e.asked_wrong
+    return e
+
+
+def _explain(conn, status, code, message):
     who = connections.company(conn) or "The AI"
     low = f"{code} {message}".lower()
     key_page = connections.KINDS[conn["kind"]][3]
@@ -130,8 +160,8 @@ def explain(conn, status, code, message):
                              settings=True, detail=message)
     if re.search(r"context.{0,20}(length|window)|too long|too many tokens|maximum context", low) \
             or status == 413:
-        return ProviderError("This chat got too long for this AI. Start a new chat, or pick "
-                             "another AI below.", detail=message)
+        return _asked_wrong("This chat got too long for this AI. Start a new chat, or pick "
+                            "another AI below.", message)
     if status == 404:
         return ProviderError(f"{who} doesn't offer this model to you. Pick another one below.",
                              detail=message)
@@ -143,7 +173,14 @@ def explain(conn, status, code, message):
     if status >= 500:
         return ProviderError(f"{who} has a problem right now. Try again in a few minutes.",
                              detail=message)
-    return ProviderError(f"{who} couldn't answer that: {message or status}", detail=message)
+    return _asked_wrong(f"{who} couldn't answer that: {message or status}", message)
+
+
+def _asked_wrong(text, detail):
+    """The company is fine: it's this question it can't take."""
+    e = ProviderError(text, detail=detail)
+    e.asked_wrong = True
+    return e
 
 
 def _wrap(conn, fn):
@@ -154,14 +191,14 @@ def _wrap(conn, fn):
         code, message, _ = _details(e.read().decode("utf-8", "replace"))
         raise explain(conn, e.code, code, message) from e
     except chatgpt.SignInError as e:
-        raise ProviderError(str(e), settings=True) from e
+        raise ProviderError(str(e), settings=True, away=True) from e
     except ollama.OllamaError as e:
         raise ProviderError(str(e)) from e
     except (OSError, ValueError, KeyError) as e:
         who = connections.company(conn)
         raise ProviderError(f"Lost the connection to {who}. Check the internet and try again."
                             if who else "The AI on this computer stopped answering. Try again.",
-                            detail=str(e)) from e
+                            detail=str(e), away=bool(who)) from e
 
 
 # --- the models a connection offers -------------------------------------------------------------

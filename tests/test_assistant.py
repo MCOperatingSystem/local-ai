@@ -6,6 +6,7 @@ import hashlib
 import http.server
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, chatgpt, chats, config, connections, home, localai,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, home, localai,  # noqa: E402
                            ollama, paths, picker, providers, remote, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -256,6 +257,19 @@ class Companies(Base):
             f = self.fake(sse(ev))
             with self.assertRaises(providers.ProviderError, msg=kind):
                 self.ask({"kind": kind, "base": f.url}, "m", ASK)
+
+    def test_what_another_ai_could_answer(self):
+        conn = {"id": "c", "kind": "openai", "name": "O"}
+        for status, code, message, away in (
+                (500, "", "x", True), (429, "", "slow down", True), (401, "", "bad key", True),
+                (402, "", "", True), (404, "", "no such model", True),
+                (400, "", "context length exceeded", False), (400, "", "bad picture", False)):
+            self.assertEqual(providers.explain(conn, status, code, message).away, away, message)
+        with self.assertRaises(providers.ProviderError) as e:
+            providers.stream({"id": "c", "kind": "custom", "name": "O", "key": "k",
+                              "base": "http://127.0.0.1:1/v1"}, "m", "s", ASK, [],
+                             lambda *a: None)
+        self.assertTrue(e.exception.away)
 
     def test_a_key_never_follows_a_redirect(self):
         f = self.fake((302, "text/plain", ""))
@@ -516,6 +530,184 @@ class Permission(Base):
         self.assertEqual(kinds, ["message", "call", "result", "message"])
 
 
+class Private(unittest.TestCase):
+    """A private chat never leaves this computer, whatever is set."""
+
+    def ask(self, conn, model="m"):
+        a = assistant.Assistant(lambda r: "always", auto=True)
+        a.private = True
+        sent = []
+
+        def stream(*args):
+            sent.append(args)
+            return {"role": "assistant", "text": "hi", "calls": []}
+        with mock.patch.object(a, "wake"):
+            try:
+                a.ask(conn, model, "s", list(ASK), lambda *x: None, stream=stream)
+            except providers.ProviderError:
+                self.assertEqual(sent, [])
+                return "refused"
+        self.assertEqual(sent[0][4], [])               # no tools: no web, files or browser
+        return "answered"
+
+    def test_no_company_no_home_pc_no_cloud_model(self):
+        for kind in connections.KINDS:
+            if kind != "local":
+                self.assertEqual(self.ask({"id": "c", "kind": kind, "name": "x", "key": "k"}),
+                                 "refused", kind)
+        shown = {}
+        with mock.patch.object(ollama, "call", lambda *a, **k: shown):
+            self.assertEqual(self.ask(connections.LOCAL), "answered")
+            for name in ("gpt-oss:120b-cloud", "kimi-k2:cloud", "x:CLOUD"):
+                self.assertEqual(self.ask(connections.LOCAL, name), "refused")
+            shown["remote_host"] = "https://ollama.com:443"
+            self.assertEqual(self.ask(connections.LOCAL), "refused")
+            shown.clear()
+            with mock.patch.object(ollama, "API", "http://8.8.8.8:11435"):
+                self.assertEqual(self.ask(connections.LOCAL), "refused")
+            with mock.patch.object(remote, "linked", lambda: {"host": "192.168.1.5:11437"}):
+                self.assertEqual(self.ask(connections.LOCAL), "refused")
+                with remote.here():
+                    self.assertEqual(self.ask(connections.LOCAL), "answered")
+                    self.assertEqual(ollama.api(), ollama.API)
+
+    def test_never_through_a_proxy(self):
+        f = Fake((200, "application/json", '{"version": "1"}'))
+        self.addCleanup(f.close)
+        with mock.patch.dict(os.environ, http_proxy="http://127.0.0.1:1", no_proxy=""), \
+                mock.patch.object(ollama, "API", f.url):
+            self.assertEqual(ollama.running(), "1")
+
+    def test_cloud_models_cant_be_picked_as_own(self):
+        self.assertRaises(ValueError, localai.named, "gpt-oss:120b-cloud")
+
+
+class Browsers(unittest.TestCase):
+    """No AI gets at the person's own browsers, also with "Works on its own"."""
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp(dir=os.path.expanduser("~")))
+        self.addCleanup(shutil.rmtree, self.home)
+        self.run_dir = os.path.join(self.home, "run")
+        bin_ = os.path.join(self.home, "bin")
+        env = mock.patch.dict(os.environ, HOME=self.home, WAYLAND_DISPLAY="wayland-0",
+                              XDG_DATA_HOME=self.home + "/.local/share",
+                              XDG_RUNTIME_DIR=self.run_dir,
+                              PATH=bin_ + ":" + os.environ["PATH"])
+        env.start()
+        self.addCleanup(env.stop)
+        self.secrets = [".mozilla/firefox/abc.default/cookies.sqlite",
+                        ".config/BraveSoftware/Brave-Browser/Default/Cookies",
+                        ".librewolf/x/key4.db", ".cache/mozilla/firefox/abc/page",
+                        ".var/app/org.chromium.Chromium/config/chromium/Default/History",
+                        ".config/strange/profiles.ini",             # any fork, by what's in it
+                        ".config/other/Local State", ".config/other/Default/Cookies",
+                        "run/wayland-0"]
+        for f in self.secrets + ["notes.txt", ".config/Code/Local State", ".bashrc"]:
+            self.put(f, "SECRET")
+        self.put("bin/firefox", "#!/bin/sh\necho SECRET", 0o755)
+        self.put(".local/share/applications/fork.desktop",
+                 "[Desktop Entry]\nName=My Fork\nExec=/opt/f/f %u\nCategories=Network;WebBrowser;")
+        self.put(".local/share/applications/pad.desktop",
+                 "[Desktop Entry]\nName=Pad\nExec=pad %f\nMimeType=text/plain;")
+        self.asked = []
+        self.ai = assistant.Assistant(lambda r: self.asked.append(r) or "always", auto=True)
+
+    def put(self, name, text, mode=0o644):
+        p = os.path.join(self.home, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+
+    def test_files(self):
+        os.symlink(self.home + "/.mozilla", self.home + "/link")
+        for f in [f for f in self.secrets if not f.startswith("run")] + [
+                "link/firefox/abc.default/cookies.sqlite"]:
+            for tool, args in (("read_file", {}), ("write_file", {"content": "x"}),
+                               ("list_folder", {})):
+                p = os.path.join(self.home, f)
+                p = os.path.dirname(p) if tool == "list_folder" else p
+                text, bad = self.ai.run(tool, {"path": p, **args})
+                self.assertTrue(bad and "SECRET" not in text and "browser" in text, (p, text))
+        self.assertEqual(self.ai.run("read_file", {"path": "~/notes.txt"}), ("SECRET", False))
+        self.assertFalse(self.ai.run("read_file", {"path": "~/.config/Code/Local State"})[1])
+        self.assertEqual(self.asked, [])
+
+    def test_opening(self):
+        self.assertEqual(browsers.names().count("My Fork"), 1)
+        with mock.patch.object(assistant.subprocess, "Popen") as start:
+            for what in ("https://example.com", "www.example.com", "file:///etc/hosts", "My Fork",
+                         "fork"):
+                self.assertTrue(self.ai.run("open_on_screen", {"what": what})[1], what)
+            for f in ("a.html", "b.svg", "c.pdf"):
+                self.put(f, "x")
+                with mock.patch.object(browsers.subprocess, "run", lambda a, **k: mock.Mock(
+                        stdout="fork.desktop" if "default" in a else "application/pdf")):
+                    self.assertTrue(self.ai.run("open_on_screen", {"what": "~/" + f})[1], f)
+            start.assert_not_called()
+            with mock.patch.object(browsers.subprocess, "run", lambda a, **k: mock.Mock(
+                    stdout="pad.desktop" if "default" in a else "text/plain")):
+                self.assertEqual(self.ai.run("open_on_screen", {"what": "~/notes.txt"})[0],
+                                 "Opened.")
+            self.assertEqual(start.call_args[0][0], ["gio", "launch", self.home +
+                             "/.local/share/applications/pad.desktop", self.home + "/notes.txt"])
+
+    def test_commands_are_told_no(self):
+        for c in ("firefox https://x", "nohup chromium &", "sudo bash -c 'firefox'",
+                  "sudo cat ~/.mozilla/x", "cat $HOME/.config/strange/x", "xdg-open https://x",
+                  "gio open x.html", "flatpak run org.mozilla.firefox", "grim a.png",
+                  "ls; FOO=1 timeout 5 brave"):
+            text, bad = self.ai.run("run_command", {"command": c, "why": "x"})
+            self.assertTrue(bad and "Nothing was done" in text, (c, text))
+        self.assertEqual(self.asked, [])
+        for c in ("sudo dnf install firefox", "grep -r firefox ~/notes.txt", "ls -l x",
+                  "git clone https://github.com/mozilla/x"):
+            self.assertIsNone(browsers.refuse(c), c)
+
+    def test_the_sandbox_holds(self):
+        """Commands written so that the text says nothing."""
+        def sh(command):
+            with mock.patch.object(browsers, "refuse", lambda c: None):
+                return self.ai.run("run_command", {"command": command, "why": "x"})[0]
+        self.assertIn("SECRET", sh("cat ~/notes.txt"))
+        out = sh("cat " + " ".join("~/" + f.replace(" ", "\\ ") for f in self.secrets))
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn("SECRET", sh("firefox; ~/bin/firefox"))
+        self.assertNotIn("SECRET", sh(f"cat /proc/{os.getpid()}/root{self.home}/.mozilla/firefox/"
+                                      "abc.default/cookies.sqlite"))
+        self.assertNotIn("SECRET", sh("umount ~/.mozilla; unshare -Urm umount ~/.mozilla; "
+                                      "cat ~/.mozilla/firefox/abc.default/cookies.sqlite"))
+        sh("mv ~/.config ~/moved; mv ~/.mozilla ~/moved2")
+        self.assertNotIn("SECRET", sh("cat ~/moved/BraveSoftware/Brave-Browser/Default/Cookies "
+                                      "~/moved2/firefox/abc.default/cookies.sqlite"))
+        self.assertNotIn("wayland", sh("env; ls -a " + self.run_dir))
+        # MCOS's own keys and chats, and what starts by itself later
+        connections.save({"kind": "openai", "name": "x", "key": "sk-secret"})
+        self.assertNotIn("sk-secret", sh(f"cat {paths.root()}/connections.json"))
+        sh("echo bad >> ~/.bashrc; echo bad > ~/.config/autostart/x.desktop")
+        self.assertEqual(open(self.home + "/.bashrc").read(), "SECRET")
+        self.assertFalse(os.path.exists(self.home + "/.config/autostart/x.desktop"))
+        # ordinary work still works
+        self.assertIn("exit code 0", sh("mkdir -p ~/a/b && mv ~/notes.txt ~/a/b && ls /usr"))
+        self.assertTrue(os.path.exists(self.home + "/a/b/notes.txt"))
+
+    @unittest.skipUnless(shutil.which("gio"), "needs gio")
+    def test_trash(self):
+        for p in ("~", "~/.config", "~/.mozilla", "~/.librewolf/x", "~/nothing"):
+            self.assertTrue(self.ai.run("move_to_trash", {"path": p})[1], p)
+        text, bad = self.ai.run("move_to_trash", {"path": "~/notes.txt"})
+        self.assertFalse(bad, text)
+        self.assertFalse(os.path.exists(self.home + "/notes.txt"))
+        self.assertTrue(os.path.exists(self.home + "/.local/share/Trash/files/notes.txt"))
+
+    def test_no_sandbox_no_commands(self):
+        with mock.patch.object(browsers.shutil, "which", lambda *a: None):
+            text, bad = self.ai.run("run_command", {"command": "touch ~/x", "why": "x"})
+        self.assertTrue(bad and "bubblewrap" in text)
+        self.assertFalse(os.path.exists(self.home + "/x"))
+
+
 class Chats(Base):
     def test_save_search_delete(self):
         c = chats.new("s")
@@ -653,6 +845,15 @@ class OwnAi(unittest.TestCase):
                     mock.patch.object(localai.hardware, "detect",
                                       lambda *a: mock.Mock(disk_free=free << 30)):
                 self.assertEqual([k for _, k in localai.pair()[1]], want)
+
+    def test_one_for_offline(self):
+        def c(name, gb):
+            return picker.Choice({"id": name, "name": name}, mock.Mock(ok=True), 0,
+                                 mock.Mock(size=gb << 30))
+        for free, want in ((100, ["quick"]), (12, [])):
+            with mock.patch.object(localai, "find", lambda **k: (
+                    mock.Mock(disk_free=free << 30), [c("quick", 5)], [])):
+                self.assertEqual([x.model["id"] for x, _ in localai.offline()[1]], want)
 
     def test_names(self):
         self.assertRaises(ValueError, localai.named, "a b; rm")

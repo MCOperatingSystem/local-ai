@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import types
+from unittest import mock
 
 HOME = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = os.path.join(HOME, "own")
@@ -21,9 +22,9 @@ SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 import PyQt6.QtWebEngineWidgets  # noqa: E402,F401
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton  # noqa: E402
 
-from mcos_local_ai import (cards, chats, connections, home, localai,  # noqa: E402
+from mcos_local_ai import (cards, chats, connect, connections, home, localai,  # noqa: E402
                            ollama, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
@@ -72,6 +73,8 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/pull":
             self.have.add(body["model"])
             return self.out({"completed": 5, "total": 10}, {"status": "success"})
+        if self.path == "/api/show":
+            return self.out({"details": {}})
         self.asked.append(body)
         self.out({"message": {"content": "Hi from " + body["model"]}}, {"done": True})
 
@@ -154,6 +157,7 @@ def choice(name, speed):
 
 
 localai.pair = lambda: (None, [(choice("rabbit", 50), "fast"), (choice("owl", 9), "smart")])
+localai.offline = lambda: (None, [(choice("rabbit", 50), "fast")])
 localai.find = lambda use="chat": (None, [choice("owl", 9)], [])
 
 app = QApplication([sys.argv[0]])
@@ -195,26 +199,44 @@ def allow(win, which=0):
 
 w = ui.Window()
 w.show()
-assert w.stack.currentWidget() is w.chat_page and w.starter.isVisible(), "no menus at the start"
-write(w, "hello")
-assert w.composer.box.toPlainText() == "hello" and w.worker is None
+first = w.stack.currentWidget()
+assert isinstance(first, connect.WelcomePage) and not w.side.isVisible(), "the choice comes first"
+assert first.plan_btn.text().startswith("Use my ChatGPT plan") and not w.setup.job
 shot(w, "0-first-start")
+first.key_btn.click()
+assert first.keys.isVisible() and not first.options.isVisible()
+shot(w, "0-key")
+first.cancel()
+with mock.patch.object(connect.chatgpt, "sign_in", side_effect=RuntimeError("no luck")):
+    first.plan_btn.click()
+    assert first.signing.isVisible()
+    until(lambda: first.note.text())
+assert first.note.text() == "no luck" and first.options.isVisible()
 w.open_settings()
 assert not w.findChildren(cards.LocalCard)[0].findChildren(ui.QLineEdit), "advanced is off"
 shot(w, "1-settings")
 s = w.stack.currentWidget()
+assert s.findChildren(cards.BrowsersCard)
+w.new_chat()
+first = w.stack.currentWidget()
+assert isinstance(first, connect.WelcomePage)
+first.go("key")
+s = first.form
 s.kind.setCurrentIndex(s.kind.findData("custom"))
 s.name.setText("Test AI")
 s.base.setText("http://8.8.8.8/v1")
 s.connect_key()
-assert "encrypted" in s.note.text()
+assert "encrypted" in first.note.text()
 s.base.setText(WEB + "/v1")
 s.key.setText("k")
 s.connect_key()
-until(lambda: connections.saved())
-until(lambda: w.choice)
+until(lambda: w.stack.currentWidget() is w.chat_page)
+assert w.choice[1] == "smart-1" and w.side.isVisible()
+# an own AI for offline use comes along by itself, and doesn't take over
+until(lambda: w.setup.job is None)
+assert not w.setup.error, w.setup.error
+assert [n for _, n, _ in connections.local_models()] == ["Quick: Rabbit"]
 assert w.choice[1] == "smart-1"
-w.new_chat()
 shot(w, "2-new-chat")
 
 write(w, "Plan my Saturday and save the shopping list")
@@ -247,6 +269,18 @@ w.search.setText("hobbit")
 w._open_item(w.list.item(0))
 assert w.chat["id"] == saved and len(w.chat["messages"]) == n
 w.search.clear()
+
+# no internet: the own AI answers, and says so
+w.new_chat()
+conn = connections.saved()[0]
+connections.save({**conn, "base": "http://127.0.0.1:1/v1"})
+write(w, "are you there?")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Hi from rabbit:1b", w.chat["messages"]
+assert any("Rabbit on this PC answers" in x.text() for x in w.talk.findChildren(QLabel))
+assert w.choice[1] == "smart-1", "the next question tries the online one again"
+shot(w, "3-offline")
+connections.save(conn)
 
 # one click gets a quick and a smart AI, and both can be picked
 w.setup.start()
@@ -304,15 +338,27 @@ page.address.setText(f"127.0.0.1:{host.port}")
 page.connect_home()
 until(lambda: remote.active() or page.note.text())
 assert remote.active(), page.note.text()
-until(lambda: w.stack.currentWidget() is w.chat_page)
+until(lambda: w.stack.currentWidget() is not page)
 assert w.home_btn.isChecked() and w.choice is None, "nothing is set up there yet"
 shot(w, "9-home-start")
-w.starter.local.click()
+assert isinstance(w.stack.currentWidget(), connect.WelcomePage)
+w.stack.currentWidget().local.click()
 until(lambda: w.setup.job is None)
 assert w.choice == ("local", "owl:1b")
 write(w, "hello home")
 until(lambda: w.worker is None)
 assert w.chat["messages"][-1]["text"] == "Hi from owl:1b", w.chat["messages"]
+# a private chat stays on this computer, also now
+with mock.patch.object(home, "open_url", side_effect=AssertionError("left this computer")):
+    w.open_private()
+    page = w.stack.currentWidget()
+    page.old.setText("correct horse")
+    page.open()
+    write(w, "still here?")
+    until(lambda: w.worker is None)
+    assert w.chat["messages"][-1]["text"] == "Hi from owl:1b", w.chat["messages"]
+    assert "this PC" in w.foot.text()
+w.new_chat()
 w.set_home(False)
 assert w.here_btn.isChecked() and not remote.active() and w.choice[0] == "local"
 w.open_settings()

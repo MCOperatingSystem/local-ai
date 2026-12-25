@@ -14,15 +14,15 @@ import time
 from PyQt6.QtCore import (QBuffer, QEvent, QIODevice, QSize, Qt, QThread, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QFont, QFontDatabase, QIcon, QImage, QKeySequence,
                          QShortcut, QTextBlockFormat, QTextCursor, QTextDocument, QTextOption)
-from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout,
+from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
                              QInputDialog, QLineEdit, QListWidget, QListWidgetItem,
                              QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QSplitter, QStackedWidget, QTextBrowser,
                              QToolButton, QVBoxLayout, QWidget)
 
 from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, hardware, home,
                ollama, paths, providers, remote, support, vm)
-from .cards import (HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, Setup, Starter,
-                    place)
+from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, Setup, place
+from .connect import KeyForm, WelcomePage, load_models, sign_in
 from .widgets import (NAME, WIDTH, Page, background, box, btn, clear, lab, later, open_link, row,
                       tool)
 
@@ -252,6 +252,7 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "find_files": ("Look for files", "name"), "read_file": ("Read a file", "path"),
          "write_file": ("Write a file", "path"), "edit_file": ("Change a file", "path"),
          "run_command": ("Run a command", "why"),
+         "move_to_trash": ("Move to the trash", "path"),
          "open_on_screen": ("Open on your screen", "what"),
          "browser_open": ("Open in the browser", "url"),
          "browser_read": ("Read the page in the browser", ""),
@@ -576,6 +577,7 @@ class Worker(QThread):
     def __init__(self, chat, choice, auto, allowed, browser):
         super().__init__()
         self.chat, self.choice, self.stopped = chat, choice, False
+        self.messages = chat["messages"]
         self._answer, self._ready = None, threading.Event()
         self.brain = assistant.Assistant(self.approve, browser, auto, lambda: self.stopped)
         self.brain.allowed = allowed
@@ -597,21 +599,49 @@ class Worker(QThread):
         self._ready.set()
 
     def run(self):
-        cid, model = self.choice
+        if self.chat.get("vault"):        # never anywhere but on this computer
+            with remote.here():
+                return self.answer_chat("local", self.chat["model"])
+        self.answer_chat(*self.choice)
+
+    def answer_chat(self, cid, model):
         err = None
         try:
             conn = connections.get(cid)
             if conn is None:
                 raise providers.ProviderError("That AI isn't connected any more. Pick another "
                                               "one below.", settings=True)
-            self.brain.ask(conn, model, self.chat["system"], self.chat["messages"],
-                           self.event.emit, self.chat.get("ctx") or (
-                               connections.model_context(model) if cid == "local" else None))
-            if cid == "local":
-                self.slow = on_processor(model)
+            try:
+                self.ask(conn, model)
+            except providers.ProviderError as e:
+                if self.brain.private or not e.away or not self.offline(e):
+                    raise
         except Exception as e:  # noqa: BLE001 — shown in the chat
             err = e
         self.ended.emit(err)
+
+    def ask(self, conn, model):
+        local = conn["kind"] == "local"
+        self.brain.ask(conn, model, self.chat["system"], self.messages, self.event.emit,
+                       self.chat.get("ctx") or (
+                           connections.model_context(model) if local else None))
+        if local:
+            self.slow = on_processor(model)
+
+    def offline(self, why):
+        """The online AI can't answer: the own one does. False when there's none, or it can't
+        either."""
+        have = connections.local_models()
+        if not have or self.stopped:
+            return False
+        model, name, _ = have[0]
+        self.messages[:] = providers.repair(self.messages)
+        self.event.emit("offline", (name.partition(": ")[2] or name, str(why)))
+        try:
+            self.ask(connections.LOCAL, model)
+        except providers.ProviderError:
+            return False                  # what was wrong first is what they can fix
+        return True
 
 
 # --- pages ------------------------------------------------------------------------------------------
@@ -669,37 +699,15 @@ class Settings(Page):
                                   btn("Refresh models", lambda c=c: self.refresh_models(c),
                                       "line"),
                                   btn("Remove", lambda c=c: self.remove(c), "line"), stretch=0))
-        self.kind = QComboBox()
-        for k in connections.KEY_KINDS:
-            self.kind.addItem(connections.KINDS[k][0], k)
-        self.kind.currentIndexChanged.connect(self.kind_changed)
-        self.get_key = btn("", lambda: open_link(connections.KINDS[self.kind.currentData()][3]),
-                           "line")
-        lay.addLayout(row(self.kind, self.get_key))
-        self.name, self.base, self.key = QLineEdit(), QLineEdit(), QLineEdit()
-        self.name.setPlaceholderText("Name")
-        self.base.setPlaceholderText("Its OpenAI-compatible address, e.g. https://api.example.com/v1")
-        self.key.setPlaceholderText("Paste the API key here")
-        self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.returnPressed.connect(self.connect_key)
-        lay.addWidget(self.name)
-        lay.addWidget(self.base)
-        self.add = btn("Connect", self.connect_key, "main")
-        lay.addLayout(row(self.key, self.add, stretch=0))
+        self.form = KeyForm(self.win, self, self.say, self.connected)
+        lay.addWidget(self.form)
         self.lay.addWidget(f)
         self.lay.addWidget(HomeCard(self.win))
+        self.lay.addWidget(BrowsersCard())
         self.lay.addWidget(MinecraftCard(self))
         self.note = lab("", "soft")
         self.lay.addWidget(self.note)
         self.lay.addStretch(1)
-        self.kind_changed()
-
-    def kind_changed(self):
-        k = self.kind.currentData()
-        self.name.setVisible(k == "custom")
-        self.base.setVisible(k == "custom")
-        self.get_key.setVisible(k != "custom")
-        self.get_key.setText(f"Get a key from {connections.KINDS[k][4]}")
 
     def say(self, text, bad=False):
         self.note.setObjectName("bad" if bad else "soft")
@@ -707,80 +715,30 @@ class Settings(Page):
         self.note.setText(text)
         later(0, self, lambda: self.ensureWidgetVisible(self.note))
 
-    def _models(self, conn, then):
-        """Loads the connection's models (which also checks it works), then saves it."""
-        def done(models):
-            saved = connections.save({**(connections.get(conn.get("id")) or conn),
-                                      "models": models})
-            if self.win.choice is None or connections.get(self.win.choice[0]) is None:
-                self.win.pick_model(saved["id"], models[0]["id"])
-            self.fill()
-            self.win.connections_changed()
-            then(saved)
-
-        def failed(why):
-            for b in (self.add, getattr(self, "sign", None)):
-                if b is not None:
-                    b.setEnabled(True)
-            self.say(why, True)
-        background(lambda w: providers.list_models(conn), done, failed)
-
-    def connect_key(self):
-        k, key = self.kind.currentData(), self.key.text().strip()
-        conn = {"kind": k, "name": connections.KINDS[k][0], "key": key}
-        if k == "custom":
-            try:
-                conn["base"] = connections.check_base(self.base.text())
-            except ValueError as e:
-                return self.say(str(e), True)
-            conn["name"] = self.name.text().strip() or re.sub(r"https?://([^/:]+).*", r"\1",
-                                                              conn["base"])
-        elif not key:
-            return self.say("Paste the key first.", True)
-        if re.search(r"\s", key) or not key.isascii():
-            return self.say("That doesn't look like a key: copy it again, without spaces.", True)
-        old = next((c for c in connections.saved() if c["kind"] == k != "custom"), None)
-        if old:
-            conn["id"] = old["id"]
-            conn = {**old, **conn}
-        self.add.setEnabled(False)
-        self.say("Checking the key…")
-
-        def done(models):
-            saved = connections.save({**conn, "models": models})
-            if self.win.choice is None:
-                self.win.pick_model(saved["id"], best(k, models))
-            self.fill()
-            self.win.connections_changed()
-            self.say(f"{saved['name']} is connected. Pick it under the message box.")
-
-        def failed(why):
-            self.add.setEnabled(True)
-            self.say(why, True)
-        background(lambda w: providers.list_models(conn), done, failed)
+    def connected(self, saved):
+        self.fill()
+        self.say(f"{saved['name']} is connected. Pick it under the message box.")
 
     def refresh_models(self, conn):
         self.say("Loading the newest models…")
-        self._models(conn, lambda c: self.say("The list of models is up to date."))
+
+        def done(_):
+            self.fill()
+            self.say("The list of models is up to date.")
+        load_models(self.win, self, conn, done, lambda why: self.say(why, True))
 
     def sign_in(self, old):
         self.sign.setEnabled(False)
         self.say("Finish signing in in your browser. This page notices by itself.")
-        self.win.signing = True
 
-        def work(w):
-            return chatgpt.sign_in(lambda url: w.progress.emit(url),
-                                   lambda: w.stop or not self.win.signing, old)
+        def done(_):
+            self.fill()
+            self.say("Signed in.")
 
         def failed(why):
             self.sign.setEnabled(True)
             self.say(why, True)
-        background(work, lambda c: self._models(c, self.welcome), failed, open_link)
-
-    def welcome(self, _):
-        self.say("Signed in.")
-        QMessageBox.information(self, NAME, "You're signed in.\n\nEligible usage in this app uses "
-                                "your ChatGPT plan. Manage usage in your ChatGPT settings.")
+        sign_in(self.win, self, old, done, failed)
 
     def sign_out(self, conn):
         def done(ok):
@@ -800,6 +758,8 @@ class Settings(Page):
             for p in config.visible():
                 if p.get("ollama_name") == model:
                     config.delete_profile(p["id"])
+            if not connections.local_models():
+                config.update(offline_ai=False)      # or it would come right back
             if not any(model in (p.get("ollama_name"), p.get("helper_ollama_name"))
                        for p in config.profiles()):
                 ollama.start()
@@ -816,13 +776,6 @@ class Settings(Page):
             connections.remove(conn["id"])
             self.fill()
             self.win.connections_changed()
-
-
-def best(kind, models):
-    """A sensible first pick from a company's list."""
-    ids = [m["id"] for m in models]
-    want = {"anthropic": ["claude-opus-5-6", "claude-sonnet-5-6"]}.get(kind, [])
-    return next((w for w in want if w in ids), ids[0])
 
 
 class Conversation(Page):
@@ -928,7 +881,10 @@ class Window(QMainWindow):
         self.auto, self.signing = False, False
         self.setup = Setup(self)
         self.setup.ready.connect(self.model_ready)
-        self.setup.changed.connect(lambda: self.chat and self.refresh())
+        self.setup.changed.connect(self.show_download)
+        self.offline_timer = QTimer(self)
+        self.offline_timer.timeout.connect(self.keep_offline)
+        self.offline_timer.start(15 * 60 * 1000)
         self.host = home.Host()
         self.host.keep()                  # shares this PC's AI at home, if that's switched on
         self.allowed, self.pending = set(), ""
@@ -981,15 +937,14 @@ class Window(QMainWindow):
         self.foot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.foot.setContentsMargins(24, 2, 24, 10)
         cl.addWidget(self.foot)
-        self.starter, self.ideas = Starter(self), self.make_ideas()
-        for w in (self.starter, self.ideas):
-            w.setMaximumWidth(WIDTH)
-            holder = QHBoxLayout()
-            holder.setContentsMargins(24, 0, 24, 0)
-            holder.addStretch(1)
-            holder.addWidget(w, 100)
-            holder.addStretch(1)
-            cl.addLayout(holder)
+        self.ideas = self.make_ideas()
+        self.ideas.setMaximumWidth(WIDTH)
+        holder = QHBoxLayout()
+        holder.setContentsMargins(24, 0, 24, 0)
+        holder.addStretch(1)
+        holder.addWidget(self.ideas, 100)
+        holder.addStretch(1)
+        cl.addLayout(holder)
         cl.addWidget(self.low_space, 4)
         self.stack.addWidget(self.chat_page)
 
@@ -1009,6 +964,7 @@ class Window(QMainWindow):
             self.side.setEnabled(False)
             return
         self.new_chat()
+        self.keep_offline()
 
     # --- the side -------------------------------------------------------------------------------
 
@@ -1058,6 +1014,10 @@ class Window(QMainWindow):
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.chat_menu)
         lay.addWidget(self.list, 1)
+        self.down_btn = btn("", self.open_settings, "nav", "An AI is downloading to "
+                            "this PC. Click to see it or stop it.")
+        self.down_btn.hide()
+        lay.addWidget(self.down_btn)
         self.set_btn = btn("Settings", self.open_settings, "nav")
         self.set_btn.setCheckable(True)
         lay.addWidget(self.set_btn)
@@ -1160,8 +1120,11 @@ class Window(QMainWindow):
             old.deleteLater()
         self.private_btn.setChecked(isinstance(w, PrivatePage) or self.private())
         self.set_btn.setChecked(isinstance(w, Settings))
-        if not isinstance(w, Settings):
+        if not isinstance(w, (Settings, WelcomePage)):
             self.signing = False
+        # nothing to go to yet on the very first screen
+        self.side.setVisible(not isinstance(w, WelcomePage) or bool(remote.active())
+                             or bool(chats.listing()))
         self.fill_chats()
 
     def _page(self, w):
@@ -1174,8 +1137,37 @@ class Window(QMainWindow):
     def back_to_chat(self):
         if self.chat is None:
             return self.new_chat()
-        self.show_page(self.chat_page)
+        self.show_chat()
         self.refresh()
+
+    def show_chat(self):
+        """The chat, or the choice of an AI while there's none to talk to."""
+        if self.choice is None and not self.private() and not self.chat["messages"]:
+            return self._page(WelcomePage(self))
+        self.show_page(self.chat_page)
+
+    # --- an AI for when the online one can't answer -----------------------------------------------
+
+    def keep_offline(self):
+        """Whoever uses an online AI also gets a quick one on this computer, by itself. Not when
+        they stopped or removed it."""
+        if self.choice is None or self.choice[0] == "local" or remote.active() or \
+                self.setup.job or self.setup.hopeless or \
+                config.load().get("offline_ai") is False:
+            return
+        have = connections.local_models()
+        if have:
+            config.touch_model(have[0][0])       # so it isn't cleaned up as unused
+        else:
+            self.setup.start(offline=True)
+
+    def show_download(self):
+        s = self.setup
+        self.down_btn.setVisible(s.job is not None)
+        self.down_btn.setText(("⬇  AI for offline use" if s.offline else "⬇  Downloading an AI")
+                              + ("…" if s.part is None else f": {s.part:.0%}"))
+        if self.chat:
+            self.refresh()
 
     # --- where the own AI runs ------------------------------------------------------------------
 
@@ -1212,7 +1204,9 @@ class Window(QMainWindow):
         if self.choice is None or (empty and self.choice[0] == "local"):
             self.pick_model("local", profile["ollama_name"])
         page = self.stack.currentWidget()
-        if isinstance(page, Settings):
+        if isinstance(page, WelcomePage):
+            self.back_to_chat()
+        elif isinstance(page, Settings):
             page.fill()
             page.say(f"{profile['model_label']} is ready.")
 
@@ -1296,6 +1290,7 @@ class Window(QMainWindow):
         if self.choice and self.choice not in [(c["id"], m) for c, m, _ in connections.choices()]:
             self.choice = connections.default_choice()
         self.refresh()
+        self.keep_offline()
 
     def pick_model(self, cid, model):
         self.choice = (cid, model)
@@ -1310,10 +1305,7 @@ class Window(QMainWindow):
         self.talk.setVisible(not empty)
         private = self.private()
         self.lockbar.setVisible(private)
-        start = self.choice is None or self.setup.job is not None or bool(self.setup.error)
-        self.starter.setVisible(empty and not private and start)
-        self.starter.refresh()
-        self.ideas.setVisible(empty and not private and not start)
+        self.ideas.setVisible(empty and not private)
         away = bool(remote.active())
         self.home_btn.setChecked(away or isinstance(self.stack.currentWidget(), HomePage))
         self.here_btn.setChecked(not self.home_btn.isChecked())
@@ -1324,7 +1316,7 @@ class Window(QMainWindow):
         who = connections.company(conn) if conn else ""
         self.foot.setText(
             "" if not conn else f"What you write is sent to {who}. AI can make mistakes."
-            if who else f"This AI runs on {place()}. AI can make mistakes."
+            if who else f"This AI runs on {'this PC' if private else place()}. AI can make mistakes."
             + (" It's slow because it runs on the processor: check the graphics card's driver."
                if self.slow else ""))
 
@@ -1351,23 +1343,18 @@ class Window(QMainWindow):
         self.chat, self.allowed, self.auto = chat, set(), False
         if self.panel:
             self.close_browser()
-        self.starter.title.setObjectName("soft")
-        self.starter.title.style().polish(self.starter.title)
         hour = time.localtime().tm_hour
         part = "morning" if 5 <= hour < 12 else "afternoon" if 12 <= hour < 18 else "evening"
         self.hello.setText("What's on your mind?" if chat.get("vault") else
                            f"Good {part}, {person()}")
         self.talk.show_chat(chat)
-        self.show_page(self.chat_page)
+        self.show_chat()
         self.refresh()
         self.composer.box.setFocus()
 
     def send(self, text, files):
         if self.choice is None and not self.private():
-            if self.setup.job is None:
-                self.starter.local.setFocus()
-            self.starter.title.setObjectName("bad")
-            self.starter.title.style().polish(self.starter.title)
+            self._page(WelcomePage(self))
             return False
         m = {"role": "user", "text": text, "files": list(files)}
         if not self.chat["title"]:
@@ -1385,7 +1372,7 @@ class Window(QMainWindow):
         if self.worker or not msgs:
             return
         if self.choice is None and not self.private():
-            return self.open_settings()
+            return self._page(WelcomePage(self))
         if msgs[-1]["role"] == "assistant":
             while msgs and msgs[-1]["role"] != "user":
                 msgs.pop()
@@ -1442,6 +1429,19 @@ class Window(QMainWindow):
                 self.end_thinking()
                 self.live = self.talk.add(Answer())
                 self.painter.start()
+        elif kind == "offline":           # the own AI takes over: what came so far is dropped
+            self.painter.stop()
+            if self.live is not None:
+                self.live.hide()
+                self.live.deleteLater()
+            if self.step:
+                self.step.finish(False, "Stopped.")
+            self.live, self.step, self.pending = None, None, ""
+            self.end_thinking()
+            name, why = data
+            why = why.partition(". ")[0].rstrip(".") + "."
+            self.talk.add(lab(f"{why} {name} on {place()} answers this one instead.", "soft"))
+            self.start_thinking()
         elif kind == "message":
             self.end_thinking()
             if self.live is None and data["text"].strip():
