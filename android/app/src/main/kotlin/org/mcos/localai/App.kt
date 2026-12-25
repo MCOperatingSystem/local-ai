@@ -66,6 +66,8 @@ class Mcos(private val app: Application) {
     var chat by mutableStateOf(chats.fresh(day))
     var entries by mutableStateOf(chats.list())
     val adding = mutableStateListOf<Attached>()
+    /** Sent while an answer was still being written: they go one by one once it's done. */
+    val waiting = mutableStateListOf<Msg>()
     var busy by mutableStateOf(false)
     var writing by mutableStateOf("")
     var working by mutableStateOf<Call?>(null)
@@ -143,12 +145,12 @@ class Mcos(private val app: Application) {
 
     // --- chats --------------------------------------------------------------------------------------
 
-    fun newChat() { stop(); chat = chats.fresh(day); adding.clear(); problem = "" }
+    fun newChat() { stop(); chat = chats.fresh(day); adding.clear(); waiting.clear(); problem = "" }
 
     fun open(id: String) {
         if (id == chat.id) return
         stop()
-        chats.load(id)?.let { chat = it; problem = ""; adding.clear() }
+        chats.load(id)?.let { chat = it; problem = ""; adding.clear(); waiting.clear() }
     }
 
     fun find(words: String) = chats.search(words)
@@ -167,10 +169,21 @@ class Mcos(private val app: Application) {
     }
 
     fun send(text: String) {
-        if (busy || !ready) return
+        if (!busy && !ready) return
         val m = Msg("user", text.trim(), adding.toList())
         if (m.text.isEmpty() && m.files.isEmpty()) return
         adding.clear()
+        if (busy) waiting += m else say(m)
+    }
+
+    /** Stops the answer and sends this waiting one. */
+    fun sendNow(at: Int) {
+        if (!ready || at !in waiting.indices) return
+        stop()
+        say(waiting.removeAt(at))
+    }
+
+    private fun say(m: Msg) {
         keep(chat.copy(title = chat.title.ifEmpty { Chats.titleOf(m) }, messages = chat.messages + m))
         answer()
     }
@@ -219,7 +232,10 @@ class Mcos(private val app: Application) {
                 })
                 ""
             } catch (e: Stopped) { "" } catch (e: Problem) { e.message.orEmpty() } catch (e: Exception) { "Something went wrong: ${e.message ?: e}" }
-            ui { if (mine()) { busy = false; working = null; problem = why; writing = ""; stop = null } }
+            ui { if (mine()) { busy = false; working = null; problem = why; writing = ""; stop = null
+                // (after a problem or a stop they wait for the person)
+                if (why.isEmpty()) sendNow(0)
+            } }
         }
     }
 

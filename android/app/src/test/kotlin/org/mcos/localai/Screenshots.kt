@@ -112,7 +112,8 @@ echo "hello from MCOS AI"
                 Msg("assistant", "", calls = listOf(Call("web_search", mapOf("query" to "post office opening hours")))), Msg("tool", "x", name = "web_search"), Msg("assistant", answer)))
         }
         shot("chat-busy") { m.chat = m.chat.copy(messages = m.chat.messages + Msg("user", "And on Sunday?")); m.busy = true }
-        shot("chat-off") { m.busy = false; m.problem = "Lost the connection to Gaming PC. Is it on, and is the phone on the home Wi-Fi?"; m.trouble = "Gaming PC can't be reached right now." }
+        shot("chat-waiting") { m.waiting += listOf(Msg("user", "Then make it a table with the times next to each thing, please"), Msg("user", "And is the bakery open on Sunday?")) }
+        shot("chat-off") { m.busy = false; m.waiting.clear(); m.problem = "Lost the connection to Gaming PC. Is it on, and is the phone on the home Wi-Fi?"; m.trouble = "Gaming PC can't be reached right now." }
         shot("side") { m.problem = ""; m.trouble = ""; m.entries = listOf(Entry("a", "Plan my Saturday", 3), Entry("b", "Why is the sky blue?", 2), Entry("c", "A birthday poem for grandma, not too long", 1)) }
         shot("settings") {}
     }

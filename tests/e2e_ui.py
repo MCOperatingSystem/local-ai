@@ -290,7 +290,66 @@ write(w, "Is it in the library now? Look again")
 until(lambda: w.worker is None)
 n = len(w.chat["messages"])
 
+# messages sent while it answers wait their turn: they can be changed, taken out or sent at once
+def waiting():
+    return [m["text"] for m in w.waiting]
+
+
+def asked():
+    return [m["text"] for m in w.chat["messages"] if m["role"] == "user"]
+
+
 saved = w.chat["id"]
+w.new_chat()
+w.composer.set_mode(True)
+slow.clear()
+write(w, "wait for the queue")
+until(lambda: w.pending)
+assert w.composer.halt.isVisible() and not w.composer.go.isVisible()
+for text in ("first & foremost", "second", "third", "fourth"):
+    write(w, text)
+assert waiting() == ["first & foremost", "second", "third", "fourth"] and len(asked()) == 1
+w.composer.box.setPlainText("still typing")
+assert w.composer.halt.isVisible() and w.composer.go.isVisible()
+shot(w, "4-queue")
+w.composer.box.clear()
+
+
+def press(what, at):
+    QTest.mouseClick([b for b in w.composer.queue.widget().findChildren(ui.QToolButton)
+                      if b.text() == what][at], Qt.MouseButton.LeftButton)
+
+
+press("✕", 1)
+press("third", 0)
+assert w.composer.box.toPlainText() == "third" and waiting() == ["first & foremost", "fourth"]
+write(w, "third, changed")
+slow.set()
+until(lambda: w.worker is None and not w.waiting)
+assert asked() == ["wait for the queue", "first & foremost", "fourth", "third, changed"], asked()
+assert w.chat["messages"][-1]["role"] == "assistant" and w.composer.queue.isHidden()
+# a stop stops everything; what waits goes on when they say so
+slow.clear()
+write(w, "wait again")
+until(lambda: w.pending)
+write(w, "after the stop")
+write(w, "and the last")
+w.stop()
+app.processEvents()
+assert w.worker is None and waiting() == ["after the stop", "and the last"]
+press("Send now", 1)
+until(lambda: w.worker is None and not w.waiting)
+assert asked()[-3:] == ["wait again", "and the last", "after the stop"], asked()
+# another chat never gets them
+write(w, "wait once more")
+until(lambda: w.pending)
+write(w, "not for the next chat")
+w.new_chat()
+assert not w.waiting and w.worker is None and w.composer.queue.isHidden()
+slow.set()
+w._open_item(next(w.list.item(i) for i in range(w.list.count())
+                  if w.list.item(i).data(Qt.ItemDataRole.UserRole) == saved))
+w.composer.set_mode(False)
 w.new_chat()
 assert [c[0] for c in chats.listing("hobbit")] == [saved]
 w.search.setText("hobbit")
