@@ -1,10 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The person's choices: what the AI is for, and which model was picked."""
 
+import functools
 import json
 import os
+import threading
+import uuid
 
 from . import paths
+
+_lock = threading.RLock()
+
+
+def _alone(change):
+    """Reads, changes and saves in one go: a download and the window both save settings."""
+    @functools.wraps(change)
+    def run(*a, **kw):
+        with _lock:
+            return change(*a, **kw)
+    return run
 
 
 def load():
@@ -18,12 +32,13 @@ def load():
 
 def save(data):
     os.makedirs(paths.root(), exist_ok=True)
-    tmp = paths.settings() + ".tmp"
+    tmp = f"{paths.settings()}.{uuid.uuid4().hex[:8]}.tmp"       # (another process may save too)
     with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp, paths.settings())
 
 
+@_alone
 def update(**kw):
     data = load()
     data.update(kw)
@@ -31,6 +46,7 @@ def update(**kw):
     return data
 
 
+@_alone
 def remember_model(name):
     """Models Local AI downloaded (removed again on uninstall if the person wants)."""
     data = load()
@@ -102,6 +118,7 @@ def game_profile():
     return next((p for p in profiles() if p.get("use") == "game"), None) or active()
 
 
+@_alone
 def save_profile(fields, pid=None):
     """Updates profile pid, or adds a new one; it becomes the active profile."""
     data = _migrate(load())
@@ -124,6 +141,7 @@ def save_profile(fields, pid=None):
     return p
 
 
+@_alone
 def set_active(pid):
     data = _migrate(load())
     if any(p["id"] == pid for p in data["profiles"]):
@@ -131,6 +149,7 @@ def set_active(pid):
         save(data)
 
 
+@_alone
 def delete_profile(pid):
     data = _migrate(load())
     data["profiles"] = [p for p in data["profiles"] if p["id"] != pid]
@@ -167,6 +186,7 @@ def save_chat(pid, messages, shown):
 
 # --- when each downloaded model was last used (for the disk cleanup) -------------------------
 
+@_alone
 def touch_model(*names):
     import time
     data = load()

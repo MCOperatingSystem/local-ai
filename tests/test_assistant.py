@@ -1066,6 +1066,24 @@ def offline_copy(test, content="fine"):
     return copy
 
 
+class Settings(unittest.TestCase):
+    def test_saving_from_several_threads_loses_nothing(self):
+        failed = []
+
+        def save(n):
+            try:
+                for i in range(40):
+                    config.update(**{f"k{n}_{i}": i})
+            except OSError as e:
+                failed.append(e)
+        with mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": tempfile.mkdtemp()}):
+            ts = [threading.Thread(target=save, args=(n,)) for n in range(6)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            self.assertEqual((failed, len(config.load())), ([], 240))
+            self.assertEqual(os.listdir(paths.root()), ["settings.json"])
+
+
 class Knowledge(unittest.TestCase):
     """The offline Wikipedia and the country facts."""
 
