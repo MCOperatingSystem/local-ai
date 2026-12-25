@@ -115,7 +115,7 @@ def _download(url, dest, progress):
             done += len(chunk)
             if total and time.time() - last > 0.5:
                 last = time.time()
-                progress(f"Downloading the AI runner (Ollama)… {done * 100 // total}%")
+                progress(f"Downloading the AI runner… {done * 100 // total}%")
 
 
 def _extract(archive, dest):

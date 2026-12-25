@@ -4,14 +4,17 @@ what needs the person's yes, and saved chats. No internet and no keys needed."""
 
 import hashlib
 import http.server
+import io
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 from unittest import mock
@@ -385,6 +388,62 @@ class ChatGptPlan(Base):
                 self.assertRaises(chatgpt.SignInError):
             chatgpt.access_token(conn["id"])
         self.assertTrue(connections.get(conn["id"])["signed_out"])
+
+
+    def finish(self, answers, idle=False):
+        """Signs in while OpenAI's token page gives these answers. Returns the ids it asked
+        the browser with."""
+        asked, sent = [], []
+
+        def fake_json(url, form=None):
+            if url == chatgpt.DISCOVERY:
+                return {"jwks_uri": "jwks"}
+            if url == "jwks":
+                return self.jwks
+            sent.append(form["client_id"])
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return {"access_token": "A1", "refresh_token": "R1", "scope": chatgpt.SCOPES,
+                    "id_token": self.token(nonce=asked[-1]["nonce"])}
+
+        def browser(url):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+            asked.append(q)
+
+            def visit():
+                if idle:           # like browsers do: a connection with nothing on it
+                    self.addCleanup(socket.create_connection(("127.0.0.1", chatgpt.PORT)).close)
+                    time.sleep(0.7)
+                back = {"code": "C", "state": q["state"]}
+                if q["client_id"] == chatgpt.NEW_CLIENT:
+                    back["client_id"] = "app_1"
+                urllib.request.urlopen(q["redirect_uri"] + "?" + urllib.parse.urlencode(back),
+                                       timeout=5).read()
+            threading.Thread(target=visit, daemon=True).start()
+        with mock.patch.object(chatgpt, "_json", fake_json), \
+                mock.patch.object(chatgpt, "WAIT", 5):
+            chatgpt.sign_in(browser)
+        self.assertEqual(set(sent), {"app_1"})
+        return [q["client_id"] for q in asked]
+
+    def refusal(self, code, body):
+        return urllib.error.HTTPError(chatgpt.TOKEN, code, "", {}, io.BytesIO(body))
+
+    def test_an_idle_browser_connection_doesnt_block_it(self):
+        self.assertEqual(self.finish([None], idle=True), [chatgpt.NEW_CLIENT])
+
+    def test_a_refused_first_code_is_asked_again_once(self):
+        no = lambda: self.refusal(400, b'{"error": "invalid_grant"}')  # noqa: E731
+        self.assertEqual(self.finish([no(), None]), [chatgpt.NEW_CLIENT, "app_1"])
+        with self.assertRaisesRegex(chatgpt.SignInError, "400 invalid_grant"):
+            self.finish([no(), no()])
+
+    def test_a_refusal_isnt_called_no_internet(self):
+        with self.assertRaisesRegex(chatgpt.SignInError, r"refused .*\(403\)"):
+            self.finish([self.refusal(403, b"<html>")])
+        with self.assertRaisesRegex(chatgpt.SignInError, "Check the internet"):
+            self.finish([urllib.error.URLError("no route")])
 
 
 class Permission(Base):

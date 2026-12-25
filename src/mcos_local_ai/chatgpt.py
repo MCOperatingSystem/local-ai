@@ -110,7 +110,7 @@ def authorize_url(client_id, host, state, nonce, verifier, redirect, id_token=No
 
 PAGE = ("<!doctype html><meta charset=utf-8><title>MCOS</title><body style='font:18px sans-serif;"
         "text-align:center;padding-top:20vh;background:#f7faf5;color:#1e2a22'><h2>%s</h2>"
-        "<p>You can close this tab and go back to MCOS.</p>")
+        "<p>%s</p>")
 
 
 def _callback_server(state, box):
@@ -121,7 +121,10 @@ def _callback_server(state, box):
             if u.path != "/auth/callback" or not hmac.compare_digest(q.get("state", ""), state):
                 return self.send_error(404)
             box.update(q)
-            body = (PAGE % ("You're signed in" if q.get("code") else "Sign-in stopped")).encode()
+            body = (PAGE % (("Almost done", "Go back to MCOS, it finishes the sign-in. If "
+                             "ChatGPT asks once more, allow it again.") if q.get("code") else
+                            ("Sign-in stopped", "You can close this tab and go back to "
+                             "MCOS."))).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -131,13 +134,22 @@ def _callback_server(state, box):
         def log_message(self, *a):
             pass          # the address holds the one-time code
 
-    return http.server.HTTPServer(("127.0.0.1", PORT), Handler)
+    # threads: browsers also open connections they send nothing on, and those mustn't block it
+    return http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
 
 
-def sign_in(open_browser, cancelled=lambda: False, old=None):
-    """The whole sign-in. Returns the saved connection. old: signs an existing one in again."""
+def _refused(e, what):
+    """OpenAI's own reason in the message, so a problem can be told apart from no internet."""
+    if isinstance(e, urllib.error.HTTPError):
+        why = _code(e)
+        return SignInError(f"ChatGPT refused {what} ({e.code}{f' {why}' if why else ''}).")
+    return SignInError(f"MCOS couldn't reach ChatGPT for {what}. Check the internet and try "
+                       f"again. ({getattr(e, 'reason', None) or e or type(e).__name__})")
+
+
+def _ask(open_browser, cancelled, client, id_token):
+    """One visit to OpenAI's page. Returns the client id, the code and what belongs to it."""
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
-    client = (old or {}).get("client_id") or NEW_CLIENT
     box = {}
     try:
         srv = _callback_server(state, box)
@@ -148,7 +160,7 @@ def sign_in(open_browser, cancelled=lambda: False, old=None):
     try:
         srv.timeout = 0.5
         open_browser(authorize_url(client, connections.host_id(), state, nonce, verifier,
-                                   redirect, (old or {}).get("id_token")))
+                                   redirect, id_token))
         end = time.monotonic() + WAIT
         while not box:
             if cancelled():
@@ -162,18 +174,38 @@ def sign_in(open_browser, cancelled=lambda: False, old=None):
     if box.get("error") == "access_denied":
         raise Cancelled("You didn't allow it, so nothing was connected.")
     if not box.get("code"):
-        raise SignInError("ChatGPT's sign-in page reported a problem. Try again.")
-    client = box.get("client_id") or client
-    if client == NEW_CLIENT:
+        raise SignInError("ChatGPT's sign-in page reported a problem "
+                          f"({box.get('error') or 'no code'}). Try again.")
+    issued = box.get("client_id") or client
+    if issued == NEW_CLIENT:
         raise SignInError("ChatGPT didn't finish registering MCOS. Try again.")
-    try:
-        tok = _json(TOKEN, {"grant_type": "authorization_code", "client_id": client,
-                            "code": box["code"], "code_verifier": verifier,
-                            "redirect_uri": redirect, "resource": RESOURCE})
+    if client not in (NEW_CLIENT, issued):
+        raise SignInError("ChatGPT answered for another app. Try again.")
+    return issued, nonce, {"grant_type": "authorization_code", "client_id": issued,
+                           "code": box["code"], "code_verifier": verifier,
+                           "redirect_uri": redirect, "resource": RESOURCE}
+
+
+def sign_in(open_browser, cancelled=lambda: False, old=None):
+    """The whole sign-in. Returns the saved connection. old: signs an existing one in again."""
+    client = (old or {}).get("client_id") or NEW_CLIENT
+    try:                            # (first: a code from the page only lasts a moment)
         keys = _json(_json(DISCOVERY)["jwks_uri"])["keys"]
     except (OSError, ValueError, KeyError) as e:
-        raise SignInError("ChatGPT's sign-in didn't answer. Check the internet and try "
-                          "again.") from e
+        raise _refused(e, "the start of the sign-in") from e
+    for last in (False, True):
+        client, nonce, form = _ask(open_browser, cancelled, client, (old or {}).get("id_token"))
+        try:
+            tok = _json(TOKEN, form)
+            break
+        except urllib.error.HTTPError as e:
+            # OpenAI can refuse the first code of a new registration. Its guide says to ask
+            # again with the client id it just gave out.
+            why = _refused(e, "to finish the sign-in")
+            if last or "invalid_grant" not in str(why):
+                raise why from e
+        except (OSError, ValueError) as e:
+            raise _refused(e, "the end of the sign-in") from e
     claims = verify_id_token(tok.get("id_token") or "", client, nonce, keys)
     if PLAN_SCOPE not in str(tok.get("scope") or "").split():
         raise SignInError("You signed in, but didn't allow MCOS to use your plan. Try again "
