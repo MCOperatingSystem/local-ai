@@ -828,6 +828,7 @@ class McosStore(Base):
                   "sudo apt update && sudo apt install -y vlc", "sudo pacman -Syu vlc",
                   "sudo dnf upgrade -y && rm -r ~/x", "apt list --upgradable"):
             self.assertFalse(store.is_update(c), c)
+        self.helper("echo 3 upgraded, 0 newly installed")
         with mock.patch.object(assistant, "run_command") as run:
             text, bad = self.a.run("run_command", {"command": "sudo apt update && sudo apt upgrade -y",
                                                    "why": "update"})

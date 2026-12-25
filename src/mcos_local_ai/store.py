@@ -125,8 +125,9 @@ def _run(argv, status, cancelled):
     lines, out = queue.Queue(), []
 
     def read():
-        for line in p.stdout:
-            lines.put(line.rstrip("\n"))
+        with p.stdout:
+            for line in p.stdout:
+                lines.put(line.rstrip("\n"))
         lines.put(None)
     threading.Thread(target=read, daemon=True).start()
     while True:
