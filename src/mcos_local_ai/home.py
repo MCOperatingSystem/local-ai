@@ -171,6 +171,7 @@ def _specs():
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     timeout = 60
+    disable_nagle_algorithm = True        # each word goes out at once, not with the next ones
 
     def setup(self):
         self.request.settimeout(15)

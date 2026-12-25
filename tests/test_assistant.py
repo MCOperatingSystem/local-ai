@@ -462,6 +462,63 @@ def they_say(test, ok=True):
     return seen
 
 
+class SoonerAnswers(Base):
+    """An own AI, often on another computer over Wi-Fi: nothing is asked twice, and it's loaded
+    while the person types."""
+
+    def setUp(self):
+        super().setUp()
+        assistant._awake.clear()
+        self.up = (200, "application/json", '{"version": "1"}')
+        self.tags = (200, "application/json", '{"models": [{"name": "m"}]}')
+        self.hi = lines({"message": {"content": "Hi"}, "done": True, "done_reason": "stop"})
+
+    def ask(self, a):
+        msgs = [{"role": "user", "text": "hello", "files": []}]
+        a.ask(connections.LOCAL, "m", "s", msgs, lambda k, d: None)
+        return msgs[-1]["text"]
+
+    def paths(self, f):
+        return [p for p, _, _ in f.seen]
+
+    def test_checked_once(self):
+        f = self.fake(self.up, self.tags, self.hi, self.hi)
+        with mock.patch.object(ollama, "API", f.url):
+            a = assistant.Assistant(lambda r: None)
+            self.assertEqual([self.ask(a), self.ask(a)], ["Hi", "Hi"])
+        self.assertEqual(self.paths(f), ["/api/version", "/api/tags", "/api/chat", "/api/chat"])
+
+    def test_checked_again_when_it_fails(self):
+        gone = (404, "application/json", '{"error": "model not found"}')
+        f = self.fake(self.up, self.tags, self.hi, gone, self.up, self.tags, self.hi)
+        with mock.patch.object(ollama, "API", f.url):
+            a = assistant.Assistant(lambda r: None)
+            self.assertEqual([self.ask(a), self.ask(a)], ["Hi", "Hi"])
+        self.assertEqual(f.answers, [])
+
+    def test_ready_while_typing(self):
+        f = self.fake(self.up, self.tags, (200, "application/json", '{"done": true}'), self.hi)
+        with mock.patch.object(ollama, "API", f.url):
+            a = assistant.Assistant(lambda r: None)
+            a.warm("m", "s", [], None)
+            self.assertEqual(self.ask(a), "Hi")
+        self.assertEqual(self.paths(f), ["/api/version", "/api/tags", "/api/chat", "/api/chat"])
+        warm, real = f.body(2), f.body(3)
+        # the same up to the question, and the same settings: else the model is loaded again
+        self.assertEqual(warm["messages"], real["messages"][:-1])
+        self.assertEqual(warm["tools"], real["tools"])
+        self.assertEqual(warm["options"].pop("num_predict"), 1)
+        self.assertEqual(warm["options"], real["options"])
+
+    def test_not_for_private_chats(self):
+        f = self.fake()
+        with mock.patch.object(ollama, "API", f.url):
+            a = assistant.Assistant(lambda r: None)
+            a.private = True
+            a.warm("m", "s", [], None)
+        self.assertEqual(f.seen, [])
+
+
 class Permission(Base):
     def setUp(self):
         super().setUp()
