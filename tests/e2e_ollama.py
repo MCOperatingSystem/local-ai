@@ -85,7 +85,7 @@ assert any(b == "flee" or b.startswith("fight") for b in picked), \
     f"zombie 2 blocks away at 6 health, but the leader kept {picked or s.skill}"
 leader.stop()
 
-# the MCOS assistant: a real local model uses a tool and answers from its result. (The smallest model
+# the MCOS AI assistant: a real local model uses a tool and answers from its result. (The smallest model
 # that people get for this; qwen3:1.7b sometimes listed the folder instead of reading the file.)
 import tempfile  # noqa: E402
 

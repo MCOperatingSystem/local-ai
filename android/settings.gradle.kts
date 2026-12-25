@@ -1,4 +1,4 @@
-// MCOS (Local AI) for Android. ":core" is everything without a screen in plain Kotlin (tested on a
+// MCOS AI (Local AI) for Android. ":core" is everything without a screen in plain Kotlin (tested on a
 // computer against the real home PC code); ":app" is the Android app around it.
 // Only the core (no Android SDK needed): gradle -p android -PcoreOnly :core:test
 val coreOnly = providers.gradleProperty("coreOnly").isPresent

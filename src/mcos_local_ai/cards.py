@@ -416,7 +416,7 @@ class SecurityCard(QFrame):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(8)
         lay.addWidget(lab("Security", "sub"))
-        lay.addWidget(lab("Small AIs on this PC decide whether MCOS may do something, so you aren't "
+        lay.addWidget(lab("Small AIs on this PC decide whether MCOS AI may do something, so you aren't "
                           "asked. They're never by the maker of the AI they watch. Administrator "
                           "commands, buying, and typing your password into a website still need "
                           "your yes.", "soft"))
@@ -450,10 +450,10 @@ class SecurityCard(QFrame):
         if not todo:
             self.state.setText(f"✓ {names}")
         elif setup.guards_off:
-            self.state.setText(f"{setup.guards_off} Until they're here, MCOS asks you.")
+            self.state.setText(f"{setup.guards_off} Until they're here, MCOS AI asks you.")
         else:
             self.state.setText(f"{names}: {sum(o.gb for o in todo):.0f} GB to download. Until "
-                               "they're here, MCOS asks you.")
+                               "they're here, MCOS AI asks you.")
 
 
 class BrowsersCard(QFrame):

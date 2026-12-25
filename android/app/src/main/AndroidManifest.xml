@@ -12,7 +12,7 @@
     <!-- (the icon is a stand-in until there's one drawn for this app) -->
     <application
         android:name=".App"
-        android:label="MCOS"
+        android:label="MCOS AI"
         android:icon="@mipmap/icon"
         android:theme="@style/Mcos"
         android:allowBackup="false"

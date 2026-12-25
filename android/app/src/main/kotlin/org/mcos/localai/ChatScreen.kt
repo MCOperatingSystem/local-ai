@@ -95,7 +95,7 @@ fun ChatScreen(m: Mcos, menu: () -> Unit, fix: () -> Unit) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Row(Modifier.clip(CircleShape).clickable(enabled = m.model != null) { picking = true }.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(m.model?.name ?: "MCOS", fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(m.model?.name ?: "MCOS AI", fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (m.model != null) Icon(Icons.Default.KeyboardArrowDown, "Pick another AI", Modifier.size(20.dp), tint = c.soft)
                 }
             }
@@ -254,7 +254,7 @@ private fun Composer(m: Mcos, box: TextFieldValue, change: (TextFieldValue) -> U
             BasicTextField(box, change, Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 160.dp).padding(horizontal = 10.dp, vertical = 8.dp).focusRequester(focus),
                 textStyle = TextStyle(color = c.text, fontSize = 16.sp, lineHeight = 24.sp), cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
-                decorationBox = { inner -> Box { if (box.text.isEmpty()) Text("Ask MCOS anything", color = c.soft); inner() } })
+                decorationBox = { inner -> Box { if (box.text.isEmpty()) Text("Ask MCOS AI anything", color = c.soft); inner() } })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Default.Add, "Add pictures or text files", tint = c.soft) }
                 Spacer(Modifier.weight(1f))

@@ -100,7 +100,7 @@ def fetch(todo, progress, cancelled):
                                f"they need {size:.0f} GB.")
         if specs.ram_total and max(o.gb for o in todo) * 1.5 * hardware.GB > specs.ram_total:
             raise RuntimeError("This PC has too little memory for the small AIs that oversee the "
-                               "others, so MCOS asks you instead.")
+                               "others, so MCOS AI asks you instead.")
         ollama.start(lambda s: progress(s, None),
                      amd=bool(specs.gpu and specs.gpu.vendor == "amd"))
         for i, o in enumerate(todo, 1):

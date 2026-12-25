@@ -45,7 +45,7 @@ for again, want in (("Try again to open Firefox.", True), ("open firefox again p
                 {"id": "a", "name": TOOL, "args": {"what": "Firefox"}}]},
             {"role": "tool", "id": "a", "name": TOOL, "error": True,
              "text": browsers.MINE + browsers.USE_OWN},
-            {"role": "assistant", "calls": [], "text": "MCOS didn't let me open your Firefox."},
+            {"role": "assistant", "calls": [], "text": "MCOS AI didn't let me open your Firefox."},
             {"role": "user", "files": [], "text": again}]
     calls = []
     ai.run = lambda name, args: (calls.append((name, args)), (browsers.MINE, True))[1]

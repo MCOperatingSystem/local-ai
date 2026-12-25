@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The real MCOS window against a fake AI company and a small website: connects a key, chats,
+"""The real MCOS AI window against a fake AI company and a small website: connects a key, chats,
 sets up an own AI, asks before it writes, uses the browser, stops, keeps a private chat locked,
 and connects to a home PC. Needs a display (or
 QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each screen."""
@@ -55,7 +55,7 @@ ANSWER = """Here's a small plan for **Saturday**:
 And the script you asked for:
 
 ```bash
-echo "hello from MCOS"
+echo "hello from MCOS AI"
 ```
 
 I saved the list in your home folder."""

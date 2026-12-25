@@ -55,7 +55,7 @@ class Screenshots {
 And the script you asked for:
 
 ```bash
-echo "hello from MCOS"
+echo "hello from MCOS AI"
 ```"""
 
     @Test

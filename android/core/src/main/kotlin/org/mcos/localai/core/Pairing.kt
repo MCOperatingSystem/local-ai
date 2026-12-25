@@ -46,7 +46,7 @@ class Paired(private val file: File) {
                     // its address may have changed: ask the network where it is now
                     val now = find().firstOrNull { it.id == sha(pin) }?.url
                     try { if (now != null) return dial(now, pin).first.also { Chats.write(file, data() + ("url" to now)) } } catch (e: IOException) { }
-                    throw Problem("$name isn't answering. Check that it's on, that MCOS is open there, and that the phone is on the home Wi-Fi.")
+                    throw Problem("$name isn't answering. Check that it's on, that MCOS AI is open there, and that the phone is on the home Wi-Fi.")
                 }
             }
         }

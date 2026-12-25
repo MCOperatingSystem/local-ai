@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Home PC mode: MCOS on one computer uses the AI that runs on another one at home.
+"""Home PC mode: MCOS AI on one computer uses the AI that runs on another one at home.
 
 The home PC shares its Ollama over TLS on the home network only. Pairing: it shows a code
 (10 letters and digits, 10 minutes). Both sides prove they know the code together with the
@@ -202,7 +202,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200 if a else 403, a or {"error": "wrong code"})
         if not self.known():
             return self.answer(401, {"error": "This computer isn't connected to the home PC any "
-                                     "more. Connect it again in MCOS."})
+                                     "more. Connect it again in MCOS AI."})
         if self.path == "/specs" and self.command == "GET":
             return self.answer(200, _specs())
         if self.path == "/wikipedia" and self.command == "POST":

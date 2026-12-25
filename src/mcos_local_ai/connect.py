@@ -145,7 +145,7 @@ class WelcomePage(Page):
         if not remote.active():
             lay.addWidget(btn("Use the AI on my home PC\nFor when that one has the better "
                               "graphics card.", lambda: win.set_home(True), "card"))
-            lay.addWidget(lab("With ChatGPT or an API key, MCOS also downloads a small AI to this "
+            lay.addWidget(lab("With ChatGPT or an API key, MCOS AI also downloads a small AI to this "
                               "PC. It answers when the online one can't.", "soft"))
         self.lay.addWidget(self.options)
 

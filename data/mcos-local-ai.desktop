@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=MCOS
+Name=MCOS AI
 GenericName=AI assistant
 Comment=An AI that can use the web and this computer for you
 Exec=mcos-local-ai
