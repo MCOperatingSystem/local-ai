@@ -294,11 +294,21 @@ class Host:
             f.write(data["key"] + data["cert"])
             f.flush()
             context.load_cert_chain(f.name)
-        self.server = _Server(self.port, context)
+        # the same number for both; with "any free one" (0) it can be free for only one of them
+        for left in range(9 if self.port == 0 else 0, -1, -1):
+            self.server = _Server(self.port, context)
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                self.udp.bind(("0.0.0.0", self.server.server_port))
+                break
+            except OSError:
+                self.udp.close()
+                self.server.server_close()      # (it isn't serving yet, so no shutdown)
+                self.server = self.udp = None
+                if not left:
+                    raise
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp.bind(("0.0.0.0", self.port))
         threading.Thread(target=self._say_hello, args=(self.udp, data["cert"]),
                          daemon=True).start()
 

@@ -937,6 +937,21 @@ class HomePc(unittest.TestCase):
         with self.assertRaises(ollama.OllamaError):
             ollama.call("/api/tags")
 
+    def test_a_port_thats_half_taken(self):
+        real, tries = home.socket.socket.bind, []
+
+        def bind(sock, address):
+            if sock.type == home.socket.SOCK_DGRAM and not tries:
+                tries.append(address)
+                raise OSError(98, "Address already in use")
+            return real(sock, address)
+        with mock.patch.object(home.socket.socket, "bind", bind):
+            other = home.Host(0)
+            other.open()
+        self.addCleanup(other.close)
+        self.assertEqual(other.port, other.udp.getsockname()[1])
+        self.assertEqual(len(tries), 1)
+
     def test_too_many_guesses_and_old_codes(self):
         for _ in range(home.TRIES):
             with self.assertRaises(home.HomeError):
