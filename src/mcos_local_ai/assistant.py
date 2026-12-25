@@ -39,7 +39,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, ollama, overseers, paths, providers, remote, vm, web
+from . import browsers, config, connections, guard, hardware, ollama, overseers, paths, providers, remote, store, vm, web
 
 MAX_STEPS = 60
 MAX_TEXT = 16000
@@ -96,6 +96,16 @@ TOOLS = [
     _tool("open_on_screen", "Open a file, folder or installed app on the person's screen. The "
           "app refuses websites and the person's browsers.", ["what"], what=("string", "A path or an app's name")),
 ]
+STORE_TOOLS = [
+    _tool("mcos_store_apps", "List the apps in the MCOS Store, the app store on this computer, "
+          "and which ones are installed.", []),
+    _tool("mcos_store_install", "Download and install an app from the MCOS Store, or update it. "
+          "Use this when the person wants an app that the MCOS Store has.", ["app"],
+          app=("string", "The app's name, e.g. opendex")),
+    _tool("update_computer", "Update everything on this computer: the system and all apps. Use "
+          "this instead of a command when the person wants updates. It says what really "
+          "happened.", []),
+]
 BROWSER_TOOLS = [
     _tool("browser_open", "Open a website in the browser beside this chat, which the person "
           "sees too. Use it instead of open_page when a site needs clicking, typing or the "
@@ -141,7 +151,7 @@ folder {os.path.expanduser("~")}). This chat started on {today:%A %-d %B %Y}.
 You can search the web, read pages, look at files, change files and run commands with your \
 tools.{beside} Do the work with them instead of explaining to the person how to do it. If a \
 question needs no tool, just answer it.
-
+{about_store()}
 How to talk: many people here know nothing about computers. Use everyday words and short \
 answers, and say what you did and what they'll see. Keep commands and technical details out of \
 the answer unless they ask or clearly know them. When facts come from the web, link the pages.
@@ -165,6 +175,21 @@ try theirs, try it with the tool and say what the tool answered.
 - Say honestly when something failed or when you aren't sure.
 - MCOS doesn't make "AI art". If someone wants a picture, drawing or logo made, say so in one \
 friendly sentence and suggest drawing it themselves or asking an artist."""
+
+
+def about_store():
+    """What small AIs otherwise look up on the web, where "MCOS Store" is a car parts shop."""
+    linux = ("\nThis computer runs Linux, not Windows: it has no Microsoft Store, and .exe files "
+             "aren't for it.")
+    if not store.here():
+        return linux + "\n"
+    has = store.names()
+    return linux + (" Its app store is the MCOS Store, an app on this computer, not a website: never "
+                    "search the web for it. To get an app from it, use mcos_store_install"
+                    + (f". It has: {', '.join(has)}" if has else "; mcos_store_apps lists what it has")
+                    + ". To show the Store itself, use open_on_screen with \"MCOS Store\". Other apps come "
+                    "from the system's own packages (run_command with sudo). For updates use "
+                    "update_computer.\n")
 
 
 def renewed(system, browser):
@@ -241,6 +266,7 @@ class Assistant:
         self.guard = guard.Guard()  # the window gives it the chat
         self.messages, self.settled = [], False
         self.safe = not vm.missing_tools()
+        self.store = store.here()
         self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
 
@@ -248,7 +274,7 @@ class Assistant:
     def tools(self):
         if self.private:
             return []
-        return TOOLS + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else [])
+        return TOOLS + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else [])
 
     # --- the conversation -------------------------------------------------------------------
 
@@ -468,7 +494,36 @@ class Assistant:
                                                      note=f"{d.who} would say no: {d.why}")))
         return None if d.ok or self.settled else NO
 
+    # the MCOS Store
+
+    def do_mcos_store_apps(self, a):
+        return store.listing()
+
+    def do_mcos_store_install(self, a):
+        cat, app = store.find(a["app"])
+        if cat.state(app) in ("install", "update") and not self.allow(Request(
+                f"Install {app['name']} from the MCOS Store?", app.get("description") or ""),
+                free=True):
+            return NO, True
+        try:
+            return store.install(cat, app, self.status, self.cancelled)
+        except store.Stopped:
+            raise providers.Cancelled() from None
+
+    def do_update_computer(self, a):
+        if not self.allow(Request("Update this computer?", "The system and all apps"), free=True):
+            return NO, True
+        try:
+            return store.update_all(self.status, self.cancelled)
+        except store.Stopped:
+            raise providers.Cancelled() from None
+
     def do_web_search(self, a):
+        if self.store and re.fullmatch(r"\W*(the |open |download |install )*mc[ -]?os (app )?store\b"
+                                       r"(\W+(app|apps|download|linux|install))*\W*",
+                                       str(a["query"]), re.I):
+            return ("The MCOS Store isn't a website, it's an app on this computer. Get an app from it "
+                    "with mcos_store_install.\n" + store.listing())
         res = web.search(str(a["query"]))
         return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
 
@@ -577,6 +632,8 @@ class Assistant:
 
     def do_run_command(self, a):
         command = str(a["command"]).strip()
+        if self.store and store.is_update(command):
+            return self.do_update_computer({})      # that one can tell what really happened
         if no := browsers.refuse(command):
             return no + " Nothing was done.", True
         if not command.startswith("sudo "):
@@ -590,7 +647,7 @@ class Assistant:
         if not self.allow(req, care=care, person=bool(admin)):
             return NO, True
         code, out = run_command(command, self.cancelled, guard=self.guard)
-        return f"exit code {code}\n{clip(out)}", code != 0
+        return f"exit code {code}\n{clip(out)}{store.doubt(command, out)}", code != 0
 
     def do_open_on_screen(self, a):
         what = str(a["what"]).strip()

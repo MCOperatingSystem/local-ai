@@ -74,6 +74,15 @@ jobs:
       - run: pip install -q numpy
       - run: python3 tests/e2e_guard.py
 
+  store:
+    # a real small model gets apps from the MCOS Store and updates, without looking on the web
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy
+      - run: python3 tests/e2e_store.py
+
   overseers:
     # the real small AIs that decide what the assistant may do, at each security level
     if: github.event_name != 'push'

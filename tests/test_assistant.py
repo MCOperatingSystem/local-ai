@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
 from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, localai,  # noqa: E402
-                           ollama, overseers, paths, picker, providers, remote, vm, web)
+                           ollama, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
     "type": "object", "required": ["where"], "properties": {"where": {"type": "string"}}}}]
@@ -696,6 +696,159 @@ class Permission(Base):
         self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant"])
         kinds = [k for k in kinds if k not in ("status", "checked")]
         self.assertEqual(kinds, ["message", "call", "result", "message"])
+
+
+STORE = '''
+import os
+SYSTEM = "deb"
+class StoreError(Exception): pass
+def app(name, package, state="install", **more):
+    return {"name": name, "package": package, "state": state, "description": name + " app", **more}
+APPS = [app("opendex", "opendex"), app("Server Link", "server-link"),
+        app("Server Link Server", "server-link-server"), app("Audio-nodes", "audionodes", "installed"),
+        app("WorldPainter", "worldpainter", "update")]
+HERE = os.path.dirname(__file__)
+def catalog(): return APPS
+def saved_list(): return APPS, None, 0, []
+def state(a): return a["state"]
+def refresh_app(a): return a
+def download(a, progress):
+    progress(1, 2)
+    return os.path.join(HERE, a["package"] + ".deb")
+def installed_version(p): return "1.0-1" if os.path.exists(os.path.join(HERE, p + ".done")) else None
+def remember_installed(a): pass
+def explain_failure(out): return "The disk is full." if "No space" in out else None
+'''
+
+
+class McosStore(Base):
+    """The assistant and the MCOS Store, with a small stand-in for the Store and pkexec."""
+
+    def setUp(self):
+        super().setUp()
+        they_say(self)
+        self.dir = tempfile.mkdtemp()
+        with open(os.path.join(self.dir, "mcos_store_catalog.py"), "w") as f:
+            f.write(STORE)
+        self.program("pkexec", 'exec "$@"')
+        self.program("flatpak", "exit 0")
+        self.helper('[ $1 = install ] && echo "## Installing…" && touch "${2%.deb}.done"')
+        for p in (mock.patch.object(store, "LIB", self.dir),
+                  mock.patch.object(store, "HELPERS", (self.dir,)),
+                  mock.patch.dict(os.environ, {"PATH": self.dir + ":" + os.environ["PATH"]})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.status = []
+        self.a = assistant.Assistant(lambda req: None, auto=True)
+        self.a.status = self.status.append
+
+    def program(self, name, body):
+        p = os.path.join(self.dir, name)
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, 0o755)
+
+    def helper(self, body):
+        self.program("mcos-store-helper", body)
+
+    def install(self, name):
+        return self.a.run("mcos_store_install", {"app": name})
+
+    def test_install(self):
+        for name in ("OpenDex", "open dex", "opendx"):
+            with self.subTest(name):
+                text, bad = self.install(name)
+                self.assertFalse(bad, text)
+                self.assertIn("opendex is now installed (version 1.0-1)", text)
+        self.assertIn("Installing…", self.status)
+        self.assertIn("already installed", self.install("audio nodes")[0])
+        self.assertFalse(self.install("server link")[1])       # not a guess: that's its whole name
+
+    def test_what_isnt_there_or_isnt_clear(self):
+        text, bad = self.install("photoshop")
+        self.assertTrue(bad)
+        self.assertIn("no app called", text)
+        self.assertIn("opendex", text)
+        text, bad = self.install("server")
+        self.assertTrue(bad)
+        self.assertIn("Server Link or Server Link Server", text)
+
+    def test_never_says_installed_when_it_isnt(self):
+        for body, says in (("exit 126", "password wasn't entered"), ("echo No space; exit 1", "disk is full"),
+                           ("exit 0", "wasn't installed")):      # "worked", but it isn't there
+            with self.subTest(body):
+                self.helper(body)
+                text, bad = self.install("opendex")
+                self.assertTrue(bad)
+                self.assertIn(says, text)
+
+    def test_asks_first_when_told_to(self):
+        self.a.auto = False
+        self.assertEqual(self.install("opendex"), (assistant.NO, True))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "opendex.done")))
+
+    def test_the_store_isnt_searched_for_on_the_web(self):
+        with mock.patch.object(web, "search", return_value=[]) as search:
+            for q in ("MCOS store", "mc-os store app", "download MCOS Store"):
+                text, bad = self.a.run("web_search", {"query": q})
+                self.assertFalse(bad)
+                self.assertIn("- opendex (not installed)", text)
+            search.assert_not_called()
+            self.a.run("web_search", {"query": "app store alternatives"})
+            search.assert_called_once()
+
+    def test_update(self):
+        update = lambda: self.a.run("update_computer", {})  # noqa: E731
+        zero = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+        for body, says, failed in (
+                (f"echo '{zero}'", "nothing new", False),
+                # Arch: the keyring step says this before the real update
+                ("echo ' there is nothing to do'; echo 'Packages (12) linux'", "was updated just now", False),
+                (f"echo '(not every package list could be refreshed, going on)'; echo '{zero}'",
+                 "Do NOT say", False),
+                ("echo '3 upgraded, 0 newly installed'; echo @@restart", "restarted", False),
+                ("exit 126", "NOT updated", True), ("echo E: broken; exit 100", "NOT updated", True)):
+            with self.subTest(body):
+                self.helper(body)
+                text, bad = update()
+                self.assertEqual(bad, failed, text)
+                self.assertIn(says, text)
+        self.helper(f"echo '{zero}'")
+        self.program("mcos-store-autoupdate", "echo updated opendex; echo failed seed-map; exit 1")
+        text = update()[0]
+        self.assertIn("Updated from the MCOS Store: opendex.", text)
+        self.assertIn("Could NOT be updated: seed-map.", text)
+
+    def test_update_commands_go_the_same_way(self):
+        for c in ("sudo apt update && sudo apt upgrade -y", "sudo apt-get update; apt-get -y dist-upgrade",
+                  "sudo dnf -y upgrade --refresh", "sudo pacman -Syu --noconfirm",
+                  "sudo apt update && apt upgrade -y | tail -5; echo done"):
+            self.assertTrue(store.is_update(c), c)
+        for c in ("sudo apt update", "sudo apt install -y blender", "apt upgrade firefox", "ls",
+                  "sudo apt update && sudo apt install -y vlc", "sudo pacman -Syu vlc",
+                  "sudo dnf upgrade -y && rm -r ~/x", "apt list --upgradable"):
+            self.assertFalse(store.is_update(c), c)
+        with mock.patch.object(assistant, "run_command") as run:
+            text, bad = self.a.run("run_command", {"command": "sudo apt update && sudo apt upgrade -y",
+                                                   "why": "update"})
+            run.assert_not_called()
+        self.assertIn("system was updated", text)
+
+    def test_doubt(self):
+        old = "W: Some index files failed to download. They have been ignored, or old ones used instead."
+        self.assertIn("Don't tell", store.doubt("sudo apt update", old))
+        self.assertIn("Don't tell", store.doubt("apt upgrade; true", "E: Could not open lock file"))
+        self.assertEqual(store.doubt("sudo apt update", "All packages are up to date."), "")
+        self.assertEqual(store.doubt("cat log", old), "")
+
+    def test_the_ai_knows_about_it(self):
+        says = assistant.system_prompt(False)
+        self.assertIn("opendex, Server Link", says)
+        self.assertIn("not Windows", says)
+        with mock.patch.object(store, "LIB", "/nowhere"):
+            self.assertNotIn("mcos_store", assistant.system_prompt(False))
+            self.assertFalse({t["name"] for t in assistant.STORE_TOOLS}
+                             & {t["name"] for t in assistant.Assistant(lambda r: None).tools})
 
 
 class Private(unittest.TestCase):
