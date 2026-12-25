@@ -1,4 +1,29 @@
-# Local AI
+# MCOS assistant (Local AI)
+
+One chat with an AI that can search the web, use a browser beside the chat, look at and change
+your files, and run commands. It asks before it changes anything.
+
+You pick who answers, and can switch in the middle of a chat:
+
+- **An AI on this computer**: free and private (see below).
+- **Your ChatGPT plan** (Settings → Continue with ChatGPT), through OpenAI's
+  [Sign in with ChatGPT for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source).
+- **An API key** from Claude, OpenAI, Google Gemini, xAI, Mistral, DeepSeek, Groq, OpenRouter,
+  or any company with an OpenAI-compatible address.
+
+A Claude plan can't be used here: Anthropic
+[doesn't allow](https://code.claude.com/docs/en/legal-and-compliance) other apps to offer its
+sign-in. Claude works with an API key.
+
+What it may do without asking is described at the top of
+[`assistant.py`](src/mcos_local_ai/assistant.py). Keys and sign-ins are saved in
+`~/.local/share/mcos-local-ai/connections.json`, readable only by you; the AI can't open that
+folder. The file isn't encrypted.
+
+**More tools** holds what the first version could do: private talk, coding in a virtual machine,
+the mouse and keyboard helper, and the Minecraft AI.
+
+## An AI on this computer
 
 Run a good AI model on your own computer without knowing anything about AI models.
 
@@ -9,9 +34,8 @@ Run a good AI model on your own computer without knowing anything about AI model
    and picks the best model from Hugging Face that runs **well** here. Models that would be
    too big or too slow are shown greyed out with the reason, and can't be downloaded.
 
-You can make several **profiles** (e.g. Homework, Coding, Minecraft), each with its own model
-and its own saved chat, and switch between them at the top of the window. Games use the
-Minecraft profile if there is one.
+Each model you set up is listed under the message box. Games use the Minecraft profile if there
+is one.
 
 Models run with [Ollama](https://ollama.com): Local AI always uses its own copy of Ollama's
 official Linux build (in its own folder, port 11435) with CUDA, ROCm (AMD) and Vulkan switched
@@ -19,8 +43,7 @@ on, because distribution packages are often built without graphics card support.
 still lands on the processor, the chat says so.
 
 **Clean up disk…** (in Profile options) deletes downloaded models that weren't used for a week
-or more, after showing the list. Learned brains are never deleted. Your chats never leave
-your computer.
+or more, after showing the list. Learned brains are never deleted.
 
 ## How "runs well" is decided
 

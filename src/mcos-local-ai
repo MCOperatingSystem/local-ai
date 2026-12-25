@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Local AI: runs a good AI model on this computer, picked for you.
+# MCOS: an AI assistant that can use the web and this computer, with the AI you pick.
 #
 #   mcos-local-ai            opens the window
 #   mcos-local-ai --bridge   the local API games use (what the mcos-local-ai-bridge service runs)
@@ -23,8 +23,8 @@ def main():
     if args and args[0] in ("-h", "--help"):
         print("usage: mcos-local-ai [--bridge]")
         return 0
-    from mcos_local_ai import app
-    return app.main()
+    from mcos_local_ai import ui
+    return ui.main()
 
 
 if __name__ == "__main__":

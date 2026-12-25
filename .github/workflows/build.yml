@@ -79,6 +79,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libegl1 libxkbcommon0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2t64 libgbm1 > /dev/null
           pip install -q "PyQt6==6.11.*" "PyQt6-WebEngine==6.11.*" cryptography numpy
+      - run: python3 tests/e2e_ui.py
+        env:
+          QT_QPA_PLATFORM: offscreen
       - run: python3 tests/e2e_computer.py
 
   vm:
@@ -149,9 +152,9 @@ jobs:
           # every module loads, and the window opens
           cd src && QT_QPA_PLATFORM=offscreen MCOS_LOCAL_AI_HOME=$(mktemp -d) python3 -c "
           from PyQt6.QtWidgets import QApplication
-          from mcos_local_ai import app
+          from mcos_local_ai import ui
           a = QApplication([])
-          w = app.Window(); w.show(); a.processEvents()
+          w = ui.Window(); w.show(); a.processEvents()
           print('window ok')"
       - name: Build the .rpm
         run: |

@@ -84,4 +84,23 @@ assert all(b in mc_team.BOTS for b in picked), picked
 assert any(b == "flee" or b.startswith("fight") for b in picked), \
     f"zombie 2 blocks away at 6 health, but the leader kept {picked or s.skill}"
 leader.stop()
+
+# the MCOS assistant: a real local model uses a tool and answers from its result
+import tempfile  # noqa: E402
+
+from mcos_local_ai import assistant, connections  # noqa: E402
+
+with tempfile.TemporaryDirectory() as d:
+    note = os.path.join(d, "note.txt")
+    with open(note, "w") as f:
+        f.write("The code word is pineapple.")
+    helper = assistant.Assistant(lambda req: None)
+    msgs = [{"role": "user", "files": [], "text": f"Read the file {note} with the read_file "
+             "tool and tell me the code word in it."}]
+    helper.ask(connections.LOCAL, "qwen3:1.7b", assistant.system_prompt(False), msgs,
+               lambda kind, data: print(kind, data) if kind in ("call", "result") else None,
+               ctx=8192)
+    print("assistant:", msgs[-1]["text"])
+    assert any(m["role"] == "tool" and not m["error"] for m in msgs)
+    assert "pineapple" in msgs[-1]["text"].lower()
 print("all good")

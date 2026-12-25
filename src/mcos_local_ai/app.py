@@ -118,8 +118,14 @@ USE_ICONS = {"chat": "dialog-messages", "coding": "utilities-terminal", "writing
 
 
 class Window(QMainWindow):
-    def __init__(self):
+    """The first version's window: setting up a model, and the extra tools (coding in its own
+    computer, private talk, the browser helper, Minecraft). The MCOS window (ui.py) shows it
+    inside itself; embedded: a function called with a profile that's ready, which returns True
+    when the MCOS window takes over from there (leave: called to go back to it)."""
+
+    def __init__(self, embedded=None, leave=None):
         super().__init__()
+        self.embedded, self.leave = embedded, leave
         self.setWindowTitle("Local AI")
         self.setWindowIcon(QIcon.fromTheme("applications-science"))
         self.resize(980, 720)
@@ -135,6 +141,8 @@ class Window(QMainWindow):
         if block.blocked():
             self.show_page(page(label("Local AI was removed from this computer", title=True),
                                 label('It was asked to make "AI art", which it doesn\'t do.')))
+        elif embedded:
+            pass                     # the MCOS window says what to show
         elif self.cfg:
             self.open_chat()
         else:
@@ -171,6 +179,8 @@ class Window(QMainWindow):
 
     def back_to_chat(self):
         self.editing = None
+        if self.leave:
+            return self.leave()
         self.cfg = config.start_profile()
         if self.cfg:
             self.open_chat()
@@ -464,6 +474,8 @@ class Window(QMainWindow):
     # --- chatting -----------------------------------------------------------------------
 
     def open_chat(self):
+        if self.embedded and self.embedded(self.cfg):
+            return self.close_chat()
         old = self.chat_page
         if (isinstance(old, ChatPage) and old.private and old.vault and old.vault.key
                 and old.pid == self.cfg["id"]):
@@ -550,7 +562,10 @@ class Window(QMainWindow):
             except ollama.OllamaError:
                 pass
         self.cfg = config.start_profile()
-        if self.cfg:
+        if self.leave:
+            self.close_chat()
+            self.leave()
+        elif self.cfg:
             self.open_chat()
         else:
             self.close_chat()
@@ -1326,17 +1341,3 @@ class PassphraseDialog(QDialog):
 
     def passphrase(self):
         return self.a.text()
-
-
-def main():
-    try:     # the browser part must be loaded before the app starts (if it's installed)
-        import PyQt6.QtWebEngineWidgets  # noqa: F401
-    except ImportError:
-        pass
-    app = QApplication(sys.argv)
-    app.setApplicationName("Local AI")
-    app.setDesktopFileName("mcos-local-ai")
-    app.setStyleSheet(STYLE)
-    w = Window()
-    w.show()
-    return app.exec()

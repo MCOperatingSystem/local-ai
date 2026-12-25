@@ -1,7 +1,7 @@
 Name:           mcos-local-ai
 Version:        %{?app_version}%{!?app_version:0.1.0}
 Release:        1%{?dist}
-Summary:        The best AI model your computer can run, picked for you
+Summary:        MCOS, an AI assistant that can use the web and your computer
 License:        GPL-3.0-or-later
 URL:            https://github.com/MCOperatingSystem/local-ai
 Source0:        %{name}-%{version}.tar.gz
@@ -16,6 +16,8 @@ Requires:       zstd
 Requires:       python3-cryptography
 Requires:       python3-numpy
 Recommends:     python3-pyqt6-webengine
+Recommends:     poppler-utils
+Recommends:     xdg-utils
 # the coding helper's own computer
 Recommends:     (qemu-system-x86 if glibc(x86-64))
 Recommends:     (qemu-system-aarch64 if glibc(aarch-64))
@@ -27,6 +29,10 @@ Recommends:     openssh-clients
 Recommends:     ollama
 
 %description
+Chat with an AI on this computer, your ChatGPT plan, or an API key from Claude, OpenAI,
+Gemini and others. It can search the web, use a browser, and work with your files, and asks
+before it changes anything.
+
 Answer a few questions (chat, coding, writing...) and Local AI picks the best AI model
 from Hugging Face that runs well on this computer's graphics card, memory and processor,
 and runs it with Ollama. It refuses models that would run badly. The coding helper gets

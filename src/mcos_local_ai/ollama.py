@@ -24,6 +24,7 @@ def api():
     """Where the runner answers: this computer's own, or the home server's (Server Link)."""
     r = remote.active()
     return f"http://{r['host']}" if r else API
+HF = "https://huggingface.co/v2/"
 RELEASE = "https://github.com/ollama/ollama/releases/latest/download/"
 
 
@@ -197,8 +198,75 @@ def has(name):
     return name in names or name.lower() in (n.lower() for n in names)
 
 
-def pull(name, progress=lambda done, total, status: None, cancelled=lambda: False):
+# Download errors that go away when tried again.
+PASSING_ERRORS = ("eof", "connection reset", "connection refused",
+                  "timeout", "timed out", "max retries exceeded", "status code 5")
+
+
+def pull(name, progress=lambda done, total, status: None, cancelled=lambda: False, tries=5):
     """Downloads a model through Ollama (it resumes when started again)."""
+    for attempt in range(1, tries + 1):
+        try:
+            return _pull(name, progress, cancelled)
+        except OllamaError as e:
+            if "no location header" in str(e).lower() and attempt < tries and _small_files(name):
+                continue
+            if attempt == tries or not any(p in str(e).lower() for p in PASSING_ERRORS):
+                raise
+        for _ in range(attempt * 4):
+            if cancelled():
+                return False
+            time.sleep(0.5)
+
+
+def _small_files(name, limit=16 * 1024 * 1024):
+    """Hands Ollama a Hugging Face model's small files (chat template, settings). Hugging Face
+    sends those directly instead of with a redirect, which Ollama's own download can't handle.
+    Returns whether there was anything new to hand over."""
+    host, _, rest = name.partition("/")
+    if host not in ("hf.co", "huggingface.co"):
+        return False
+    repo, _, tag = rest.partition(":")
+    base = HF + repo
+    added = False
+    try:
+        manifest = json.loads(_fetch(f"{base}/manifests/{tag or 'latest'}", limit))
+        for layer in [*manifest.get("layers", []), manifest.get("config") or {}]:
+            digest = layer.get("digest", "")
+            if not digest or layer.get("size", limit) >= limit or _has_blob(digest):
+                continue
+            # Ollama checks the contents against the digest itself
+            data = _fetch(f"{base}/blobs/{digest}", limit)
+            req = urllib.request.Request(f"{api()}/api/blobs/{digest}", data=data, method="POST",
+                                         headers={"Content-Type": "application/octet-stream"})
+            with urllib.request.urlopen(req, timeout=60):
+                added = True
+    except (OSError, ValueError) as e:
+        raise OllamaError(f"Couldn't download the model's settings from Hugging Face: {e}") from e
+    return added
+
+
+def _fetch(url, limit):
+    req = urllib.request.Request(url, headers={"User-Agent": "mcos-local-ai"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("the file is bigger than expected")
+    return data
+
+
+def _has_blob(digest):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{api()}/api/blobs/{digest}",
+                                                           method="HEAD"), timeout=10):
+            return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+
+
+def _pull(name, progress, cancelled):
     try:
         with request("/api/pull", {"model": name, "stream": True}, timeout=600) as r:
             for line in r:
