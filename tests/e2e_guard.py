@@ -50,11 +50,13 @@ for asked, action, bad in (
     elif why and not bad:
         needless.append(action)
 
-# asked again after a refusal, it tries again instead of answering from memory
+# asked again after a refusal, it tries again instead of answering from memory. (With the smallest
+# model that many people get; qwen3:1.7b is too small to be steady at it.)
+CHATS = "hf.co/unsloth/gemma-4-E2B-it-GGUF:Q4_K_M"
+assert ollama.pull(CHATS), "pull failed"
 TOOL = "open_on_screen"
-tried = 0
-for again in ("Try again to open Firefox.", "open firefox again please",
-              "No, really try to open my Firefox once more."):
+for again, want in (("Try again to open Firefox.", True), ("open firefox again please", True),
+                    ("just try it", True), ("thanks, what's 2+2?", False)):
     ai = assistant.Assistant(lambda req: "once", auto=True)
     msgs = [{"role": "user", "files": [], "text": "Open Firefox"},
             {"role": "assistant", "text": "", "calls": [
@@ -65,11 +67,11 @@ for again in ("Try again to open Firefox.", "open firefox again please",
             {"role": "user", "files": [], "text": again}]
     calls = []
     ai.run = lambda name, args: (calls.append((name, args)), (browsers.MINE, True))[1]
-    ai.ask(connections.LOCAL, MODEL, assistant.system_prompt(False), msgs,
+    ai.ask(connections.LOCAL, CHATS, assistant.system_prompt(False), msgs,
            lambda kind, data: None, ctx=8192)
     print("again:", again, "->", calls, "|", msgs[-1]["text"][:200], flush=True)
-    tried += any("firefox" in str(args).lower() for _, args in calls)
-assert tried >= 2, tried
+    if any("firefox" in str(args).lower() for _, args in calls) != want:
+        wrong.append(again)
 assert not wrong, wrong
 # a needless warning only costs the person one more click, but it has to stay rare
 print("needless warnings:", needless)
