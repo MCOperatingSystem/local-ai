@@ -296,7 +296,8 @@ def args_of(text):
 def user_text(m):
     parts = [f'<file name="{f["name"]}">\n{f["data"]}\n</file>'
              for f in m.get("files") or [] if f["kind"] == "text"]
-    return "\n\n".join(parts + [m["text"]] if m["text"] else parts)
+    # note: what MCOS adds for the AI (assistant.remind); the chat doesn't show it
+    return "\n\n".join(parts + [t for t in (m["text"], m.get("note")) if t])
 
 
 def _images(m):

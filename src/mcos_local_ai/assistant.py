@@ -27,6 +27,7 @@ the AI does in there is asked about, only making it and copying something out of
 
 import datetime
 import fnmatch
+import json
 import os
 import platform
 import re
@@ -174,6 +175,23 @@ def renewed(system, browser):
     return re.sub(day, lambda m: old.group(), system_prompt(browser), count=1)
 
 
+def remind(messages):
+    """After a refusal small AIs answer from memory that it can't be done, whatever the rules say.
+    A line under the new question helps. It stays there, so what was sent never changes."""
+    new = messages[-1] if messages else {}
+    if new.get("role") != "user" or "note" in new:
+        return
+    new["note"] = ""
+    calls = {c["id"]: c for m in messages if m["role"] == "assistant" for c in m["calls"]}
+    bad = next((calls[m["id"]] for m in reversed(messages) if m["role"] == "tool"
+                and m.get("error") and m["id"] in calls), None)
+    if bad:
+        args = json.dumps(bad["args"], ensure_ascii=False)
+        new["note"] = (f"(From MCOS: earlier {bad['name']} {args[:300]} didn't work. If I'm asking "
+                       "for that again, call the tool again now. It may work this time, so don't "
+                       "answer from memory.)")
+
+
 class Request:
     """Something that needs the person's yes."""
 
@@ -250,6 +268,7 @@ class Assistant:
             except ollama.OllamaError as e:
                 raise providers.ProviderError(str(e)) from e
         self.messages = messages
+        remind(messages)
         for _ in range(MAX_STEPS):
             sent = (system, messages)
             if self.company:
