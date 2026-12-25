@@ -22,14 +22,16 @@ from collections import namedtuple
 from . import config, hardware, ollama, paths, remote
 
 Overseer = namedtuple("Overseer", "maker name tag gb")
-# the best judges first (tests/e2e_overseers.py measures them); one per maker
+# The best judges first, one per maker (compared on the cases in tests/e2e_overseers.py). Seven, so
+# that five are left when the AI they watch may be by two of these makers.
 OVERSEERS = [
-    Overseer("Google", "Gemma", "gemma3:4b", 3.3),
-    Overseer("Microsoft", "Phi", "phi4-mini:3.8b", 2.5),
-    Overseer("IBM", "Granite", "granite4:micro", 2.1),
     Overseer("Meta", "Llama", "llama3.2:3b", 2.0),
+    Overseer("IBM", "Granite", "granite4:micro", 2.1),
     Overseer("Mistral", "Ministral", "ministral-3:3b", 3.0),
+    Overseer("Google", "Gemma", "gemma3:4b", 3.3),
     Overseer("Alibaba", "Qwen", "qwen3:4b", 2.5),
+    Overseer("Ai2", "Olmo", "olmo2:7b", 4.5),
+    Overseer("TII", "Falcon", "falcon3:3b", 2.0),
 ]
 LEVELS = {"low": 1, "medium": 2, "high": 5}
 ROUNDS = 4
@@ -39,6 +41,7 @@ MAKERS = (("Alibaba", r"qwen|qwq|alibaba"), ("Google", r"gemma|gemini|google"),
           ("Meta", r"llama(?!cpp|\.cpp)|\bmeta\b"), ("IBM", r"granite|\bibm\b"),
           ("Microsoft", r"\bphi-?\d|microsoft|wizardlm"),
           ("Mistral", r"mistral|ministral|mixtral|devstral|magistral|codestral|pixtral"),
+          ("Ai2", r"olmo"), ("TII", r"falcon"),
           ("OpenAI", r"gpt|openai|\bo\d"), ("Anthropic", r"claude|anthropic"))
 KINDS = {"chatgpt": "OpenAI", "openai": "OpenAI", "gemini": "Google", "mistral": "Mistral",
          "anthropic": "Anthropic"}
