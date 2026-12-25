@@ -556,7 +556,7 @@ def _merge_call(calls, index, tc):
             cur[k] = v
 
 
-def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
+def _ollama_body(model, system, messages, tools, ctx):
     msgs = [{"role": "system", "content": system}]
     for m in messages:
         if m["role"] == "user":
@@ -576,6 +576,20 @@ def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
             "options": {"num_ctx": ctx or 8192}}
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
+    return body
+
+
+def warm(model, system, messages, tools, ctx):
+    """Has the runner load an own model and read everything up to the next question, so that only
+    the question itself is left when it comes. Asks for one word, which is thrown away."""
+    body = _ollama_body(model, system, repair(messages), tools, ctx)
+    body["stream"] = False
+    body["options"]["num_predict"] = 1
+    ollama.call("/api/chat", body, timeout=300)
+
+
+def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
+    body = _ollama_body(model, system, messages, tools, ctx)
     try:
         resp = ollama.request("/api/chat", body, timeout=1800)
     except urllib.error.HTTPError as e:

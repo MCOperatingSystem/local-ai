@@ -193,6 +193,10 @@ def remind(messages):
                        f"to be a new {bad['name']} call, not text. Only then say how it went.)")
 
 
+CHECK_AGAIN = 600             # seconds a runner that had the model counts as still having it
+_awake = {}                   # (runner's address, model): when it was last seen there
+
+
 class Request:
     """Something that needs the person's yes."""
 
@@ -277,7 +281,7 @@ class Assistant:
             if self.company:
                 sent = self.guard.outgoing(system, messages, self.company, lambda *a: bool(
                     self.approve(Request(a[0], a[1], note=a[2]))), event, self.status)
-            msg = stream(conn, model, *sent, self.tools, event, self.cancelled, ctx)
+            msg = self.answer(stream, conn, model, sent, event, ctx)
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
@@ -294,10 +298,41 @@ class Assistant:
         raise providers.ProviderError("That took a lot of steps, so MCOS stopped. Say \"go "
                                       "on\" if it should carry on.")
 
+    def answer(self, stream, conn, model, sent, event, ctx):
+        """One message of the AI. If an own AI fails before its first word, it's checked (wake) and
+        asked once more: it may have been stopped or cleaned up since the last check."""
+        began = []
+
+        def on(kind, data):
+            began.append(kind)
+            event(kind, data)
+        try:
+            return stream(conn, model, *sent, self.tools, on, self.cancelled, ctx)
+        except providers.ProviderError:
+            if conn["kind"] != "local" or began or self.cancelled() or \
+                    not _awake.pop((ollama.api(), model), None):
+                raise
+        self.wake(model)
+        return stream(conn, model, *sent, self.tools, event, self.cancelled, ctx)
+
+    def warm(self, model, system, messages, ctx):
+        """While the person types: an own AI gets loaded and reads the chat so far, so its answer
+        starts sooner. Only a runner that's on and has the model; what's missing is for wake."""
+        if self.private or not ollama.running() or not ollama.has(model):
+            return
+        _awake[ollama.api(), model] = time.monotonic()
+        try:
+            providers.warm(model, system, messages, self.tools, ctx)
+        except ollama.OllamaError:
+            pass                      # the question itself will say what's wrong
+
     def wake(self, model):
         """Starts the runner, and downloads the model again if it's gone (cleaned up, or the
-        AI moved to another computer)."""
+        AI moved to another computer). Not checked before every question: over Wi-Fi that takes
+        longer than the question."""
         config.touch_model(model)
+        if time.monotonic() - _awake.get((ollama.api(), model), -CHECK_AGAIN) < CHECK_AGAIN:
+            return
         try:
             if not ollama.running():
                 gpu = hardware.detect(paths.root()).gpu
@@ -309,6 +344,7 @@ class Assistant:
                     raise providers.Cancelled()
         except ollama.OllamaError as e:
             raise providers.ProviderError(str(e)) from e
+        _awake[ollama.api(), model] = time.monotonic()
 
     # --- permission ---------------------------------------------------------------------------
 
