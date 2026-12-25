@@ -11,7 +11,10 @@ What needs a yes (Rules.check), in the normal mode:
 * addresses on the home network.
 With "Works on its own" those happen without asking. These always ask: passwords and keys
 (~/.ssh and the like), commands with sudo, and clicks that buy or pay.
-MCOS's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all."""
+MCOS's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all.
+
+The safe computer (vm.py) is a virtual machine that can't reach the person's files, so nothing
+the AI does in there is asked about, only making it and copying something out of it."""
 
 import datetime
 import fnmatch
@@ -25,7 +28,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import connections, ollama, paths, providers, web
+from . import config, connections, hardware, ollama, paths, providers, vm, web
 
 MAX_STEPS = 60
 MAX_TEXT = 16000
@@ -90,6 +93,16 @@ BROWSER_TOOLS = [
           text=("string", "What to type"),
           send=("boolean", "Press Enter afterwards, e.g. to search")),
 ]
+SAFE_TOOLS = [
+    _tool("safe_computer", "Run a bash command in MCOS's own separate Linux computer (a virtual "
+          "machine) and get its output. It can't touch the person's files and may use sudo and "
+          "the internet. Make, install, run and test programs and code there. The work folder "
+          f"is {vm.WORK}; install with `{vm.INSTALL} ...` (first `{vm.REFRESH}`).", ["command"],
+          command=("string", "The bash command")),
+    _tool("safe_computer_copy", "Copy everything in the safe computer's work folder to a new "
+          "folder on the person's computer, when they want to keep what you made.", ["folder"],
+          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
+]
 
 
 def system_prompt(browser, today=None):
@@ -101,6 +114,9 @@ def system_prompt(browser, today=None):
         system = "Linux"
     beside = (" Use the browser beside the chat (browser_open and the other browser tools) "
               "for sites that need clicking or a sign-in." if browser else "")
+    if not vm.missing_tools():
+        beside += (" You also have a safe computer of your own (safe_computer), where you can "
+                   "build and try programs without touching the person's files.")
     return f"""You are MCOS, a friendly assistant on the person's own computer ({system}, home \
 folder {os.path.expanduser("~")}). This chat started on {today:%A %-d %B %Y}.
 
@@ -165,21 +181,27 @@ class Assistant:
         self.cancelled = cancelled
         self.allowed = set()        # what the person allowed for the rest of this chat
         self.company = ""
+        self.private = False        # a private chat: only talking, no tools at all
+        self.safe = not vm.missing_tools()
+        self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
 
     @property
     def tools(self):
-        return TOOLS + (BROWSER_TOOLS if self.browser else [])
+        if self.private:
+            return []
+        return TOOLS + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else [])
 
     # --- the conversation -------------------------------------------------------------------
 
     def ask(self, conn, model, system, messages, event, ctx=None, stream=providers.stream):
         """Answers the last message in messages, adding every step to messages. event(kind,
         data): "text"/"thinking" pieces, ("message", the finished message), ("call", call),
-        ("result", tool message)."""
+        ("result", tool message), ("status", what it's waiting for)."""
         self.company = connections.company(conn)
+        self.status = lambda text: event("status", text)
         if conn["kind"] == "local":
-            ollama.start()
+            self.wake(model)
         for _ in range(MAX_STEPS):
             msg = stream(conn, model, system, messages, self.tools, event, self.cancelled, ctx)
             messages.append(msg)
@@ -197,6 +219,22 @@ class Assistant:
                 event("result", res)
         raise providers.ProviderError("That took a lot of steps, so MCOS stopped. Say \"go "
                                       "on\" if it should carry on.")
+
+    def wake(self, model):
+        """Starts the runner, and downloads the model again if it's gone (cleaned up, or the
+        AI moved to another computer)."""
+        config.touch_model(model)
+        try:
+            if not ollama.running():
+                gpu = hardware.detect(paths.root()).gpu
+                ollama.start(self.status, amd=bool(gpu and gpu.vendor == "amd"))
+            if not ollama.has(model):
+                self.status("Downloading the AI…")
+                if not ollama.pull(model, lambda done, total, _: total and self.status(
+                        f"Downloading the AI… {done * 100 // total}%"), self.cancelled):
+                    raise providers.Cancelled()
+        except ollama.OllamaError as e:
+            raise providers.ProviderError(str(e)) from e
 
     # --- permission ---------------------------------------------------------------------------
 
@@ -403,6 +441,42 @@ class Assistant:
         subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return "Opened."
+
+    # its own computer
+
+    def start_safe(self):
+        """None when it runs, else what to tell the AI."""
+        if vm.running() and vm.ready():
+            return None
+        if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
+                "Make a safe computer for the AI?", "", note="A virtual machine where MCOS can "
+                "build and try things without touching your files. It downloads about 500 MB "
+                "once and takes a few minutes.")):
+            return NO
+        specs = hardware.detect(paths.root(), local=True)
+        left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
+        vm.start(memory_mb=int(max(2048, min(4096, left))),
+                 cpus=max(1, (os.cpu_count() or 2) // 2), progress=self.status)
+        return None
+
+    def do_safe_computer(self, a):
+        if no := self.start_safe():
+            return no, True
+        code, out = vm.run(str(a["command"]))
+        return f"exit code {code}\n{clip(out)}", code != 0
+
+    def do_safe_computer_copy(self, a):
+        p = real(a["folder"])
+        if inside(p, own_folder()) or SECRET.search(p):
+            return "That folder can't be used. Pick another one.", True
+        if os.path.exists(p):
+            return "That folder is already there. Pick a new name.", True
+        if no := self.start_safe():
+            return no, True
+        if not self.allow(Request("Copy what MCOS made to this new folder?", shown(p))):
+            return NO, True
+        vm.copy_out(p)
+        return f"Copied to {p}"
 
     # the browser beside the chat
 

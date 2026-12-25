@@ -23,7 +23,18 @@ API = f"http://{HOST}"
 def api():
     """Where the runner answers: this computer's own, or the home server's (Server Link)."""
     r = remote.active()
-    return f"http://{r['host']}" if r else API
+    return (r.get("url") or f"http://{r['host']}") if r else API
+
+
+def _open(req, timeout):
+    """urlopen for the runner; a home PC's needs its certificate and our token."""
+    r = remote.active()
+    if r and r.get("own"):
+        from . import home
+        return home.open_url(req, timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 HF = "https://huggingface.co/v2/"
 RELEASE = "https://github.com/ollama/ollama/releases/latest/download/"
 
@@ -53,7 +64,7 @@ def request(path, body=None, timeout=30, method=None):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(api() + path, data=data, method=method,
                                  headers={"Content-Type": "application/json"})
-    return urllib.request.urlopen(req, timeout=timeout)
+    return _open(req, timeout)
 
 
 def call(path, body=None, timeout=30, method=None):
@@ -79,6 +90,15 @@ def running():
             return json.load(r).get("version") or "?"
     except (OSError, ValueError):
         return None
+
+
+def up(base):
+    """Whether a runner answers at this address on this computer."""
+    try:
+        with urllib.request.urlopen(base + "/api/version", timeout=2):
+            return True
+    except OSError:
+        return False
 
 
 def _download(url, dest, progress):
@@ -139,13 +159,20 @@ def install(progress=lambda s: None, amd=False, only_rocm=False):
     return binary()
 
 
-def start(progress=lambda s: None, amd=False):
-    """Makes sure Ollama answers on HOST, installing it first if needed."""
-    if running():
+def start(progress=lambda s: None, amd=False, local=False):
+    """Makes sure Ollama answers, installing it first if needed. local: this computer's own,
+    also when this computer uses a home PC's."""
+    if up(API) if local else running():
         return
-    if remote.active():
-        raise OllamaError(f"{remote.name()} isn't answering. Check that it's switched on and sharing, "
-                          "or untick \"Run Local AI on this server\" in Server Link to use this computer.")
+    r = None if local else remote.active()
+    if r:
+        from . import home
+        progress(f"Looking for {remote.name()}…")
+        if r.get("own") and home.refresh():
+            progress(f"Starting the AI on {remote.name()}…")   # (the first time it installs it)
+            return call("/api/version", timeout=900)
+        raise OllamaError(f"{remote.name()} isn't answering. Check that it's on and sharing its "
+                          "AI, or switch to \"This PC\" at the top left.")
     exe = binary()
     if not exe:
         exe = install(progress, amd)
@@ -161,7 +188,7 @@ def start(progress=lambda s: None, amd=False):
     subprocess.Popen([exe, "serve"], env=env, stdout=log, stderr=log,
                      stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(60):
-        if running():
+        if up(API):
             return
         time.sleep(0.5)
     raise OllamaError("The AI runner didn't start. See " +
@@ -239,7 +266,7 @@ def _small_files(name, limit=16 * 1024 * 1024):
             data = _fetch(f"{base}/blobs/{digest}", limit)
             req = urllib.request.Request(f"{api()}/api/blobs/{digest}", data=data, method="POST",
                                          headers={"Content-Type": "application/octet-stream"})
-            with urllib.request.urlopen(req, timeout=60):
+            with _open(req, 60):
                 added = True
     except (OSError, ValueError) as e:
         raise OllamaError(f"Couldn't download the model's settings from Hugging Face: {e}") from e
@@ -257,8 +284,7 @@ def _fetch(url, limit):
 
 def _has_blob(digest):
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"{api()}/api/blobs/{digest}",
-                                                           method="HEAD"), timeout=10):
+        with _open(urllib.request.Request(f"{api()}/api/blobs/{digest}", method="HEAD"), 10):
             return True
     except urllib.error.HTTPError as e:
         if e.code == 404:

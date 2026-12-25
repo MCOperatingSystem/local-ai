@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Running the models on a home server (Server Link, MCOperatingSystem/Server-Link).
+"""Where the own models run: on this computer or on the home PC (the switch at the top left).
 
-When "Run Local AI on this server" is ticked in Server Link, it writes
-~/.config/server-link/local-ai.json:
+The home PC is one connected in MCOS (home.py), or one an older Server Link passes on, which
+writes ~/.config/server-link/local-ai.json:
   {"server": ID, "name": "Home server", "host": "127.0.0.1:11436", "specs": {…}}
-Server Link's agent passes 127.0.0.1:11436 on to Local AI's own Ollama on the server, and
-"specs" is the server's hardware, so the model choice fits the server, not this computer."""
+"specs" is the home PC's hardware, so the model choice fits it, not this computer."""
 
 import json
 import os
 
-from . import hardware
+from . import config, hardware
 
 
 def _path():
@@ -19,9 +18,21 @@ def _path():
 
 
 def active():
-    """The home server's record, or None when the models run on this computer."""
+    """The home PC's record, or None when the models run on this computer."""
+    return None if config.load().get("ai_where") == "here" else linked()
+
+
+def switch(home):
+    config.update(ai_where="home" if home else "here")
+
+
+def linked():
+    """The home PC's record, whether it's in use now or not."""
     if os.environ.get("MCOS_OLLAMA_HOST"):
         return None  # (set by hand: that wins)
+    from . import home
+    if d := home.link():
+        return {**d, "host": d["url"].split("//")[1], "own": True}
     try:
         with open(_path()) as f:
             data = json.load(f)
@@ -34,7 +45,7 @@ def active():
 
 def name():
     r = active()
-    return (r or {}).get("name") or "your home server"
+    return (r or {}).get("name") or "your home PC"
 
 
 def specs():
