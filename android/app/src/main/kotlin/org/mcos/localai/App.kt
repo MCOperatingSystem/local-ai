@@ -134,7 +134,7 @@ class Mcos(private val app: Application) {
                     if (total > 100_000_000 && System.currentTimeMillis() - last > 300) { last = System.currentTimeMillis(); ui { if (download != null) download = done.toFloat() / total } }
                 }
                 ""
-            } catch (e: Stopped) { "" } catch (e: Problem) { "${e.message} You can also open MCOS on ${h.name}: it downloads one by itself." }
+            } catch (e: Stopped) { "" } catch (e: Problem) { "${e.message} You can also open MCOS AI on ${h.name}: it downloads one by itself." }
             ui { download = null; problem = why; look() }
         }
     }

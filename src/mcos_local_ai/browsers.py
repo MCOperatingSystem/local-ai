@@ -38,7 +38,7 @@ KEYRINGS = {"secret-tool", "kwallet-query", "kwalletcli", "seahorse"}
 WRAPPERS = {"sudo", "pkexec", "doas", "run0", "su", "env", "nohup", "setsid", "exec", "time",
             "timeout", "nice", "ionice", "command", "bash", "sh", "zsh", "eval", "then", "do",
             "else", "if", "while", "xargs", "dbus-run-session", "systemd-run"}
-MINE = ("MCOS refused this just now: it's the person's own browser, which no AI may open, look at "
+MINE = ("MCOS AI refused this just now: it's the person's own browser, which no AI may open, look at "
         "or read. ")
 USE_OWN = "Use the browser beside the chat (browser_open), or give them the link to click."
 # what starts by itself later, outside the sandbox: commands can't change it
@@ -273,7 +273,7 @@ def opener(path):
         app = ""
     desktop = desktop_file(app) if app else None
     if desktop is None:
-        return None, ("MCOS can't tell which app would open that, so it doesn't. Tell the person "
+        return None, ("MCOS AI can't tell which app would open that, so it doesn't. Tell the person "
                       "where the file is.")
     if is_browser(desktop):
         return None, "That would open in the person's browser. Tell them where the file is."

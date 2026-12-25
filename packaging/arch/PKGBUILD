@@ -3,7 +3,7 @@
 pkgname=mcos-local-ai
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="MCOS, an AI assistant that can use the web and your computer (local AI, ChatGPT plan or API keys)"
+pkgdesc="MCOS AI, an assistant that can use the web and your computer (local AI, ChatGPT plan or API keys)"
 arch=(any)
 url="https://github.com/MCOperatingSystem/local-ai"
 license=(GPL-3.0-or-later)

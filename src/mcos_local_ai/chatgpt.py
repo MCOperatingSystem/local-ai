@@ -102,13 +102,13 @@ def authorize_url(client_id, host, state, nonce, verifier, redirect, id_token=No
          "nonce": nonce, "code_challenge_method": "S256",
          "code_challenge": _b64(hashlib.sha256(verifier.encode()).digest())}
     if client_id == NEW_CLIENT:
-        q["agent_name_hint"] = "MCOS"
+        q["agent_name_hint"] = "MCOS AI"
     elif id_token:
         q["id_token_hint"] = id_token
     return AUTHORIZE + "?" + urllib.parse.urlencode(q)
 
 
-PAGE = ("<!doctype html><meta charset=utf-8><title>MCOS</title><body style='font:18px sans-serif;"
+PAGE = ("<!doctype html><meta charset=utf-8><title>MCOS AI</title><body style='font:18px sans-serif;"
         "text-align:center;padding-top:20vh;background:#f7faf5;color:#1e2a22'><h2>%s</h2>"
         "<p>%s</p>")
 
@@ -121,10 +121,10 @@ def _callback_server(state, box):
             if u.path != "/auth/callback" or not hmac.compare_digest(q.get("state", ""), state):
                 return self.send_error(404)
             box.update(q)
-            body = (PAGE % (("Almost done", "Go back to MCOS, it finishes the sign-in. If "
+            body = (PAGE % (("Almost done", "Go back to MCOS AI, it finishes the sign-in. If "
                              "ChatGPT asks once more, allow it again.") if q.get("code") else
                             ("Sign-in stopped", "You can close this tab and go back to "
-                             "MCOS."))).encode()
+                             "MCOS AI."))).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -143,7 +143,7 @@ def _refused(e, what):
     if isinstance(e, urllib.error.HTTPError):
         why = _code(e)
         return SignInError(f"ChatGPT refused {what} ({e.code}{f' {why}' if why else ''}).")
-    return SignInError(f"MCOS couldn't reach ChatGPT for {what}. Check the internet and try "
+    return SignInError(f"MCOS AI couldn't reach ChatGPT for {what}. Check the internet and try "
                        f"again. ({getattr(e, 'reason', None) or e or type(e).__name__})")
 
 
@@ -178,7 +178,7 @@ def _ask(open_browser, cancelled, client, id_token):
                           f"({box.get('error') or 'no code'}). Try again.")
     issued = box.get("client_id") or client
     if issued == NEW_CLIENT:
-        raise SignInError("ChatGPT didn't finish registering MCOS. Try again.")
+        raise SignInError("ChatGPT didn't finish registering MCOS AI. Try again.")
     if client not in (NEW_CLIENT, issued):
         raise SignInError("ChatGPT answered for another app. Try again.")
     return issued, nonce, {"grant_type": "authorization_code", "client_id": issued,
@@ -208,7 +208,7 @@ def sign_in(open_browser, cancelled=lambda: False, old=None):
             raise _refused(e, "the end of the sign-in") from e
     claims = verify_id_token(tok.get("id_token") or "", client, nonce, keys)
     if PLAN_SCOPE not in str(tok.get("scope") or "").split():
-        raise SignInError("You signed in, but didn't allow MCOS to use your plan. Try again "
+        raise SignInError("You signed in, but didn't allow MCOS AI to use your plan. Try again "
                           "and allow it, or use an API key instead.")
     same = old or next((c for c in connections.saved() if c["kind"] == "chatgpt"
                         and c.get("sub") == claims["sub"]), None)

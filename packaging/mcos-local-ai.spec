@@ -1,7 +1,7 @@
 Name:           mcos-local-ai
 Version:        %{?app_version}%{!?app_version:0.1.0}
 Release:        1%{?dist}
-Summary:        MCOS, an AI assistant that can use the web and your computer
+Summary:        MCOS AI, an assistant that can use the web and your computer
 License:        GPL-3.0-or-later
 URL:            https://github.com/MCOperatingSystem/local-ai
 Source0:        %{name}-%{version}.tar.gz

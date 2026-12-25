@@ -54,7 +54,7 @@ def named(name):
     if ollama.is_cloud(name):
         raise ValueError("That one runs on Ollama's servers, not here.")
     if catalog.is_image_model(name):
-        raise ValueError('MCOS doesn\'t run "AI art" models.')
+        raise ValueError('MCOS AI doesn\'t run "AI art" models.')
     return picker.Choice({"id": "custom:" + name, "name": name, "ollama": name}, None, 0)
 
 

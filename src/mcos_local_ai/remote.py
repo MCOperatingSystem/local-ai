@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Where the own models run: on this computer or on the home PC (the switch at the top left).
 
-The home PC is one connected in MCOS (home.py), or one an older Server Link passes on, which
+The home PC is one connected in MCOS AI (home.py), or one an older Server Link passes on, which
 writes ~/.config/server-link/local-ai.json:
   {"server": ID, "name": "Home server", "host": "127.0.0.1:11436", "specs": {…}}
 "specs" is the home PC's hardware, so the model choice fits it, not this computer."""

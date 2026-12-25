@@ -1,4 +1,4 @@
-# MCOS assistant (Local AI)
+# MCOS AI (Local AI)
 
 One chat with an AI that can search the web, use a browser beside the chat, look at and change
 your files, and run commands. It just does what you ask. Small AIs decide
@@ -127,7 +127,7 @@ a file from Settings.
 
 ## "AI art"
 
-MCOS doesn't make "AI art" and never downloads image models. When
+MCOS AI doesn't make "AI art" and never downloads image models. When
 `/var/lib/mcos-blocked/local-ai` exists, its packages refuse to install, the
 app refuses to run and the MCOS Store doesn't list it (Advanced mode can install it again,
 for testing). Nothing else on the computer is touched.

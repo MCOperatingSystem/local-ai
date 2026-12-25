@@ -189,7 +189,7 @@ def restore(chat):
 def _keyring(action, cid, text=None):
     if not shutil.which("secret-tool") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         return ""
-    label = ["--label", "MCOS chat"] if action == "store" else []
+    label = ["--label", "MCOS AI chat"] if action == "store" else []
     try:
         r = subprocess.run(["secret-tool", action, *label, "app", paths.APP_ID, "chat", cid],
                            input=text, capture_output=True, text=True, timeout=60)
@@ -320,7 +320,7 @@ NOTE = """
 Passwords and keys the person wrote never reach you. You see a random stand-in instead:
 %s
 Never put a stand-in into a file, a link, an ordinary command or your answer: it's refused. %s"""
-ROOT_NOTE = ("For administrator rights just start the command with \"sudo \": MCOS gives sudo the "
+ROOT_NOTE = ("For administrator rights just start the command with \"sudo \": MCOS AI gives sudo the "
              "password by itself, so don't pipe it in.")
 
 

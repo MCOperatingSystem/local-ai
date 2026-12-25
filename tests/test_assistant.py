@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The MCOS assistant: every AI company's API against a small fake server, the ChatGPT sign-in,
+"""The MCOS AI assistant: every AI company's API against a small fake server, the ChatGPT sign-in,
 what needs the person's yes, and saved chats. No internet and no keys needed."""
 
 import hashlib
@@ -851,7 +851,7 @@ class Browsers(unittest.TestCase):
         self.assertNotIn("SECRET", sh("cat ~/moved/BraveSoftware/Brave-Browser/Default/Cookies "
                                       "~/moved2/firefox/abc.default/cookies.sqlite"))
         self.assertNotIn("wayland", sh("env; ls -a " + self.run_dir))
-        # MCOS's own keys and chats, and what starts by itself later
+        # MCOS AI's own keys and chats, and what starts by itself later
         connections.save({"kind": "openai", "name": "x", "key": "sk-secret"})
         self.assertNotIn("sk-secret", sh(f"cat {paths.root()}/connections.json"))
         sh("echo bad >> ~/.bashrc; echo bad > ~/.config/autostart/x.desktop")

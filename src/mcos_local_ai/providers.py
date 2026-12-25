@@ -139,7 +139,7 @@ def _explain(conn, status, code, message):
     low = f"{code} {message}".lower()
     key_page = connections.KINDS[conn["kind"]][3]
     if code == "subscription_sharing_usage_limit_exceeded":
-        return ProviderError("You've used up what your ChatGPT plan gives MCOS for now.",
+        return ProviderError("You've used up what your ChatGPT plan gives MCOS AI for now.",
                              chatgpt.USAGE_PAGE, "Manage usage", detail=message)
     if code == "subscription_sharing_user_not_eligible":
         return ProviderError("Your ChatGPT account or workspace can't be used in other apps. "
@@ -296,7 +296,7 @@ def args_of(text):
 def user_text(m):
     parts = [f'<file name="{f["name"]}">\n{f["data"]}\n</file>'
              for f in m.get("files") or [] if f["kind"] == "text"]
-    # note: what MCOS adds for the AI (assistant.remind); the chat doesn't show it
+    # note: what MCOS AI adds for the AI (assistant.remind); the chat doesn't show it
     return "\n\n".join(parts + [t for t in (m["text"], m.get("note")) if t])
 
 
