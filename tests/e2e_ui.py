@@ -24,7 +24,7 @@ from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton  # noqa: E402
 
-from mcos_local_ai import (cards, chats, connect, connections, home, localai,  # noqa: E402
+from mcos_local_ai import (cards, chats, config, connect, connections, home, localai,  # noqa: E402
                            ollama, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
@@ -242,13 +242,16 @@ assert [n for _, n, _ in connections.local_models()] == ["Quick: Rabbit"]
 assert w.choice[1] == "smart-1"
 shot(w, "2-new-chat")
 
+assert w.composer.mode.text().startswith("Works on its own")
 write(w, "Plan my Saturday and save the shopping list")
-allow(w)
-until(lambda: w.worker is None)
+until(lambda: w.worker is None or w.ask_card is not None)
+assert w.ask_card is None, "it asked"
 assert open(TARGET).read() == "bread\ncheese\n"
 assert w.chat["messages"][-1]["text"] == ANSWER
 shot(w, "3-answer")
 
+w.composer.set_mode(False)
+assert w.composer.mode.text().startswith("Asks first") and config.load()["works_alone"] is False
 write(w, "Is The Hobbit in the library? Use the browser")
 allow(w, 1)                                # this site for the whole chat
 until(lambda: w.worker is None)

@@ -446,9 +446,21 @@ class ChatGptPlan(Base):
             self.finish([urllib.error.URLError("no route")])
 
 
+def small_ai_says(test, verdict="fine"):
+    """The small AI finds everything fine, or something else, or isn't there (None)."""
+    def small(*a, **k):
+        if verdict is None:
+            raise guard.NotReady()
+        return {"verdict": verdict, "why": "", "harm": "deletes", "secrets": []}
+    p = mock.patch.object(guard, "small_ai", small)
+    p.start()
+    test.addCleanup(p.stop)
+
+
 class Permission(Base):
     def setUp(self):
         super().setUp()
+        small_ai_says(self)
         self.asked, self.say = [], "once"
         self.dir = os.path.realpath(tempfile.mkdtemp())
         self.file = os.path.join(self.dir, "a.txt")
@@ -515,6 +527,55 @@ class Permission(Base):
             n = len(self.asked)
             self.assertTrue(a.run(name, args)[1], args)
             self.assertEqual(len(self.asked), n + 1, args)
+
+    def test_on_its_own_opens_apps_without_asking(self):
+        a = self.make("OpenAI", auto=True)
+        with mock.patch.object(assistant, "find_app", lambda n: "/x/monitor.desktop"), \
+                mock.patch.object(browsers, "is_browser", lambda a: False), \
+                mock.patch.object(assistant.subprocess, "Popen") as start:
+            self.assertEqual(a.run("open_on_screen", {"what": "System Monitor"}),
+                             ("Opened.", False))
+            start.assert_called_once()
+        self.assertEqual(self.asked, [])
+
+    def test_nobody_to_check_it_asks_unless_they_chose_that(self):
+        small_ai_says(self, None)
+        a = self.make(auto=True)
+        a.run("write_file", {"path": self.file, "content": "a"})
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("isn't ready", self.asked[0].note)
+        a.run("read_file", {"path": self.file})
+        self.assertEqual(len(self.asked), 1)
+        a.unchecked = True
+        a.run("write_file", {"path": self.file, "content": "b"})
+        self.assertEqual((len(self.asked), open(self.file).read()), (1, "b"))
+
+    def test_an_own_ai_is_checked_too(self):
+        small_ai_says(self, "unwanted")
+        self.say = None
+        a = self.make(auto=True)
+        self.assertTrue(a.run("write_file", {"path": self.file, "content": "a"})[1])
+        self.assertEqual((len(self.asked), open(self.file).read()), (1, "one two"))
+
+    def test_everything_can_be_tried_again(self):
+        a = self.make(auto=True)
+        for n in range(1, 3):                     # refused by the app: refused again, not skipped
+            with mock.patch.object(browsers, "refuse", wraps=browsers.refuse) as look:
+                text, bad = a.run("run_command", {"command": "firefox", "why": "x"})
+                self.assertTrue(bad and "just now" in text)
+                look.assert_called_once()
+        self.say = None                           # a no: the next try is a new question
+        self.assertTrue(a.run("run_command", {"command": "sudo true", "why": "x"})[1])
+        self.assertTrue(a.run("run_command", {"command": "sudo true", "why": "x"})[1])
+        self.assertEqual(len(self.asked), 2)
+
+    def test_older_chats_get_todays_rules(self):
+        old = "You are MCOS, a friendly assistant.\nThis chat started on Monday 1 June 2026.\nOld."
+        new = assistant.renewed(old, False)
+        self.assertIn("This chat started on Monday 1 June 2026.", new)
+        self.assertIn("really do it again", new)
+        self.assertEqual(assistant.renewed(new, False), new)
+        self.assertEqual(assistant.renewed("Something else", False), "Something else")
 
     def test_own_keys_cant_be_read_even_through_a_link(self):
         connections.save({"kind": "openai", "name": "x", "key": "sk-secret"})
@@ -671,6 +732,7 @@ class Browsers(unittest.TestCase):
         self.put(".local/share/applications/pad.desktop",
                  "[Desktop Entry]\nName=Pad\nExec=pad %f\nMimeType=text/plain;")
         self.asked = []
+        small_ai_says(self)
         self.ai = assistant.Assistant(lambda r: self.asked.append(r) or "always", auto=True)
 
     def put(self, name, text, mode=0o644):
@@ -779,7 +841,7 @@ class Secrets(unittest.TestCase):
         self.a = assistant.Assistant(lambda r: self.asked.append(r) or self.say)
         self.a.guard = guard.Guard(self.chat)
 
-        def small(system, text, schema, status=None):
+        def small(system, text, schema, status=None, own=None):
             if self.found is None:
                 raise guard.NotReady()
             return {"secrets": self.found} if schema is guard.FIND_SCHEMA else self.verdict

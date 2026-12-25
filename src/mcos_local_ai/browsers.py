@@ -38,7 +38,8 @@ KEYRINGS = {"secret-tool", "kwallet-query", "kwalletcli", "seahorse"}
 WRAPPERS = {"sudo", "pkexec", "doas", "run0", "su", "env", "nohup", "setsid", "exec", "time",
             "timeout", "nice", "ionice", "command", "bash", "sh", "zsh", "eval", "then", "do",
             "else", "if", "while", "xargs", "dbus-run-session", "systemd-run"}
-MINE = ("That's the person's own browser, which no AI may open, look at or read. ")
+MINE = ("MCOS refused this just now: it's the person's own browser, which no AI may open, look at "
+        "or read. ")
 USE_OWN = "Use the browser beside the chat (browser_open), or give them the link to click."
 # what starts by itself later, outside the sandbox: commands can't change it
 STARTS = (".config/autostart", ".config/systemd/user", ".local/share/applications",

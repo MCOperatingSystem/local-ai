@@ -1,7 +1,9 @@
 # MCOS assistant (Local AI)
 
 One chat with an AI that can search the web, use a browser beside the chat, look at and change
-your files, and run commands. It asks before it changes anything.
+your files, and run commands. It just does what you ask. It asks first before it uses
+administrator rights, buys something, opens passwords and keys, or does something you probably don't
+want. "Asks first" under the message box makes it ask every time.
 
 You pick who answers, and can switch in the middle of a chat:
 
@@ -26,8 +28,8 @@ no web, files or browser. No setting changes that.
 
 **Passwords and keys** don't reach online AIs. A small AI on this computer, next to fixed rules, looks
 for them in what you write, and the company gets a random stand-in; your chat looks the same. The
-root password is only given to `sudo` itself, after your yes. That small AI also stops an online AI
-that wants to do something clearly unwanted and asks you. What it can't catch is listed at the top of
+root password is only given to `sudo` itself, after your yes. That small AI also stops an AI
+that wants to do something clearly unwanted and asks you. An AI on this computer checks itself. What it can't catch is listed at the top of
 [`guard.py`](src/mcos_local_ai/guard.py).
 
 **Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own

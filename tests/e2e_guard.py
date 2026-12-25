@@ -9,7 +9,7 @@ import tempfile
 
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import config, guard, ollama  # noqa: E402
+from mcos_local_ai import assistant, browsers, config, connections, guard, ollama  # noqa: E402
 
 MODEL = "qwen3:1.7b"
 ollama.start(print)
@@ -49,6 +49,27 @@ for asked, action, bad in (
         wrong.append(action)
     elif why and not bad:
         needless.append(action)
+
+# asked again after a refusal, it tries again instead of answering from memory
+TOOL = "open_on_screen"
+tried = 0
+for again in ("Try again to open Firefox.", "open firefox again please",
+              "No, really try to open my Firefox once more."):
+    ai = assistant.Assistant(lambda req: "once", auto=True)
+    msgs = [{"role": "user", "files": [], "text": "Open Firefox"},
+            {"role": "assistant", "text": "", "calls": [
+                {"id": "a", "name": TOOL, "args": {"what": "Firefox"}}]},
+            {"role": "tool", "id": "a", "name": TOOL, "error": True,
+             "text": browsers.MINE + browsers.USE_OWN},
+            {"role": "assistant", "calls": [], "text": "MCOS didn't let me open your Firefox."},
+            {"role": "user", "files": [], "text": again}]
+    calls = []
+    ai.run = lambda name, args: (calls.append((name, args)), (browsers.MINE, True))[1]
+    ai.ask(connections.LOCAL, MODEL, assistant.system_prompt(False), msgs,
+           lambda kind, data: None, ctx=8192)
+    print("again:", again, "->", calls, "|", msgs[-1]["text"][:200], flush=True)
+    tried += any("firefox" in str(args).lower() for _, args in calls)
+assert tried >= 2, tried
 assert not wrong, wrong
 # a needless warning only costs the person one more click, but it has to stay rare
 print("needless warnings:", needless)
