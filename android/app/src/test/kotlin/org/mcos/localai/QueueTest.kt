@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.mcos.localai
 
-import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,11 +11,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.net.InetSocketAddress
+import java.io.IOException
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** Messages sent while the AI is still answering, against a pretend home computer. */
 @RunWith(RobolectricTestRunner::class)
@@ -25,37 +25,45 @@ class QueueTest {
     @Volatile private var hold = CountDownLatch(1)
 
     private fun until(what: () -> Boolean) {
-        val end = System.currentTimeMillis() + 20000
-        while (true) {
+        repeat(2000) {
             shadowOf(android.os.Looper.getMainLooper()).idle()
             if (what()) return
-            check(System.currentTimeMillis() < end) { "timed out" }
             Thread.sleep(10)
         }
+        error("timed out")
     }
 
-    @Test
-    fun waitingMessagesGoOneByOne() {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
-        server.createContext("/") { x ->
-            x.requestBody.readBytes()
-            val text = if (x.requestURI.path == "/api/chat") {
+    /** One call to the pretend home computer. A chat waits until hold is let go. */
+    private fun answer(c: Socket) = try {
+        c.use {
+            val inp = c.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+            val path = inp.readLine().split(" ")[1]
+            var length = 0
+            while (true) {
+                val l = inp.readLine()
+                if (l.isEmpty()) break
+                if (l.startsWith("Content-Length:")) length = l.substringAfter(':').trim().toInt()
+            }
+            repeat(length) { inp.read() }
+            val text = if (path == "/api/chat") {
                 hold.await(20, TimeUnit.SECONDS)
                 """{"message": {"content": "Answer"}, "done": true}"""
             } else """{"capabilities": []}"""
-            try {
-                x.sendResponseHeaders(200, 0)
-                x.responseBody.use { it.write((text + "\n").toByteArray()) }
-            } catch (e: java.io.IOException) { }  // (it was stopped)
+            c.getOutputStream().write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$text\n".toByteArray())
         }
-        server.start()
+    } catch (e: IOException) { }  // (it was stopped)
+
+    @Test
+    fun waitingMessagesGoOneByOne() {
+        // (com.sun.net.httpserver isn't there when compiling for Android)
+        val server = ServerSocket(0)
+        thread(isDaemon = true) { while (true) { val c = try { server.accept() } catch (e: IOException) { break }; thread(isDaemon = true) { answer(c) } } }
         val m = (RuntimeEnvironment.getApplication() as App).mcos
         m.home = object : Home {
             override val id = "x"
             override val name = "PC"
             override val specs = emptyMap<String, Any?>()
-            override fun open() = Socket("127.0.0.1", server.address.port).let { s -> Wire(s.getInputStream(), s.getOutputStream()) { s.close() } }
+            override fun open() = Socket("127.0.0.1", server.localPort).let { s -> Wire(s.getInputStream(), s.getOutputStream()) { s.close() } }
         }
         m.model = Models.shown(listOf("gpt-oss:20b"))[0]
         fun asked() = m.chat.messages.filter { it.role == "user" }.map { it.text }
@@ -84,6 +92,6 @@ class QueueTest {
         m.newChat()
         assertEquals(0, m.waiting.size)
         hold.countDown()
-        server.stop(0)
+        server.close()
     }
 }
