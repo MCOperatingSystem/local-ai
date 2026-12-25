@@ -48,6 +48,25 @@ try:
     out = agent.run_tool("run_command", {"command": "python3 hello/main.py || cat hello/main.py"})
     print(out)
     assert "hi" in out
+    # a build that's cut off is really over, and doesn't lock out the next one
+    code, out = vm.run("flock lock sh -c 'while :; do :; done'", timeout=5)
+    print("cut off:", code, out)
+    assert code == 124
+    code, out = vm.run("flock -w 5 lock echo built", timeout=60)
+    print("next build:", code, out)
+    assert code == 0 and "built" in out
+    # one that waits for an answer nobody can type is noticed, one that computes silently is left alone
+    why, seen = [], []
+    code, out = vm.run("echo 'Sure? [y/N]'; sleep 500", timeout=400, quiet=60, tell=seen.append,
+                       stopped=why.append)
+    print("stuck:", code, why, seen)
+    assert code == 124 and why == ["stuck"] and "Sure?" in "".join(seen)
+    code, out = vm.run("timeout 90 sh -c 'while :; do :; done'; echo done", timeout=400, quiet=60)
+    print("silent work:", code, out)
+    assert code == 0 and "done" in out
+    # a server left in the background doesn't keep the AI waiting
+    code, out = vm.run("sleep 500 & echo started", timeout=100)
+    assert code == 0 and "started" in out
     if vm.network_mode() == "internet":
         code, out = vm.run("curl -sS -m 60 -o /dev/null -w '%{http_code}' https://geo.mirror.pkgbuild.com/")
         print("internet:", code, out)

@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, knowledge, localai,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai,  # noqa: E402
                            ollama, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -88,6 +88,38 @@ class Base(unittest.TestCase):
         f = Fake(*answers)
         self.addCleanup(f.close)
         return f
+
+
+class OwnAiMemory(Base):
+    def ask(self, *answers):
+        f = self.fake(*answers)
+        with mock.patch.object(ollama, "API", f.url):
+            try:
+                return f, providers.stream(connections.LOCAL, "m", "sys", ASK, TOOL)
+            except providers.ProviderError as e:
+                return f, e
+
+    def test_thinking_without_end(self):
+        full = lines({"message": {"thinking": "hmm"}}, {"message": {}, "done": True, "done_reason": "length"})
+        f, msg = self.ask(full, lines({"message": {"content": "hi"}, "done": True, "done_reason": "stop"}))
+        self.assertEqual(msg["text"], "hi")
+        self.assertIs(f.body(0)["shift"], False)
+        self.assertNotIn("think", f.body(0))
+        self.assertIs(f.body(1)["think"], False)
+        self.assertIn("memory was full", str(self.ask(full, full)[1]))
+        self.assertIn("memory was full", str(self.ask(full, (400, "application/json", json.dumps(
+            {"error": "m does not support thinking"})))[1]))
+
+    def test_the_question_stays(self):
+        msgs = [{"role": "user", "text": "build my game", "files": []}]
+        for i in range(12):
+            msgs += [{"role": "assistant", "text": "", "calls": [{"id": f"c{i}", "name": "look", "args": {}}]},
+                     {"role": "tool", "id": f"c{i}", "name": "look", "text": f"{i} " + "x" * 6000}]
+            sent = providers._ollama_body("m", "sys", msgs, TOOL, 16384)["messages"]
+            self.assertLess(len(json.dumps(sent)), 16384 * 2)
+            self.assertEqual(sent[1]["content"], "build my game")
+            self.assertEqual(sent[-1]["content"], msgs[-1]["text"])
+        self.assertEqual(len(msgs[2]["text"]), 6002)          # the saved chat isn't touched
 
 
 class Companies(Base):
@@ -708,6 +740,53 @@ class Permission(Base):
             assistant.run_command("sleep 30 & sleep 30",
                                   lambda: time.monotonic() - t > 0.3)
         self.assertLess(time.monotonic() - t, 5)
+
+    def test_a_command_that_waits_for_nothing_is_stopped(self):
+        why, seen, t = [], [], time.monotonic()
+        code, out = assistant.run_command("echo 'Sure? [y/N]'; sleep 60", quiet=2, tell=seen.append,
+                                          stopped=why.append)
+        self.assertLess(time.monotonic() - t, 10)
+        self.assertEqual((code, why, "".join(seen)), (124, ["stuck"], "Sure? [y/N]\n"))
+        self.assertIn("Sure? [y/N]\n\n(Stopped: for 2 seconds it printed nothing", out)
+
+    def test_a_silent_build_that_works_is_not_stopped(self):
+        code, out = assistant.run_command("timeout 5 sh -c 'while :; do :; done'; echo built", quiet=2)
+        self.assertEqual((code, out), (0, "built\n"))
+
+    def test_a_command_has_an_end_even_when_it_keeps_printing(self):
+        why = []
+        code, out = assistant.run_command("while :; do echo x; sleep 0.1; done", timeout=1,
+                                          stopped=why.append)
+        self.assertEqual((code, why), (124, ["long"]))
+        self.assertIn("minutes", out)
+
+    def test_minutes_for_a_command(self):
+        self.assertEqual([jobs.limit(m) for m in (None, "x", 0, -1, 90, "90", 9999, 0.1)],
+                         [1800, 1800, 1800, 1800, 5400, 5400, 14400, 60])
+
+    def test_output_in_pieces_keeps_its_letters(self):
+        with tempfile.TemporaryFile() as f:
+            got = []
+            live = jobs.Live(f.fileno(), got.append)
+            for b in "aé€😀b".encode():
+                f.write(bytes([b]))
+                f.flush()
+                live.look()
+            self.assertEqual("".join(got), "aé€😀b")
+
+    def test_going_in_circles_ends(self):
+        a, sent = self.make(), []
+
+        def stream(conn, model, system, messages, tools, event, cancelled, ctx):
+            sent.append(messages[-1]["text"])
+            return {"role": "assistant", "text": "", "calls": [
+                {"id": f"c{len(sent)}", "name": "read_file", "args": {"path": self.file + "-not"}}]}
+        with mock.patch.object(a, "wake"), self.assertRaisesRegex(providers.ProviderError, "same thing"):
+            a.ask(connections.LOCAL, "m", "s", [{"role": "user", "text": "go", "files": []}],
+                  lambda k, d: None, stream=stream)
+        self.assertEqual(len(sent), 6)
+        self.assertNotIn("exactly this", sent[2])
+        self.assertIn("exactly this 3 times", sent[3])
 
     def test_browser_rules(self):
         class Browser:
@@ -1545,7 +1624,7 @@ class OwnAi(unittest.TestCase):
         new = os.path.join(tempfile.mkdtemp(), "game")
         with mock.patch.object(vm, "running", lambda: True), \
                 mock.patch.object(vm, "ready", lambda: True), \
-                mock.patch.object(vm, "run", lambda c: (0, "ran " + c)), \
+                mock.patch.object(vm, "run", lambda c, *more: (0, "ran " + c)), \
                 mock.patch.object(vm, "copy_out") as copy:
             self.assertEqual(a.run("safe_computer", {"command": "ls"}),
                              ("exit code 0\nran ls", False))
