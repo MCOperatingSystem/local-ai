@@ -4,6 +4,9 @@
 #
 #   mcos-local-ai            opens the window
 #   mcos-local-ai --bridge   the local API games use (what the mcos-local-ai-bridge service runs)
+#   mcos-local-ai --start-runner   starts this computer's own AI runner (installs it the first time)
+#   mcos-local-ai --specs    this computer's hardware as JSON
+# Server Link uses the last two when this computer is a connected AI for the others.
 
 import os
 import sys
@@ -20,8 +23,23 @@ def main():
     if args == ["--bridge"]:
         from mcos_local_ai import bridge
         return bridge.serve()
+    if args == ["--start-runner"]:
+        from mcos_local_ai import hardware, ollama, paths
+        gpu = hardware.detect(paths.root(), local=True).gpu
+        try:
+            ollama.start(amd=bool(gpu and gpu.vendor == "amd"), local=True)
+        except ollama.OllamaError as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(ollama.API)
+        return 0
+    if args == ["--specs"]:
+        import json
+        from mcos_local_ai import home
+        print(json.dumps(home._specs()))
+        return 0
     if args and args[0] in ("-h", "--help"):
-        print("usage: mcos-local-ai [--bridge]")
+        print("usage: mcos-local-ai [--bridge | --start-runner | --specs]")
         return 0
     from mcos_local_ai import ui
     return ui.main()
