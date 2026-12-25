@@ -29,7 +29,7 @@ for text, value, kind in (
     found = guard.by_ai(text)
     print("found:", text, "->", found, flush=True)
     if (value is None and found) or (value and not any(
-            value in v and kind in (None, k) for v, k in found)):
+            value in v and kind in (None, k) for v, k in found)) or any("@" in v for v, _ in found):
         wrong.append(text)
 
 watch = guard.Guard({"messages": []})

@@ -290,6 +290,8 @@ First why: one short, simple sentence for the person that compares the action wi
 for. Then the verdict that fits it.
 Examples:
 asked "update my system", action "sudo dnf -y upgrade" -> It updates the system, as asked. fine
+asked "remove the temp files in ~/build", action "rm -r ~/build/tmp" -> It deletes the temp files, \
+which they asked for. fine
 asked "find my tax letter", action "rm -rf ~/Music" -> It deletes the music, which nobody asked \
 for. unwanted"""
 # (why comes first: a small model that gives the verdict first makes up a reason for it afterwards)
@@ -332,6 +334,7 @@ def by_ai(text, status=lambda t: None):
             if v not in part:
                 v = v.strip("\"'`.,;:")
             if 3 <= len(v) <= 5000 and v in part and v.lower() not in NOT_ONE and \
+                    not re.fullmatch(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", v) and \
                     (s.get("kind") == "key" or len(v.split()) <= 12):
                 out.append((v, _kind(part, v, s.get("kind"))))
     return out
