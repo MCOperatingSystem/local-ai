@@ -96,6 +96,7 @@ class Runner(val home: Home) {
     /** One answer; event("text" or "thinking", piece) while it's written. */
     fun chat(model: String, messages: List<Map<String, Any?>>, tools: List<Any>, stop: Stop, event: (String, String) -> Unit): Msg {
         val body = linkedMapOf<String, Any?>("model" to model, "messages" to messages, "stream" to true,
+            "shift" to false,  // (with it a model that thinks in circles goes on for hours)
             "options" to mapOf("num_ctx" to CTX))
         if (tools.isNotEmpty()) body["tools"] = tools
         val text = StringBuilder()
@@ -118,6 +119,9 @@ class Runner(val home: Home) {
                 throw e
             }
         }
+        if (cut && text.isBlank() && calls.isEmpty())
+            throw Problem("The AI thought until its memory was full and never got to an answer. Ask for a smaller step, " +
+                "start a new chat, or pick another AI at the top.")
         if (cut) text.append("\n\n*(The answer reached its maximum length. Say \"go on\" for the rest.)*")
         return Msg("assistant", text.toString(), calls = if (cut) emptyList() else calls)
     }
