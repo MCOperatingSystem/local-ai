@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, hardware, ollama, paths
+from . import config, hardware, knowledge, ollama, paths
 
 PORT = 11437
 HELLO = b"mcos-home-1?"
@@ -164,7 +164,7 @@ def _specs():
     s = hardware.detect(paths.root(), local=True)
     return {"ram_total": s.ram_total, "ram_available": s.ram_available, "cpu_name": s.cpu_name,
             "cpu_threads": s.cpu_threads, "cpu_flags": sorted(s.cpu_flags),
-            "disk_free": s.disk_free, "gpus": [
+            "disk_free": s.disk_free, "wikipedia": bool(knowledge.zim_path()), "gpus": [
                 {"name": g.name, "vram": g.vram, "vendor": g.vendor, "dedicated": g.dedicated}
                 for g in s.gpus]}
 
@@ -206,10 +206,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                      "more. Connect it again in MCOS AI."})
         if self.path == "/specs" and self.command == "GET":
             return self.answer(200, _specs())
+        if self.path == "/wikipedia" and self.command == "POST":
+            return self.wikipedia(self.rfile.read(n) if 0 < n < 10_000 else b"")
         if not 0 <= n <= MAX_BODY or not any(
                 m == self.command and re.fullmatch(p, self.path) for m, p in ALLOWED):
             return self.answer(403, {"error": "That isn't shared."})
         self.forward(self.rfile.read(n) if n else None)
+
+    def wikipedia(self, body):
+        """An article from this computer's offline copy."""
+        try:
+            req = json.loads(body)
+            text = knowledge.read_here(str(req["query"])[:500], int(req.get("page") or 1))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return self.answer(400, {"error": "What should be looked up?"})
+        except Exception as e:  # noqa: BLE001  (a damaged file)
+            return self.answer(500, {"error": f"The copy of Wikipedia can't be read: {e}"})
+        if text is None:
+            return self.answer(404, {"error": "There's no offline copy of Wikipedia here."})
+        self.answer(200, {"text": text})
 
     def forward(self, body):
         try:
@@ -408,6 +423,38 @@ def open_url(req, timeout):
         raise OSError("no home PC is connected")
     req.add_header("Authorization", "Bearer " + d["token"])
     return _open(req, d["cert"], timeout)
+
+
+def wikipedia(query, page=1):
+    """An article from the home PC's offline copy of Wikipedia."""
+    req = urllib.request.Request(link()["url"] + "/wikipedia", method="POST", data=json.dumps(
+        {"query": query, "page": page}).encode())
+    with open_url(req, 60) as r:
+        return str(json.loads(r.read(1_000_000))["text"])
+
+
+_looked = 0.0
+
+
+def look_again():
+    """Notices in the background what changed on the home PC, like a new copy of Wikipedia. At
+    most every 10 minutes."""
+    global _looked
+    if _looked and time.monotonic() < _looked + 600:
+        return
+    _looked = time.monotonic()
+
+    def look():
+        try:
+            d = link()
+            with open_url(urllib.request.Request(d["url"] + "/specs"), 6) as r:
+                specs = json.loads(r.read(100_000))
+        except (OSError, ValueError, TypeError):
+            return
+        now = link()
+        if now and now["token"] == d["token"] and isinstance(specs, dict):
+            _write(link_file(), {**now, "specs": specs})
+    threading.Thread(target=look, daemon=True).start()
 
 
 def connect(code, address=""):

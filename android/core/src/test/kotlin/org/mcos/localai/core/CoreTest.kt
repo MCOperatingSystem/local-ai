@@ -70,6 +70,13 @@ class CoreTest {
             assertTrue(got[1].text.contains("https://example.org/a?b=1"))
             assertEquals("It's sunny: grüße 1. Sunny", text.toString())
 
+            // the home PC's offline copy of Wikipedia
+            got.clear()
+            Assistant(r, web).answer("wiki", chat, Runner.Stop(), on)
+            assertTrue(got[1].text, "about weather" in got[1].text && !got[1].bad)
+            Assistant(r, web).answer("link", chat, Runner.Stop(), on)
+            assertTrue(got[4].text, "about Rain cloud" in got[4].text)
+
             // a picture for an AI that can't see
             val pic = Chat("2", "", "today", listOf(Msg("user", "what's this?", listOf(Attached("a.jpg", true, "AAAA")))))
             assertTrue(assertThrows(Problem::class.java) { Assistant(r).answer("tools", pic, Runner.Stop(), on) }.message!!.contains("pictures"))
@@ -199,6 +206,34 @@ class CoreTest {
         for (a in listOf("1.1.1.1", "100.128.0.1", "2606:4700::1111")) assertFalse(a, Web.atHome(InetAddress.getByName(a)))
         val (text, bad) = Web().run(Call("open_page", mapOf("url" to "http://127.0.0.1:1/")))
         assertTrue(text, bad && "home network" in text)
+    }
+
+    @Test
+    fun `knows countries like the computers do`() {
+        val asks = listOf(mapOf("countries" to "Switzerland, usa, Congo, africa, Atlantis; Türkiye; the Netherlands, monaco, vatican, Norway, Sudan"), mapOf("language" to "portuguese"),
+            mapOf("region" to "Europe", "sort" to "size", "limit" to 3), mapOf("sort" to "density", "limit" to 60),
+            mapOf("region" to "north america", "smallest" to true), mapOf("region" to "Moon"), mapOf("countries" to "Atlantis"), mapOf("limit" to 60))
+        val p = ProcessBuilder("python3", "src/test/facts.py").redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        p.outputStream.use { it.write(Json.dumps(asks).toByteArray()) }
+        val theirs = Json.parse(p.inputStream.bufferedReader().readText().trim()).asList().map { it.asList() }
+        for ((a, t) in asks.zip(theirs)) {
+            val (text, bad) = Knowledge.countryFacts(a)
+            assertEquals(t[0], text)
+            assertEquals(t[1], bad)
+        }
+    }
+
+    @Test
+    fun `never loads Wikipedia`() {
+        for (u in listOf("https://en.wikipedia.org/wiki/Greenhouse_gas#Notes", "http://de.m.wikipedia.org./wiki/A?b=c", "https://wikipedia.org"))
+            assertTrue(u, Knowledge.isWikipedia(u))
+        for (u in listOf("https://notwikipedia.org/", "https://example.org/wikipedia.org", "https://example.org/?u=en.wikipedia.org"))
+            assertFalse(u, Knowledge.isWikipedia(u))
+        assertEquals("Greenhouse gas", Knowledge.titleOf("https://en.wikipedia.org/wiki/Greenhouse_gas#Notes"))
+        assertEquals("C++", Knowledge.titleOf("https://en.wikipedia.org/wiki/C++"))
+        assertEquals("sea level", Knowledge.titleOf("https://en.wikipedia.org/w/index.php?search=sea+level"))
+        val (text, bad) = Web().run(Call("open_page", mapOf("url" to "https://en.wikipedia.org/wiki/Cat")))
+        assertTrue(text, bad && "burden" in text)
     }
 
     @Test

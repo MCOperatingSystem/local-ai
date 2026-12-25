@@ -16,7 +16,7 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
-// the same list of AI models as on the computers
+// the same list of AI models and country facts as on the computers
 tasks.processResources {
-    from("../../data/catalog.json")
+    from("../../data/catalog.json", "../../data/countries.json")
 }

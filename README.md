@@ -54,12 +54,25 @@ myself (advanced)", off by default.
 With ChatGPT or an API key, a quick one is downloaded by itself and answers whenever the online
 AI can't. Cancel or remove it in Settings and it stays away.
 
+## Wikipedia and countries, offline
+
+AI traffic is a burden for Wikipedia, so the assistant never loads pages from wikipedia.org. It reads the
+copy you downloaded with [Offline Wikipedia](https://github.com/MCOperatingSystem/OfflineWIki), on this PC
+or on the home PC. Without a copy it uses other websites; it never starts that download itself.
+
+Population, size, languages, capital and neighbours of every country come with the app and need no
+internet. Sources: United Nations, World Population Prospects 2024 (population, CC BY 3.0 IGO), Demographic Yearbook
+2023 (size) and UNGEGN List of Country Names 2025 (official languages); [Unicode CLDR](https://cldr.unicode.org/)
+(how many people speak a language) and [GeoNames](https://www.geonames.org/) (capitals, neighbours,
+currencies, CC BY 4.0). [`tools/make-countries.py`](tools/make-countries.py) makes the list.
+See [`knowledge.py`](src/mcos_local_ai/knowledge.py).
+
 ## Home PC
 
 The switch at the top left picks where your own AI runs: **This PC**, or your **Home PC** with
 the better graphics card. On the home PC press Settings → "Share this PC's AI"; it shows a code
 to type on the other one. It works on the home network only, over TLS 1.3 with a pinned
-certificate, and shares only the AI, no files. See [`home.py`](src/mcos_local_ai/home.py).
+certificate, and shares only the AI and its offline Wikipedia, no files. See [`home.py`](src/mcos_local_ai/home.py).
 Files and commands always mean the computer you're sitting at.
 
 ## Android

@@ -18,4 +18,5 @@ ln -sf ../mcos-local-ai-bridge.service \
     "$dest/usr/lib/systemd/user/default.target.wants/mcos-local-ai-bridge.service"
 install -Dm644 "$src/data/mcos-local-ai.desktop" "$dest/usr/share/applications/mcos-local-ai.desktop"
 install -Dm644 "$src/data/catalog.json" "$dest/usr/share/mcos-local-ai/catalog.json"
+install -Dm644 "$src/data/countries.json" "$dest/usr/share/mcos-local-ai/countries.json"
 echo "$version" > "$dest/usr/share/mcos-local-ai/version"

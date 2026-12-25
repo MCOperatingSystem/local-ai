@@ -39,7 +39,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, ollama, overseers, paths, providers, remote, store, vm, web
+from . import browsers, config, connections, guard, hardware, knowledge, ollama, overseers, paths, providers, remote, store, vm, web
 
 MAX_STEPS = 60
 MAX_TEXT = 16000
@@ -71,6 +71,14 @@ TOOLS = [
     _tool("open_page", "Read a web page as plain text (a search result or any http(s) link).",
           ["url"], url=("string", "The address"),
           page=("integer", "Part of a long page, from 1")),
+    _tool("country_facts", "Population, size, languages, capital, currency and neighbours of every "
+          "country, from UN data on this computer (no internet needed). Name countries, or leave "
+          "that out to get a list, e.g. where a language is spoken or the biggest countries.", [],
+          countries=("string", "One or more countries, with commas between them"),
+          language=("string", "Only countries where this is spoken, e.g. Portuguese"),
+          region=("string", "Only this part of the world, e.g. Europe or Western Africa"),
+          sort=("string", "population, size or density"),
+          smallest=("boolean", "Smallest first"), limit=("integer", "How many, normally 15")),
     _tool("list_folder", "List what's in a folder on the person's computer.", ["path"],
           path=("string", "Folder, e.g. ~/Documents")),
     _tool("find_files", "Find files by name in a folder and the folders inside it.",
@@ -96,6 +104,12 @@ TOOLS = [
     _tool("open_on_screen", "Open a file, folder or installed app on the person's screen. The "
           "app refuses websites and the person's browsers.", ["what"], what=("string", "A path or an app's name")),
 ]
+WIKI_TOOL = _tool(
+    "wikipedia", "Read English Wikipedia from an offline copy at the person's home. Use it first for "
+    "general knowledge: people, places, history, science, how things work. Returns the article that "
+    "fits best and the names of others. It doesn't have the latest news.", ["query"],
+    query=("string", "An article's title or a few English words"),
+    page=("integer", "Part of a long article, from 1"))
 STORE_TOOLS = [
     _tool("mcos_store_apps", "List the apps in the MCOS Store, the app store on this computer, "
           "and which ones are installed.", []),
@@ -154,7 +168,9 @@ question needs no tool, just answer it.
 {about_store()}
 How to talk: many people here know nothing about computers. Use everyday words and short \
 answers, and say what you did and what they'll see. Keep commands and technical details out of \
-the answer unless they ask or clearly know them. When facts come from the web, link the pages.
+the answer unless they ask or clearly know them. When facts come from the web, link the pages. \
+Never load anything from wikipedia.org: AI traffic is a burden for Wikipedia. For facts about \
+countries use country_facts.
 
 Rules:
 - Just do what they asked, with your tools and without asking first: the app itself asks the \
@@ -278,7 +294,7 @@ class Assistant:
     def tools(self):
         if self.private:
             return []
-        return TOOLS + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else [])
+        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else [])
 
     # --- the conversation -------------------------------------------------------------------
 
@@ -563,10 +579,19 @@ class Assistant:
         res = web.search(str(a["query"]))
         return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
 
+    def do_wikipedia(self, a):
+        return knowledge.wikipedia(str(a["query"]), int(a.get("page") or 1))
+
+    def do_country_facts(self, a):
+        return knowledge.country_facts(**{k: a[k] for k in (
+            "countries", "language", "region", "sort", "smallest", "limit") if a.get(k)})
+
     def do_open_page(self, a):
         url = str(a["url"]).strip()
         if not re.match(r"https?://", url):
             return "Only http(s) links can be opened.", True
+        if knowledge.is_wikipedia(url):
+            return knowledge.instead_of(url)
 
         def ok(u):
             if self.at_home(u):
@@ -672,6 +697,8 @@ class Assistant:
             return self.do_update_computer({})      # that one can tell what really happened
         if no := browsers.refuse(command):
             return no + " Nothing was done.", True
+        if knowledge.loads_wikipedia(command):
+            return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         if not command.startswith("sudo "):
             browsers.sandbox()            # says so if there's none, before the person is asked
         admin = re.search(r"\b(sudo|pkexec|su|doas|run0)\b", command)
@@ -734,6 +761,8 @@ class Assistant:
     def do_safe_computer(self, a):
         if no := self.start_safe():
             return no, True
+        if knowledge.loads_wikipedia(str(a["command"])):
+            return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         code, out = vm.run(str(a["command"]))
         return f"exit code {code}\n{clip(out)}", code != 0
 
@@ -768,6 +797,11 @@ class Assistant:
             url = "https://" + url
         if not re.match(r"https?://", url):
             return "Only http(s) links can be opened.", True
+        if knowledge.is_wikipedia(url):
+            text, bad = knowledge.instead_of(url)
+            return ("The browser didn't open Wikipedia; this is from the offline copy. To show it to "
+                    "the person, use open_on_screen with \"Offline Wikipedia\".\n\n" if not bad
+                    else "") + text, bad
         if no := self.may_visit(url):
             return no, True
         self.browser.open(url)

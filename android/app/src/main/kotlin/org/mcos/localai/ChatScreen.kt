@@ -190,7 +190,12 @@ private fun Said(m: Msg) = Column(Modifier.fillMaxWidth().padding(vertical = 6.d
     }
 }
 
-private fun doing(call: Call) = if (call.name == "web_search") "Searching the web: ${call.args["query"].asStr()}" else "Reading ${site(call)}"
+private fun doing(call: Call) = when (call.name) {
+    "web_search" -> "Searching the web: ${call.args["query"].asStr()}"
+    "wikipedia" -> "Reading offline Wikipedia: ${call.args["query"].asStr()}"
+    "country_facts" -> "Looking up countries"
+    else -> "Reading ${site(call)}"
+}
 
 private fun site(call: Call) = try { java.net.URI(call.args["url"].asStr()).host.removePrefix("www.") } catch (e: Exception) { "a page" }
 
@@ -199,6 +204,8 @@ private fun Done(call: Call?, result: Msg) {
     val text = when {
         call == null -> "Used the web"
         call.name == "web_search" -> "Searched the web: ${call.args["query"].asStr()}"
+        call.name == "wikipedia" -> "Read offline Wikipedia: ${call.args["query"].asStr()}"
+        call.name == "country_facts" -> "Looked up countries"
         else -> "Read ${site(call)}"
     }
     Row(verticalAlignment = Alignment.CenterVertically) {

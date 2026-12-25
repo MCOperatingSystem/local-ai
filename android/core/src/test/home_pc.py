@@ -44,7 +44,7 @@ class Runner(http.server.BaseHTTPRequestHandler):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         m = d["model"]
         if self.path == "/api/show":
-            return self.answer({"capabilities": ["completion"] + (["tools"] if m == "tools" else [])})
+            return self.answer({"capabilities": ["completion"] + (["tools"] if m in ("tools", "wiki", "link") else [])})
         if self.path == "/api/pull":
             return self.lines({"status": "pulling"}, {"status": "x", "completed": 5, "total": 10}, {"status": "success"})
         if m == "broken":
@@ -57,6 +57,11 @@ class Runner(http.server.BaseHTTPRequestHandler):
         if m == "tools" and last["role"] == "user":
             return self.lines({"message": {"tool_calls": [{"function": {
                 "name": "web_search", "arguments": {"query": "weather today"}}}]}}, {"done": True, "done_reason": "stop"})
+        if m in ("wiki", "link") and last["role"] == "user":
+            return self.lines({"message": {"tool_calls": [{"function": {
+                "name": "wikipedia", "arguments": {"query": "weather"}} if m == "wiki" else {
+                "name": "open_page", "arguments": {"url": "https://en.wikipedia.org/wiki/Rain_cloud"}}}]}},
+                {"done": True, "done_reason": "stop"})
         said = last["content"].split("\n")[0].replace("1. 1.", "1.")
         self.lines({"message": {"thinking": "hm"}}, {"message": {"content": "It's sunny: "}},
                    {"message": {"content": "grüße " + said}}, {"done": True, "done_reason": "stop"})
@@ -65,7 +70,10 @@ class Runner(http.server.BaseHTTPRequestHandler):
 runner = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Runner)
 threading.Thread(target=runner.serve_forever, daemon=True).start()
 os.environ["MCOS_OLLAMA_HOST"] = f"127.0.0.1:{runner.server_port}"
-from mcos_local_ai import home  # noqa: E402
+from mcos_local_ai import home, knowledge  # noqa: E402
+
+knowledge.zim_path = lambda: "/x.zim"
+knowledge.read_here = lambda query, page=1: f"about {query}, part {page}"
 
 home.share(True)
 host = home.Host(port=0)
