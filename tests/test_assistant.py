@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, localai,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, knowledge, localai,  # noqa: E402
                            ollama, overseers, paths, picker, providers, remote, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -1030,6 +1030,123 @@ class Chats(Base):
         self.assertEqual([m for _, m, _ in connections.choices()], ["q"])
 
 
+READER = """
+from collections import namedtuple
+E = namedtuple("E", "index title mimetype")
+class ZimFile:
+    def __init__(self, path):
+        self.path = path
+        if "damaged" in open(path).read():
+            raise ValueError("it's cut short.")
+        self.all = [E(0, "Cat", "text/html"), E(1, "Category theory", "text/html"), E(2, "S", "text/css")]
+    def close(self): pass
+    def resolve(self, e): return e
+    def title_search(self, q, n): return [e for e in self.all if e.title.lower().startswith(q.lower())]
+    def fulltext_search(self, q, n): return [self.all[1]] if "mathematics" in q else []
+    def content(self, e):
+        return (f"<h1>{e.title}</h1><table><tr><th>Legs</th><td>4</td></tr></table><p>About {e.title}.[1]</p>"
+                + "<p>word</p>" * 3000 + "<h2>References</h2><p>a book</p>").encode()
+"""
+
+
+def offline_copy(test, content="fine"):
+    """A pretend Offline Wikipedia with a downloaded copy. Returns the copy's path."""
+    d = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, d)
+    os.mkdir(os.path.join(d, "offline-wiki"))
+    copy = os.path.join(d, "wikipedia_en_all_nopic_2026-06.zim")
+    for path, text in ((copy, content), (os.path.join(d, "zim.py"), READER),
+                       (os.path.join(d, "offline-wiki", "settings.json"), json.dumps({"file": copy}))):
+        with open(path, "w") as f:
+            f.write(text)
+    for p in (mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": d}),
+              mock.patch.object(knowledge, "READER", os.path.join(d, "zim.py"))):
+        p.start()
+        test.addCleanup(p.stop)
+    return copy
+
+
+class Knowledge(unittest.TestCase):
+    """The offline Wikipedia and the country facts."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tempfile.mkdtemp(),
+                                         "MCOS_LOCAL_AI_HOME": tempfile.mkdtemp()})
+        p.start()
+        self.addCleanup(p.stop)
+        self.a = assistant.Assistant(lambda r: self.fail(r.title), auto=True, unchecked=True)
+        they_say(self, None)
+
+    def test_reads_the_offline_copy(self):
+        copy = offline_copy(self)
+        self.assertIn("wikipedia", [t["name"] for t in self.a.tools])
+        text, bad = self.a.run("wikipedia", {"query": "cat"})
+        self.assertFalse(bad)
+        self.assertTrue(text.startswith("Cat\nFrom Wikipedia, the offline copy from 2026-06 (part 1 of 2)"), text[:99])
+        self.assertIn("Legs 4", text)
+        self.assertIn("About Cat.\n", text)
+        self.assertIn("Other articles: Category theory", text)
+        last = self.a.run("wikipedia", {"query": "cat", "page": 9})[0]
+        self.assertIn("(part 2 of 2)", last)
+        self.assertNotIn("a book", last)
+        self.assertIn("Category theory", self.a.run("wikipedia", {"query": "AND (mathematics) OR -x"})[0][:20])
+        self.assertIn("Nothing about", self.a.run("wikipedia", {"query": "zzz"})[0])
+        os.remove(copy)
+        self.assertNotIn("wikipedia", [t["name"] for t in self.a.tools])
+
+    def test_a_damaged_copy_says_so(self):
+        offline_copy(self, "damaged")
+        text, bad = self.a.run("wikipedia", {"query": "cat"})
+        self.assertTrue(bad and "cut short" in text and "other websites" in text, text)
+
+    def test_never_loads_wikipedia(self):
+        links = ("https://en.wikipedia.org/wiki/Cat", "http://en.m.wikipedia.org/w/index.php?title=Cat&x=1",
+                 "https://en.wikipedia.org./wiki/Cat#Legs")
+        self.a.browser = mock.Mock()
+        with mock.patch.object(web.urllib.request, "build_opener", side_effect=AssertionError):
+            for tool in ("open_page", "browser_open"):
+                text, bad = self.a.run(tool, {"url": links[0]})
+                self.assertTrue(bad and "Offline Wikipedia" in text and "Nothing was opened" in text)
+            offline_copy(self)
+            for u in links:
+                for tool in ("open_page", "browser_open"):
+                    text, bad = self.a.run(tool, {"url": u})
+                    self.assertTrue(not bad and "About Cat." in text, (u, text[:99]))
+                self.assertIn("About Cat.", web.run("open_page", {"url": u}))
+            self.assertTrue(self.a.run("run_command", {
+                "command": "curl -s https://en.wikipedia.org/wiki/Cat", "why": "x"})[1])
+            with self.assertRaises(OSError):
+                web._get(links[0])
+        self.a.browser.open.assert_not_called()
+        self.assertFalse(knowledge.is_wikipedia("https://example.org/wikipedia.org"))
+        self.assertFalse(knowledge.loads_wikipedia("echo https://en.wikipedia.org/wiki/Cat >> links.txt"))
+
+    def test_a_link_that_leads_to_wikipedia(self):
+        fake = Fake((302, "text/html", ""))
+        self.addCleanup(fake.srv.shutdown)
+        with mock.patch.object(knowledge, "is_wikipedia", lambda u: "stolen" in u):
+            with self.assertRaisesRegex(OSError, "sends you on to Wikipedia"):
+                web._get(fake.url)
+
+    def test_country_facts(self):
+        def ask(**a):
+            text, bad = self.a.run("country_facts", a)
+            self.assertFalse(bad, text)
+            return text
+        c = ask(countries="switzerland")
+        for part in ("Capital: Bern", "UN estimate for 2026", "km²", "German (official", "Italian (official", "Austria"):
+            self.assertIn(part, c)
+        self.assertEqual(ask(countries="Korea, Türkiye, the UK, USA").count("Capital:"), 5)
+        self.assertIn("1. Brazil", ask(language="Portuguese"))
+        self.assertIn("1. India", ask())
+        self.assertIn("1. Russia", ask(region="Europe", sort="size", limit="3"))
+        self.assertIn("Not in the list of countries: Atlantis", ask(countries="Peru, Atlantis"))
+        self.assertTrue(self.a.run("country_facts", {"countries": "Atlantis"})[1])
+        d = knowledge._countries()
+        self.assertEqual(sum(x["un"] == "member" for x in d["countries"]), 193)
+        self.assertEqual(round(sum(x["population"] for x in d["countries"]) / d["world"]["World"], 3), 1)
+
+
 class HomeNetwork(unittest.TestCase):
     def test_private_addresses(self):
         for u in ("http://127.0.0.1/", "http://192.168.0.1", "http://[::1]/", "http://10.1.1.1",
@@ -1062,6 +1179,27 @@ class HomePc(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": folder})
         p.start()
         self.addCleanup(p.stop)
+
+    def test_reads_the_home_pcs_copy_of_wikipedia(self):
+        copy = offline_copy(self)
+        home.connect(self.code, self.address)
+        self.assertTrue(home.link()["specs"]["wikipedia"])
+        self.assertIn("About Cat.", home.wikipedia("Cat"))
+        # the copy is only there, not here
+        here = mock.patch.object(knowledge, "read_here", side_effect=[None, "from the home PC"])
+        with mock.patch.object(home, "look_again"), here:
+            self.assertEqual(knowledge.wikipedia("Cat"), ("from the home PC", False))
+        os.remove(copy)
+        with mock.patch.object(home, "look_again"):
+            text, bad = knowledge.wikipedia("Cat")
+        self.assertTrue(bad and "home PC" in text, text)
+        # it notices that the copy is gone
+        with mock.patch.object(home, "_looked", 0.0):
+            home.look_again()
+            end = time.monotonic() + 20
+            while home.link()["specs"]["wikipedia"] and time.monotonic() < end:
+                time.sleep(0.05)
+        self.assertFalse(knowledge.has_wikipedia())
 
     def test_pair_use_and_take_back(self):
         with self.assertRaises(home.HomeError):

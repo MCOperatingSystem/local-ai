@@ -251,6 +251,8 @@ class Answer(QWidget):
 
 
 STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web page", "url"),
+         "wikipedia": ("Read offline Wikipedia", "query"),
+         "country_facts": ("Look up countries", "countries"),
          "list_folder": ("Look in a folder", "path"),
          "find_files": ("Look for files", "name"), "read_file": ("Read a file", "path"),
          "write_file": ("Write a file", "path"), "edit_file": ("Change a file", "path"),

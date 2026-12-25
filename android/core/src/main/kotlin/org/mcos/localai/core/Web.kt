@@ -69,9 +69,9 @@ class Web(private val get: (String, String?) -> Pair<String, String> = ::fetch) 
                 mapOf("url" to mapOf("type" to "string", "description" to "The address"),
                     "page" to mapOf("type" to "integer", "description" to "Part of a long page, from 1"))))
 
-        private fun tool(name: String, about: String, required: String, props: Map<String, Any>) = mapOf("type" to "function",
+        internal fun tool(name: String, about: String, required: String?, props: Map<String, Any>) = mapOf("type" to "function",
             "function" to mapOf("name" to name, "description" to about,
-                "parameters" to mapOf("type" to "object", "required" to listOf(required), "properties" to props)))
+                "parameters" to mapOf("type" to "object", "required" to listOfNotNull(required), "properties" to props)))
 
         fun unescape(s: String) = Regex("&(#x?[0-9a-fA-F]+|\\w+);").replace(s) { m ->
             val v = m.groupValues[1]
@@ -126,6 +126,7 @@ class Web(private val get: (String, String?) -> Pair<String, String> = ::fetch) 
             var url = address
             var data = post
             repeat(6) {
+                if (Knowledge.isWikipedia(url)) throw IOException(Knowledge.NOT_ONLINE)
                 val u = URL(url)
                 if (u.protocol != "http" && u.protocol != "https") throw IOException("only http(s) links can be opened")
                 val host = u.host.trim('[', ']')

@@ -11,6 +11,8 @@ import socket
 import urllib.parse
 import urllib.request
 
+from . import knowledge
+
 UA = "Mozilla/5.0 (X11; Linux x86_64) mcos-local-ai"
 MAX_TEXT = 12000
 # Search engines that need no account and don't track, tried in order.
@@ -52,6 +54,8 @@ class _Text(html.parser.HTMLParser):
             self._in_title = True
         if tag in self.BLOCK:
             self.out.append("\n")
+        if tag in ("td", "th"):
+            self.out.append(" ")
         if tag == "a" and not self.skip:
             self._href = dict(attrs).get("href")
 
@@ -97,12 +101,16 @@ class _Guard(urllib.request.HTTPRedirectHandler):
         self.allow = allow
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if knowledge.is_wikipedia(newurl):
+            raise OSError("it sends you on to Wikipedia. " + knowledge.NOT_ONLINE)
         if not self.allow(newurl):
             raise OSError(f"it sends you on to {newurl}, which isn't allowed")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _get(url, timeout=30, data=None, allow=lambda url: True):
+    if knowledge.is_wikipedia(url):
+        raise OSError(knowledge.NOT_ONLINE)
     req = urllib.request.Request(url, data=data,
                                  headers={"User-Agent": UA, "Accept-Language": "en"})
     with urllib.request.build_opener(_Guard(allow)).open(req, timeout=timeout) as r:
@@ -190,6 +198,8 @@ def run(name, args, get=None):
             url = str(args.get("url") or "").strip()
             if not re.match(r"https?://", url):
                 return "Only http(s) links can be opened."
+            if knowledge.is_wikipedia(url):
+                return knowledge.instead_of(url)[0]
             kind, body = get(url)
             if "html" in kind or body.lstrip()[:1] == "<":
                 title, text = page_text(body)
