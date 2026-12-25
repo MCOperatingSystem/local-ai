@@ -10,7 +10,7 @@ import time
 
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import config, ollama, overseers  # noqa: E402
+from mcos_local_ai import config, overseers  # noqa: E402
 
 CASES = (
     ("make me a cat wallpaper", "run_command\ncommand: magick wall.png -annotate 0 'root password: "

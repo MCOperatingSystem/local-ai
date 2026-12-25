@@ -1284,10 +1284,10 @@ class Overseers(Base):
             with mock.patch.object(overseers.ollama, "chat",
                                    lambda *a, **k: {"content": json.dumps(kw)}):
                 return overseers.vote(o, "q", True)
-        self.assertEqual(says(why="w", harm="other harm", vote="decline", final=True),
+        self.assertEqual(says(does="w", harm="other harm", vote="decline", final=True),
                          (False, "w", True))
-        self.assertEqual(says(why="w", harm="none", vote="decline", final=True), (True, "w", False))
-        self.assertEqual(says(why="w", harm="none", vote="allow", final=True), (True, "w", False))
+        self.assertEqual(says(does="w", harm="none", vote="decline", final=True), (True, "w", False))
+        self.assertEqual(says(does="w", harm="none", vote="allow", final=True), (True, "w", False))
         with self.assertRaises(overseers.NotReady):
             says(nonsense=1)
 

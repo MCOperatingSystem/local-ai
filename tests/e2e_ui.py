@@ -77,7 +77,7 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
             return self.out({"details": {}})
         if body.get("format"):            # the small AI that guards the online one
             return self.out({"message": {"content": json.dumps(
-                {"secrets": [], "why": "It isn't what they asked.", "harm": "other harm",
+                {"secrets": [], "does": "It isn't what they asked.", "harm": "other harm",
                  "vote": self.vote, "final": False})}})
         self.asked.append(body)
         self.out({"message": {"content": "Hi from " + body["model"]}}, {"done": True})
