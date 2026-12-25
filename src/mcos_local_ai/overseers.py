@@ -65,11 +65,13 @@ def level():
 
 
 def installed():
-    with remote.here():
-        try:
-            return {o.tag for o in OVERSEERS if ollama.has(o.tag)}
-        except (ollama.OllamaError, OSError):
-            return set()
+    """The ones downloaded to this computer, without asking the runner (it may not run yet)."""
+    return {o.tag for o in OVERSEERS} & set(config.load().get("overseers") or [])
+
+
+def forget(tags):
+    """They're gone, so they're downloaded again when needed."""
+    config.update(overseers=[t for t in config.load().get("overseers") or [] if t not in tags])
 
 
 def team(watched, have=None):
@@ -77,6 +79,37 @@ def team(watched, have=None):
     have = installed() if have is None else have
     able = [o for o in OVERSEERS if o.maker not in watched]
     return sorted(able, key=lambda o: o.tag not in have)[:LEVELS[level()]]
+
+
+def needed(watched, have=None):
+    """The ones an AI by these makers still misses here."""
+    have = installed() if have is None else have
+    return [o for o in team(watched, have) if o.tag not in have]
+
+
+def fetch(todo, progress, cancelled):
+    """Downloads them. False when stopped."""
+    with remote.here():
+        specs = hardware.detect(paths.root(), local=True)
+        size = sum(o.gb for o in todo)
+        if (size + 5) * hardware.GB > specs.disk_free:
+            raise RuntimeError(f"The disk is too full for the small AIs that oversee the others: "
+                               f"they need {size:.0f} GB.")
+        if specs.ram_total and max(o.gb for o in todo) * 1.5 * hardware.GB > specs.ram_total:
+            raise RuntimeError("This PC has too little memory for the small AIs that oversee the "
+                               "others, so MCOS asks you instead.")
+        ollama.start(lambda s: progress(s, None),
+                     amd=bool(specs.gpu and specs.gpu.vendor == "amd"))
+        for i, o in enumerate(todo, 1):
+            count = f" ({i} of {len(todo)})" if len(todo) > 1 else ""
+            if not ollama.pull(o.tag, lambda done, total, _: total and progress(
+                    f"Downloading AI model: {done / hardware.GB:.1f} of "
+                    f"{total / hardware.GB:.1f} GB{count}", done / total), cancelled):
+                return False
+            config.remember_model(o.tag)
+            config.update(overseers=[*(installed() - {o.tag}), o.tag])
+            config.touch_model(o.tag)
+    return True
 
 
 VOTE = """An AI assistant works on a person's computer. You oversee it: you decide whether it may \
@@ -141,6 +174,9 @@ def decide(action, asked, watched, status=lambda t: None, cancelled=lambda: Fals
     """Whether an AI by these makers may do this. asked: what the person wrote, newest last."""
     if len(action) > LONGEST:
         raise NotReady("It's too long to check.")
+    us = team(watched)
+    if len(us) < LEVELS[level()] or needed(watched):
+        raise NotReady()
     with remote.here():
         try:
             if not ollama.running():
@@ -148,9 +184,9 @@ def decide(action, asked, watched, status=lambda t: None, cancelled=lambda: Fals
                 ollama.start(status, amd=bool(gpu and gpu.vendor == "amd"))
         except (ollama.OllamaError, OSError) as e:
             raise NotReady() from e
-        have = installed()
-        us = team(watched, have)
-        if len(us) < LEVELS[level()] or any(o.tag not in have for o in us):
+        gone = [o.tag for o in us if not ollama.has(o.tag)]
+        if gone:
+            forget(gone)
             raise NotReady()
         config.touch_model(*[o.tag for o in us])
         question = ("What the person asked for, newest last:\n" + "\n---\n".join(asked)

@@ -25,7 +25,7 @@ from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton  # noqa: E402
 
 from mcos_local_ai import (cards, chats, config, connect, connections, home, localai,  # noqa: E402
-                           ollama, picker, remote, secure, ui)
+                           ollama, overseers, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
 posted, requests, slow = [], [], threading.Event()
@@ -63,7 +63,7 @@ I saved the list in your home folder."""
 
 class FakeOllama(http.server.BaseHTTPRequestHandler):
     """The runner on this computer (and, through home.Host, on the "home PC")."""
-    have, asked = set(), []
+    have, asked, vote = set(), [], "allow"
 
     def do_GET(self):
         self.out({"version": "0", "models": [{"name": n} for n in self.have]})
@@ -77,7 +77,8 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
             return self.out({"details": {}})
         if body.get("format"):            # the small AI that guards the online one
             return self.out({"message": {"content": json.dumps(
-                {"secrets": [], "verdict": "fine", "why": ""})}})
+                {"secrets": [], "why": "It isn't what they asked.", "harm": "other harm",
+                 "vote": self.vote, "final": False})}})
         self.asked.append(body)
         self.out({"message": {"content": "Hi from " + body["model"]}}, {"done": True})
 
@@ -250,6 +251,27 @@ assert open(TARGET).read() == "bread\ncheese\n"
 assert w.chat["messages"][-1]["text"] == ANSWER
 shot(w, "3-answer")
 
+# an overseer of another maker came along by itself, and its no is shown
+assert config.load()["overseers"] == [overseers.OVERSEERS[0].tag] and not w.setup.guards_off
+os.remove(TARGET)
+FakeOllama.vote = "decline"
+w.new_chat()
+write(w, "Plan my Saturday and save the shopping list")
+until(lambda: w.worker is None or w.ask_card is not None)
+assert w.ask_card is None and not os.path.exists(TARGET)
+assert any(x.text().startswith("✋") for x in w.talk.findChildren(QLabel))
+shot(w, "3-declined")
+FakeOllama.vote = "allow"
+w.open_settings()
+card = w.findChildren(cards.SecurityCard)[-1]
+assert card.levels["low"].isChecked()
+shot(w, "3-security")
+card.levels["medium"].click()
+until(lambda: w.setup.job is None)
+assert len(config.load()["overseers"]) == 2 and card.state.text().startswith("✓")
+w.stack.currentWidget().ensureWidgetVisible(card)
+shot(w, "3-security")
+w.new_chat()
 w.composer.set_mode(False)
 assert w.composer.mode.text().startswith("Asks first") and config.load()["works_alone"] is False
 write(w, "Is The Hobbit in the library? Use the browser")
