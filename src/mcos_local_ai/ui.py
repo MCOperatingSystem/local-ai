@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
                              QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QSplitter, QStackedWidget, QTextBrowser,
                              QToolButton, QVBoxLayout, QWidget)
 
-from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, hardware, home,
+from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, guard, hardware, home,
                ollama, paths, providers, remote, support, vm)
 from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, Setup, place
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -581,6 +581,7 @@ class Worker(QThread):
         self._answer, self._ready = None, threading.Event()
         self.brain = assistant.Assistant(self.approve, browser, auto, lambda: self.stopped)
         self.brain.allowed = allowed
+        self.brain.guard = guard.Guard(chat)
         self.brain.private = bool(chat.get("vault"))
         self.slow = False
 
@@ -805,7 +806,7 @@ class Conversation(Page):
                 self.add_user(m)
             elif m["role"] == "assistant":
                 if m.get("text", "").strip():
-                    self.add(Answer(m["text"]))
+                    self.add(Answer(guard.shown(chat, m["text"])))
                 for c in m.get("calls") or []:
                     steps[c["id"]] = self.add(Step.of_call(c))
                     steps[c["id"]].finish(False)
@@ -819,11 +820,12 @@ class Conversation(Page):
         for x in m.get("files") or []:
             lay.addWidget(lab("📎 " + x["name"], "soft"))
         if m["text"]:
-            t = lab(m["text"])
+            text = guard.shown(self.win.chat or {}, m["text"])
+            t = lab(text)
             t.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             lay.addWidget(t)
             # short messages get a small bubble, long ones wrap
-            need = max(t.fontMetrics().horizontalAdvance(x) for x in m["text"].split("\n")) + 8
+            need = max(t.fontMetrics().horizontalAdvance(x) for x in text.split("\n")) + 8
             t.setMinimumWidth(min(need, 480))
         f.setMaximumWidth(580)
         w = QWidget()
@@ -836,6 +838,7 @@ class Conversation(Page):
     def add_actions(self, chat):
         last = next((m["text"] for m in reversed(chat["messages"])
                      if m["role"] == "assistant" and m.get("text")), "")
+        last = guard.shown(chat, last)
         w = QWidget()
         r = row()
         r.setContentsMargins(0, 0, 0, 10)
@@ -1352,6 +1355,13 @@ class Window(QMainWindow):
         self.refresh()
         self.composer.box.setFocus()
 
+        def recalled(new):
+            if new and self.chat is chat and self.worker is None:
+                guard.restore(chat)
+                self.talk.show_chat(chat)
+        if chat.get("secrets"):
+            background(lambda w: guard.recall(chat), recalled)
+
     def send(self, text, files):
         if self.choice is None and not self.private():
             self._page(WelcomePage(self))
@@ -1382,7 +1392,13 @@ class Window(QMainWindow):
         self.work()
 
     def work(self):
-        self.save_chat()
+        new = [] if self.private() or self.choice[0] == "local" else \
+            [m for m in self.chat["messages"] if m["role"] == "user" and not m.get("checked")]
+        for m in new:
+            for v, kind in guard.by_rules(m["text"]):
+                guard.add(self.chat, v, kind)
+        if not new:
+            self.save_chat()              # (else once it's been looked at for passwords)
         choice = ("local", self.chat["model"]) if self.private() else self.choice
         self.worker = Worker(self.chat, choice, self.auto, self.allowed, self.browser)
         self.worker.event.connect(self.on_event)
@@ -1410,7 +1426,7 @@ class Window(QMainWindow):
 
     def paint_text(self):
         if self.live is not None:
-            self.live.show_text(self.pending)
+            self.live.show_text(guard.shown(self.chat, self.pending))
 
     def on_event(self, kind, data):
         if self.sender() is not self.worker:
@@ -1429,6 +1445,17 @@ class Window(QMainWindow):
                 self.end_thinking()
                 self.live = self.talk.add(Answer())
                 self.painter.start()
+        elif kind == "checked":           # passwords in it are known now, so it can be saved
+            self.chat["title"] = guard.shown(self.chat, guard.mask(
+                self.chat, self.chat["title"], False))
+            self.save_chat()
+            self.fill_chats()
+            hidden, company = data
+            if hidden:
+                self.talk.lay.insertWidget(self.talk.lay.indexOf(self.thinking) if self.thinking
+                                           else self.talk.lay.count() - 1, lab(
+                    f"🔒 {company} doesn't get {' or '.join(hidden)}, only a random stand-in.",
+                    "soft"))
         elif kind == "offline":           # the own AI takes over: what came so far is dropped
             self.painter.stop()
             if self.live is not None:
@@ -1447,7 +1474,7 @@ class Window(QMainWindow):
             if self.live is None and data["text"].strip():
                 self.live = self.talk.add(Answer())
             if self.live is not None:
-                self.live.show_text(data["text"])
+                self.live.show_text(guard.shown(self.chat, data["text"]))
             self.painter.stop()
             self.live, self.pending = None, ""
             self.save_chat()
@@ -1498,7 +1525,7 @@ class Window(QMainWindow):
             self.chat["messages"].append({"role": "assistant", "text": self.pending,
                                           "calls": []})
             if self.live is not None:
-                self.live.show_text(self.pending)
+                self.live.show_text(guard.shown(self.chat, self.pending))
         self.live, self.step, self.pending = None, None, ""
         if self.worker not in _ending:
             self.worker.wait()

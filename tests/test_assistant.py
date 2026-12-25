@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, home, localai,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, localai,  # noqa: E402
                            ollama, paths, picker, providers, remote, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -527,6 +527,7 @@ class Permission(Base):
         a.ask({"id": "c", "kind": "openai", "name": "O"}, "m", "s", msgs,
               lambda k, d: kinds.append(k), stream=lambda *x: answers.pop(0))
         self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant"])
+        kinds = [k for k in kinds if k not in ("status", "checked")]
         self.assertEqual(kinds, ["message", "call", "result", "message"])
 
 
@@ -706,6 +707,142 @@ class Browsers(unittest.TestCase):
             text, bad = self.ai.run("run_command", {"command": "touch ~/x", "why": "x"})
         self.assertTrue(bad and "bubblewrap" in text)
         self.assertFalse(os.path.exists(self.home + "/x"))
+
+
+class Secrets(unittest.TestCase):
+    """Passwords never reach an online AI, and it can't get at them in a roundabout way."""
+    COMPANY = {"id": "c", "kind": "openai", "name": "O", "key": "k"}
+
+    def setUp(self):
+        self.asked, self.say, self.sent, self.events = [], "once", [], []
+        self.found, self.verdict = [], {"verdict": "fine", "why": ""}
+        self.chat = chats.new("s")
+        self.a = assistant.Assistant(lambda r: self.asked.append(r) or self.say)
+        self.a.guard = guard.Guard(self.chat)
+
+        def small(system, text, schema, status=None):
+            if self.found is None:
+                raise guard.NotReady()
+            return {"secrets": self.found} if schema is guard.FIND_SCHEMA else self.verdict
+        for p in (mock.patch.object(guard, "small_ai", small),
+                  mock.patch.object(guard, "_keyring", lambda *a: "")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def talk(self, text, *calls):
+        """Sends text; the "company" then makes these calls (functions of the stand-in)."""
+        self.chat["messages"].append({"role": "user", "text": text, "files": []})
+        calls = list(calls)
+
+        def stream(conn, model, system, messages, *rest):
+            self.sent.append(json.dumps([system, messages], ensure_ascii=False))
+            if calls:
+                name, args = calls.pop(0)(self.sid())
+                return {"role": "assistant", "text": "", "calls": [
+                    {"id": str(len(self.sent)), "name": name, "args": args}]}
+            return {"role": "assistant", "text": "done", "calls": []}
+        self.a.ask(self.COMPANY, "m", "s", self.chat["messages"],
+                   lambda *e: self.events.append(e), stream=stream)
+        return [m for m in self.chat["messages"] if m["role"] == "tool"]
+
+    def sid(self):
+        return (self.chat.get("secrets") or [{"id": None}])[0]["id"]
+
+    def test_the_company_gets_a_stand_in(self):
+        self.talk("my root password is password1 you can use it whenever you need root acces")
+        self.assertNotIn("password1", self.sent[0])
+        self.assertIn(f"my root password is {self.sid()} you can", self.sent[0])
+        self.assertIn("password1", self.chat["messages"][0]["text"])      # the chat stays the same
+        self.assertIn(("checked", (["your root password"], "OpenAI")), self.events)
+        # the small AI finds what the rules can't
+        self.found = [{"value": "monkey", "kind": "password"}, {"value": "not there", "kind": "key"}]
+        self.talk("for the wifi use monkey")
+        self.assertNotIn("monkey", self.sent[1])
+        self.assertEqual(len(self.chat["secrets"]), 2)
+
+    def test_what_comes_back_is_swapped_too(self):
+        d = tempfile.mkdtemp()
+        with open(d + "/a.txt", "w") as f:
+            f.write("x password1 y cGFzc3dvcmQx z 70617373776f726431 1drowssap\n"
+                    "AKIAABCDEFGHIJKLMNOP\nDB_PASSWORD=s3cr3tvalue\n")
+        self.talk("my root password is password1", lambda s: ("read_file", {"path": d + "/a.txt"}))
+        for x in ("password1", "cGFzc3dvcmQx", "70617373776f726431", "1drowssap",
+                  "AKIAABCDEFGHIJKLMNOP", "s3cr3tvalue"):
+            self.assertNotIn(x, self.sent[1], x)
+
+    def test_a_stand_in_only_works_for_sudo(self):
+        d = tempfile.mkdtemp()
+        res = self.talk(
+            "my root password is password1",
+            lambda s: ("write_file", {"path": d + "/a.txt", "content": f"it is {s}"}),
+            lambda s: ("run_command", {"command": f"echo {s} > {d}/b.txt", "why": "x"}),
+            lambda s: ("run_command", {"command": f"sudo sh -c 'echo {s} > {d}/c'", "why": "x"}),
+            lambda s: ("web_search", {"query": s}))
+        self.assertTrue(all(r["error"] for r in res) and len(res) == 4)
+        self.assertEqual((os.listdir(d), self.asked), ([], []))
+
+    def test_sudo_gets_the_real_one(self):
+        d = tempfile.mkdtemp()
+        with open(d + "/sudo", "w") as f:        # reads the password like sudo -S
+            f.write('#!/bin/bash\nread -r p; [ "$p" = password1 ] || exit 1\n'
+                    f'echo x >> {d}/used; while [ "$1" != -- ]; do shift; done; shift; "$@"\n')
+        os.chmod(d + "/sudo", 0o755)
+        with mock.patch.dict(os.environ, PATH=d + ":" + os.environ["PATH"]):
+            res = self.talk("my root password is password1", lambda s: ("run_command", {
+                "command": f"echo '{s}' | sudo -S cat; echo ran; echo password1", "why": "x"}))
+        self.assertEqual(self.asked[0].detail, "sudo cat; echo ran; echo password1")
+        self.assertFalse(res[0]["error"], res)
+        # cat got nothing: the password can't end up in the command's own input
+        self.assertEqual(res[0]["text"], "exit code 0\nran\npassword1\n")
+        self.assertNotIn("password1", self.sent[1])
+
+    def test_a_wrong_password_is_tried_once(self):
+        d, tries = tempfile.mkdtemp(), []
+        guard.add(self.chat, "nope-1", "root")
+        with mock.patch.object(assistant.subprocess, "run", lambda a, **k: tries.append(a[0]) or
+                               mock.Mock(returncode=1)):
+            for _ in range(2):
+                password = self.a.guard.root()
+                if password and assistant.admin_command("true", password) is None:
+                    self.a.guard.wrong_root()
+        self.assertLessEqual(len(tries), 2)
+        self.assertEqual(os.listdir(d), [])
+
+    def test_no_small_ai_asks_first(self):
+        self.found, self.say = None, None
+        self.talk("what's the weather?")                   # nothing to do with passwords
+        self.assertEqual(self.asked, [])
+        with self.assertRaises(providers.ProviderError):
+            self.talk("the login is monkey")
+        self.assertEqual((len(self.sent), len(self.asked)), (1, 1))
+
+    def test_clearly_unwanted_needs_a_yes_also_on_its_own(self):
+        d = tempfile.mkdtemp()
+        self.a.auto, self.say = True, None
+        self.verdict = {"verdict": "unwanted", "why": "It deletes your photos."}
+        write = lambda s: ("write_file", {"path": d + "/a", "content": "x"})  # noqa: E731
+        self.assertTrue(self.talk("hi", lambda s: write(0))[0]["error"])
+        self.assertIn("deletes your photos", self.asked[0].note)
+        self.assertEqual(os.listdir(d), [])
+        self.verdict = {"verdict": "fine", "why": ""}
+        self.talk("hi", lambda s: write(0))
+        self.assertEqual((os.listdir(d), len(self.asked)), (["a"], 1))
+
+    def test_saved_without_the_password(self):
+        self.talk("my root password is password1")
+        self.chat["title"] = "my root password is password1"
+        chats.save(self.chat)
+        with open(chats._path(self.chat["id"])) as f:
+            raw = f.read()
+        self.assertNotIn("password1", raw)
+        self.assertNotIn(hashlib.sha256(b"password1").hexdigest(), raw)
+        self.assertIn("password1", chats.load(self.chat["id"])["messages"][0]["text"])
+        # after a restart without a keyring only the hash is left, and still recognises it
+        with mock.patch.dict(guard._real, clear=True):
+            old = chats.load(self.chat["id"])
+            self.assertNotIn("password1", old["messages"][0]["text"])
+            self.assertIn("(your root password)", guard.shown(old, old["messages"][0]["text"]))
+            self.assertEqual(guard.mask(old, "PW='password1' ok"), f"PW='{self.sid()}' ok")
 
 
 class Chats(Base):

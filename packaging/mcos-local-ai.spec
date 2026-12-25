@@ -13,6 +13,7 @@ Requires:       python3-pyqt6
 Requires:       polkit
 Requires:       bubblewrap
 Requires:       glib2
+Requires:       libsecret
 Requires:       tar
 Requires:       zstd
 Requires:       python3-cryptography

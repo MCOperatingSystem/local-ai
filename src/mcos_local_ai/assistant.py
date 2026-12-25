@@ -16,6 +16,9 @@ MCOS's own folder (API keys, sign-ins, private chats) can't be opened by the AI 
 No AI gets near the person's own browsers, their windows or the screen, also not with "Works on
 its own" and also not with a yes: see browsers.py.
 
+What goes to an online AI passes guard.py first: passwords and keys are swapped for stand-ins, and
+a small AI on this computer looks at what the online one wants to do.
+
 The safe computer (vm.py) is a virtual machine that can't reach the person's files, so nothing
 the AI does in there is asked about, only making it and copying something out of it."""
 
@@ -31,7 +34,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import browsers, config, connections, hardware, ollama, paths, providers, remote, vm, web
+from . import browsers, config, connections, guard, hardware, ollama, paths, providers, remote, vm, web
 
 MAX_STEPS = 60
 MAX_TEXT = 16000
@@ -195,6 +198,8 @@ class Assistant:
         self.allowed = set()        # what the person allowed for the rest of this chat
         self.company = ""
         self.private = False        # a private chat: only talking, no tools at all
+        self.guard = guard.Guard()  # the window gives it the chat
+        self.messages, self.cleared = [], False
         self.safe = not vm.missing_tools()
         self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
@@ -224,8 +229,13 @@ class Assistant:
                 ollama.check_private(model)
             except ollama.OllamaError as e:
                 raise providers.ProviderError(str(e)) from e
+        self.messages = messages
         for _ in range(MAX_STEPS):
-            msg = stream(conn, model, system, messages, self.tools, event, self.cancelled, ctx)
+            sent = (system, messages)
+            if self.company:
+                sent = self.guard.outgoing(system, messages, self.company, lambda *a: self.allow(
+                    Request(a[0], a[1], note=a[2]), always_ask=True), event, self.status)
+            msg = stream(conn, model, *sent, self.tools, event, self.cancelled, ctx)
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
@@ -263,7 +273,7 @@ class Assistant:
     def allow(self, req, always_ask=False):
         if req.key is not None and req.key in self.allowed:
             return True
-        if self.auto and not always_ask:
+        if (self.auto or self.cleared) and not always_ask:
             return True
         answer = self.approve(req)
         if answer == "always" and req.remember:
@@ -338,13 +348,37 @@ class Assistant:
         if missing:
             return f"Missing: {', '.join(missing)}. Nothing was done.", True
         try:
+            if no := self.check(name, args):
+                return no, True
             out = getattr(self, "do_" + name)(args)
         except providers.Cancelled:
             raise
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
             return f"That didn't work: {why or e.__class__.__name__}", True
+        finally:
+            self.cleared = False
         return out if isinstance(out, tuple) else (out, False)
+
+    def check(self, name, args):
+        """None when an online AI may go on with this, else what to tell it."""
+        if name == "run_command":
+            args["command"] = plain_sudo(str(args["command"]), self.guard)
+        if self.guard.standin(args) and name != "browser_type":
+            return ("A stand-in for a password can't be used there, so nothing was done. For "
+                    "administrator rights start the command with \"sudo \": MCOS fills in the "
+                    "password itself.")
+        if not self.company or name not in CHECKED:
+            return None
+        why = self.guard.unwanted(f"{name}\n" + "\n".join(f"{k}: {v}" for k, v in args.items()),
+                                  self.messages)
+        if not why:
+            return None
+        detail = "\n".join(f"{k}: {v}" for k, v in args.items())
+        self.cleared = self.allow(Request(
+            "This may not be what you want", detail, note=f"The small AI on this PC stopped "
+            f"{self.company}: {why}"), always_ask=True)
+        return None if self.cleared else NO
 
     def do_web_search(self, a):
         res = web.search(str(a["query"]))
@@ -465,7 +499,7 @@ class Assistant:
                       None if care else ("command", command), str(a["why"]))
         if not self.allow(req, always_ask=care):
             return NO, True
-        code, out = run_command(command, self.cancelled)
+        code, out = run_command(command, self.cancelled, guard=self.guard)
         return f"exit code {code}\n{clip(out)}", code != 0
 
     def do_open_on_screen(self, a):
@@ -585,6 +619,17 @@ class Assistant:
         item, no = self._item(a["number"])
         if no:
             return no, True
+        if s := self.guard.standin(a):
+            real, site = self.guard.real(s), host(item["url"])
+            if not item.get("secret") or s["kind"] != "password" or a["text"] != s["id"] or \
+                    not real:
+                return "That stand-in can't be used there. Nothing was typed.", True
+            if not self.allow(Request(f"Type your password into {site}?", item["url"],
+                                      note="It goes to this website, not to the AI."),
+                              always_ask=True):
+                return NO, True
+            self.browser.type(item["n"], real, a.get("send") is True)
+            return self.page_now()
         if item.get("secret"):
             return ("That box is for a password or card. Only the person fills it in: ask them "
                     "to do it in the browser beside the chat."), True
@@ -598,6 +643,9 @@ class Assistant:
         return self.page_now()
 
 
+# what the small AI looks at before an online AI does it
+CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",
+           "browser_type")
 NO = "The person said no. Don't try this again another way; ask them what they'd like."
 
 
@@ -657,17 +705,60 @@ def save_text(path, content):
         raise
 
 
-def run_command(command, cancelled=lambda: False, timeout=COMMAND_TIMEOUT):
-    """(exit code, output). Stop ends it, with everything it started."""
-    if command.startswith("sudo "):
+def plain_sudo(command, guard):
+    """"echo STAND-IN | sudo -S apt …" and the like as plain "sudo apt …"."""
+    if s := guard.standin(command):
+        sid = rf"[\"']?{s['id']}[\"']?"
+        command = re.sub(rf"^\s*(?:echo|printf)\s+(?:-\w+\s+)*(?:[\"']%s(?:\\\\?n)?[\"']\s+)?{sid}"
+                         r"\s*\|\s*(?=sudo\s)", "", command)
+        command = re.sub(rf"^(\s*sudo\s.*?)\s*<<<\s*{sid}\s*$", r"\1", command, flags=re.S)
+    m = re.match(r"\s*sudo\s+((?:(?:-[SkAn]+|--stdin|-p\s*(?:''|\"\"|\S+))\s+)*)", command)
+    return "sudo " + command[m.end():] if m else command
+
+
+def admin_command(command, password):
+    """The command line that runs this as root with the password on its input, or None when the
+    password doesn't work. sudo or su reads it; the command itself gets an empty input."""
+    given = {"input": password + "\n", "capture_output": True, "text": True, "timeout": 60,
+             "start_new_session": True}
+    inner = f"exec </dev/null; cd {shlex.quote(os.path.expanduser('~'))} && {command}"
+    for test, argv in ((["sudo", "-S", "-k", "-p", "", "--", "true"],
+                        ["sudo", "-S", "-k", "-p", "", "--", "/bin/bash", "-c", inner]),
+                       (["su", "-c", "true"], ["su", "-s", "/bin/bash", "-c", inner])):
+        try:
+            if shutil.which(test[0]) and subprocess.run(test, **given).returncode == 0:
+                return argv
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+def run_command(command, cancelled=lambda: False, timeout=COMMAND_TIMEOUT, guard=None):
+    """(exit code, output). Stop ends it, with everything it started. guard: knows the root
+    password if the person gave it; else the system asks for it."""
+    password = guard.root() if guard and command.startswith("sudo ") else None
+    argv = admin_command(command[5:], password) if password else None
+    if password and argv is None:
+        guard.wrong_root()
+        password = None
+    if argv:
+        pass
+    elif command.startswith("sudo "):
         argv = ["pkexec", "/bin/bash", "-c",
                 f"cd {shlex.quote(os.path.expanduser('~'))} && {command[5:]}"]
     else:
         argv = browsers.sandbox() + ["/bin/bash", "-c", command]
     import tempfile
     with tempfile.TemporaryFile() as out:
-        p = subprocess.Popen(argv, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
-                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        p = subprocess.Popen(argv, cwd=os.path.expanduser("~"), stdin=subprocess.PIPE if password
+                             else subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        if password:
+            try:
+                p.stdin.write(password.encode() + b"\n")
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
         end, note = time.monotonic() + timeout, ""
         while p.poll() is None:
             if cancelled() or time.monotonic() > end:

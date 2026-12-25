@@ -75,6 +75,9 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
             return self.out({"completed": 5, "total": 10}, {"status": "success"})
         if self.path == "/api/show":
             return self.out({"details": {}})
+        if body.get("format"):            # the small AI that guards the online one
+            return self.out({"message": {"content": json.dumps(
+                {"secrets": [], "verdict": "fine", "why": ""})}})
         self.asked.append(body)
         self.out({"message": {"content": "Hi from " + body["model"]}}, {"done": True})
 
@@ -281,6 +284,18 @@ assert any("Rabbit on this PC answers" in x.text() for x in w.talk.findChildren(
 assert w.choice[1] == "smart-1", "the next question tries the online one again"
 shot(w, "3-offline")
 connections.save(conn)
+
+# a password stays here: the chat shows it, the company gets a stand-in, the disk neither
+w.new_chat()
+write(w, "my root password is hunter22, use it when needed")
+allow(w, 2)
+until(lambda: w.worker is None)
+assert "hunter22" not in json.dumps(requests[-1]) and w.chat["secrets"][0]["id"] in json.dumps(
+    requests[-1])
+assert "hunter22" in w.chat["messages"][0]["text"]
+assert any("random stand-in" in x.text() for x in w.talk.findChildren(QLabel))
+assert "hunter22" not in open(chats._path(w.chat["id"])).read()
+shot(w, "3-password")
 
 # one click gets a quick and a smart AI, and both can be picked
 w.setup.start()
