@@ -68,7 +68,7 @@ def get(choice, use="chat", prefer=None, ctx=CTX, specs=None, progress=lambda te
 
     def show(done, total, status):
         if total:
-            progress(f"Downloading {title}: {done / hardware.GB:.1f} of "
+            progress(f"Downloading AI model: {done / hardware.GB:.1f} of "
                      f"{total / hardware.GB:.1f} GB", done / total)
     if not ollama.pull(name, show, cancelled):
         return None
