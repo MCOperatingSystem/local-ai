@@ -70,10 +70,12 @@ Lines in capitals (DANGER) come first: staying alive matters more than anything 
 Answer only with JSON: {"bot": one of the bot names, "say": "" or a short chat message, \
 "reason": "at most 8 words"}."""
 
-SCHEMA = {"type": "object", "required": ["bot", "say", "reason"], "properties": {
+# (it writes them in this order: a small model that names the bot first makes up a reason for it
+# afterwards, and "better to flee" came with the farm bot)
+SCHEMA = {"type": "object", "required": ["reason", "bot", "say"], "properties": {
+    "reason": {"type": "string", "maxLength": 200},
     "bot": {"type": "string", "enum": list(BOTS)},
-    "say": {"type": "string"},
-    "reason": {"type": "string"}}}
+    "say": {"type": "string"}}}
 
 
 def leader_model():
