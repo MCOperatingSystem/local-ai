@@ -237,6 +237,11 @@ def _short(n):
     return f"{n:,}"
 
 
+def _miles(km2):
+    n = km2 / 2.58998811
+    return f"{n:.2f}" if n < 10 else _short(round(n))
+
+
 def _density(c):
     return c["population"] / c["area_km2"]
 
@@ -245,8 +250,9 @@ def _speaks(c):
     rows = []
     for x in c["languages"]:
         note = "official" if x["official"] else "official in some regions" if x["regional"] else ""
-        share = f"about {x['percent']:g}%" if x["percent"] >= 1 else "less than 1%"
-        rows.append(f"{x['name']} ({note + ', ' if note else ''}{share} speak it)")
+        p = x["percent"]            # (not known for a few)
+        share = "" if p is None else f"about {p:g}% speak it" if p >= 1 else "less than 1% speak it"
+        rows.append(f"{x['name']} ({', '.join(t for t in (note, share) if t)})")
     return "; ".join(rows) or "not known"
 
 
@@ -258,8 +264,10 @@ def _about(c):
     return "\n".join([
         c["short"] + (f" (UN name: {c['name']})" if c["name"] != c["short"] else ""),
         f"Region: {region}. {un}. Capital: {c['capital'] or 'none'}. Currency: {c['currency']}.",
-        f"Population: {_short(c['population'])} (UN estimate for {_countries()['year']})",
-        f"Size: {_short(c['area_km2'])} km² ({_short(round(c['area_km2'] / 2.58998811))} sq mi), "
+        f"Population: {_short(c['population'])} (UN "
+        f"{'estimate for' if c['population_year'] == _countries()['year'] else 'count of'} {c['population_year']})",
+        f"Size: {_short(c['area_km2'])} km² ({_miles(c['area_km2'])} sq mi"
+        f"{'' if c['size_from'] == 'UN' else ', from ' + c['size_from']}), "
         f"{_density(c):,.1f} people per km²",
         f"Languages: {_speaks(c)}",
         "Land neighbours: " + (", ".join(names.get(n, n) for n in c["neighbours"]) or "none")])
@@ -274,7 +282,8 @@ def country_facts(countries="", language="", region="", sort="", smallest=False,
     """What the "country_facts" tool says: (text, whether it failed)."""
     d = _countries()
     source = (f"\n\nSource: population from the UN's World Population Prospects (estimate for "
-              f"{d['year']}); languages from Unicode CLDR; size, capital and neighbours from GeoNames.")
+              f"{d['year']}); size from the UN's Demographic Yearbook; official languages from the "
+              "UN's list of country names; how many speak them from Unicode CLDR.")
     asked = [x.strip() for x in re.split(r"[,;\n]", str(countries or "")) if x.strip()]
     if asked:
         out, missing = [], []

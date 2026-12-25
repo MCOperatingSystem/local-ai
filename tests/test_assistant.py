@@ -1142,6 +1142,8 @@ class Knowledge(unittest.TestCase):
         self.assertIn("1. Russia", ask(region="Europe", sort="size", limit="3"))
         self.assertIn("Not in the list of countries: Atlantis", ask(countries="Peru, Atlantis"))
         self.assertTrue(self.a.run("country_facts", {"countries": "Atlantis"})[1])
+        self.assertIn("2 km² (0.77 sq mi)", ask(countries="Monaco"))
+        self.assertIn("count of 2009", ask(countries="Vatican City"))
         d = knowledge._countries()
         self.assertEqual(sum(x["un"] == "member" for x in d["countries"]), 193)
         self.assertEqual(round(sum(x["population"] for x in d["countries"]) / d["world"]["World"], 3), 1)

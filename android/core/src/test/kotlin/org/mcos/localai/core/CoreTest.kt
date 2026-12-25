@@ -176,7 +176,7 @@ class CoreTest {
 
     @Test
     fun `knows countries like the computers do`() {
-        val asks = listOf(mapOf("countries" to "Switzerland, usa, Congo, africa, Atlantis; Türkiye; the Netherlands, monaco"), mapOf("language" to "portuguese"),
+        val asks = listOf(mapOf("countries" to "Switzerland, usa, Congo, africa, Atlantis; Türkiye; the Netherlands, monaco, vatican, Norway, Sudan"), mapOf("language" to "portuguese"),
             mapOf("region" to "Europe", "sort" to "size", "limit" to 3), mapOf("sort" to "density", "limit" to 60),
             mapOf("region" to "north america", "smallest" to true), mapOf("region" to "Moon"), mapOf("countries" to "Atlantis"), mapOf("limit" to 60))
         val p = ProcessBuilder("python3", "src/test/facts.py").redirectError(ProcessBuilder.Redirect.INHERIT).start()

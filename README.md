@@ -61,9 +61,10 @@ copy you downloaded with [Offline Wikipedia](https://github.com/MCOperatingSyste
 or on the home PC. Without a copy it uses other websites; it never starts that download itself.
 
 Population, size, languages, capital and neighbours of every country come with the app and need no
-internet. Sources: United Nations, World Population Prospects 2024 (population, CC BY 3.0 IGO),
-[Unicode CLDR](https://cldr.unicode.org/) (languages) and [GeoNames](https://www.geonames.org/) (size,
-capitals, neighbours, currencies, CC BY 4.0). [`tools/make-countries.py`](tools/make-countries.py) makes the list.
+internet. Sources: United Nations, World Population Prospects 2024 (population, CC BY 3.0 IGO), Demographic Yearbook
+2023 (size) and UNGEGN List of Country Names 2025 (official languages); [Unicode CLDR](https://cldr.unicode.org/)
+(how many people speak a language) and [GeoNames](https://www.geonames.org/) (capitals, neighbours,
+currencies, CC BY 4.0). [`tools/make-countries.py`](tools/make-countries.py) makes the list.
 See [`knowledge.py`](src/mcos_local_ai/knowledge.py).
 
 ## Home PC

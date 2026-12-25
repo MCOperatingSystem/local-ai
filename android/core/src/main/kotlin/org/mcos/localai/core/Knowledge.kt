@@ -54,7 +54,8 @@ object Knowledge {
     private fun people(c: Map<String, Any?>) = c["population"].asLong()
     private fun size(c: Map<String, Any?>) = c["area_km2"].asDouble()
     private fun density(c: Map<String, Any?>) = people(c) / size(c)
-    private fun n(v: Number) = if (v is Double && v % 1.0 != 0.0) String.format(Locale.ROOT, "%,.1f", v) else String.format(Locale.ROOT, "%,d", v.toLong())
+    private fun n(v: Number) = if (v is Double && v % 1.0 != 0.0) v.toString() else String.format(Locale.ROOT, "%,d", v.toLong())
+    private fun miles(km2: Double) = (km2 / 2.58998811).let { if (it < 10) String.format(Locale.ROOT, "%.2f", it) else n(Math.rint(it)) }
     private fun one(v: Double) = String.format(Locale.ROOT, "%,.1f", v)
 
     /** The country with this name; both for Korea and Congo. */
@@ -68,9 +69,10 @@ object Knowledge {
     }
 
     private fun speaks(langs: List<Map<String, Any?>>) = langs.joinToString("; ") {
-        val p = it["percent"].asDouble()
-        val note = if (it["official"].asBool()) "official, " else if (it["regional"].asBool()) "official in some regions, " else ""
-        "${it.s("name")} ($note${if (p >= 1) "about ${if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()}%" else "less than 1%"} speak it)"
+        val p = it["percent"].asDouble(-1.0)  // (not known for a few)
+        val note = if (it["official"].asBool()) "official" else if (it["regional"].asBool()) "official in some regions" else ""
+        val share = if (p < 0) "" else if (p < 1) "less than 1% speak it" else "about ${if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()}% speak it"
+        "${it.s("name")} (${listOf(note, share).filter { t -> t.isNotEmpty() }.joinToString(", ")})"
     }.ifEmpty { "not known" }
 
     private fun languages(c: Map<String, Any?>) = c["languages"].asList().map { it.asMap() }
@@ -80,8 +82,8 @@ object Knowledge {
             else -> "not a UN member (a territory, or not recognised by all)" }
         return listOf(c.s("short") + if (c.s("name") != c.s("short")) " (UN name: ${c.s("name")})" else "",
             "Region: ${c.s("region").ifEmpty { c.s("continent") }}. $un. Capital: ${c.s("capital").ifEmpty { "none" }}. Currency: ${c.s("currency")}.",
-            "Population: ${n(people(c))} (UN estimate for $year)",
-            "Size: ${n(size(c))} km² (${n(Math.rint(size(c) / 2.58998811))} sq mi), ${one(density(c))} people per km²",
+            "Population: ${n(people(c))} (UN ${if (c["population_year"].asLong() == year) "estimate for" else "count of"} ${c["population_year"].asLong()})",
+            "Size: ${n(size(c))} km² (${miles(size(c))} sq mi${if (c.s("size_from") == "UN") "" else ", from " + c.s("size_from")}), ${one(density(c))} people per km²",
             "Languages: ${speaks(languages(c))}",
             "Land neighbours: " + c["neighbours"].asList().joinToString(", ") { x -> all.firstOrNull { it.s("code") == x }?.s("short") ?: x.asStr() }
                 .ifEmpty { "none" }).joinToString("\n")
@@ -89,8 +91,8 @@ object Knowledge {
 
     /** (text, whether it failed); the same words as country_facts in knowledge.py. */
     fun countryFacts(a: Map<String, Any?>): Pair<String, Boolean> {
-        val source = "\n\nSource: population from the UN's World Population Prospects (estimate for $year); languages from Unicode CLDR; " +
-            "size, capital and neighbours from GeoNames."
+        val source = "\n\nSource: population from the UN's World Population Prospects (estimate for $year); size from the UN's Demographic " +
+            "Yearbook; official languages from the UN's list of country names; how many speak them from Unicode CLDR."
         val world = data["world"].asMap()
         val asked = a["countries"].asStr().split(Regex("[,;\n]")).map { it.trim() }.filter { it.isNotEmpty() }
         if (asked.isNotEmpty()) {
