@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Which AIs the MCOS assistant can use: models on this computer, the person's ChatGPT plan,
+"""Which AIs the MCOS AI assistant can use: models on this computer, the person's ChatGPT plan,
 and API keys of AI companies. Keys and sign-ins are kept in one file only this user can read;
 the assistant's own file tools refuse to open the folder it's in."""
 

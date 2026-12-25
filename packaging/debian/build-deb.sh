@@ -17,7 +17,7 @@ Recommends: python3-pyqt6.qtwebengine, poppler-utils, xdg-utils, qemu-system-x86
 Section: utils
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/local-ai
-Description: MCOS, an AI assistant that can use the web and your computer
+Description: MCOS AI, an assistant that can use the web and your computer
  Chat with an AI on this computer, your ChatGPT plan, or an API key from
  Claude, OpenAI, Gemini and others. It asks before it changes anything.
  .

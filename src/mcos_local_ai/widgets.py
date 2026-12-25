@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Small pieces every page of the MCOS window is made of."""
+"""Small pieces every page of the MCOS AI window is made of."""
 
 from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton,
                              QVBoxLayout, QWidget)
 
-NAME = "MCOS"
+NAME = "MCOS AI"
 WIDTH = 760                       # the conversation's column
 
 

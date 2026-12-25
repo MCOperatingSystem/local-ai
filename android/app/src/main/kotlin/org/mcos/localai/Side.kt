@@ -58,7 +58,7 @@ fun Side(m: Mcos, close: () -> Unit, settings: () -> Unit) {
     var deleting by remember { mutableStateOf<Entry?>(null) }
     val shown = remember(words, m.entries) { if (words.isBlank()) m.entries else m.find(words) }
     Column(Modifier.width(312.dp).fillMaxHeight().background(c.side).systemBarsPadding().padding(horizontal = 12.dp)) {
-        Text("MCOS", Modifier.padding(start = 12.dp, top = 16.dp, bottom = 12.dp), color = c.accent, fontFamily = FontFamily.Serif,
+        Text("MCOS AI", Modifier.padding(start = 12.dp, top = 16.dp, bottom = 12.dp), color = c.accent, fontFamily = FontFamily.Serif,
             fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 32.sp)
         Line(Icons.Default.Add, "New chat") { m.newChat(); close() }
         val shape = RoundedCornerShape(12.dp)

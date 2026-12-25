@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# MCOS: an AI assistant that can use the web and this computer, with the AI you pick.
+# MCOS AI: an AI assistant that can use the web and this computer, with the AI you pick.
 #
 #   mcos-local-ai            opens the window
 #   mcos-local-ai --bridge   the local API games use (what the mcos-local-ai-bridge service runs)

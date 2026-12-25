@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The MCOS window: chats on the left, the conversation in the middle, and a browser on the
+"""The MCOS AI window: chats on the left, the conversation in the middle, and a browser on the
 right when the AI uses one."""
 
 import base64
@@ -389,7 +389,7 @@ def attach_file(path):
     text = assistant.file_text(path)
     if len(text) > 400_000:
         raise ValueError("it's too long. Ask about it with its place on the computer instead, "
-                         "and MCOS reads it in parts")
+                         "and MCOS AI reads it in parts")
     return {"name": name, "kind": "text", "data": text}
 
 
@@ -454,7 +454,7 @@ class Composer(QFrame):
         line = QHBoxLayout()
         self.plus = tool("＋", self.pick, "plus", "Add files or pictures")
         line.addWidget(self.plus)
-        self.mode = tool("", None, "small", "What MCOS may do without asking")
+        self.mode = tool("", None, "small", "What MCOS AI may do without asking")
         self.mode.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.mode)
         menu.setToolTipsVisible(True)
@@ -662,7 +662,7 @@ def on_processor(model):
 
 
 class Settings(Page):
-    """The AIs MCOS can use."""
+    """The AIs MCOS AI can use."""
 
     def __init__(self, win):
         super().__init__()
@@ -683,7 +683,7 @@ class Settings(Page):
         lay.addWidget(lab("Your ChatGPT plan", "sub"))
         if plan and not plan.get("signed_out"):
             lay.addWidget(lab(f"✓ Signed in{' as ' + plan['account'] if plan.get('account') else ''}"
-                              ". What MCOS uses counts towards your ChatGPT plan or credits.",
+                              ". What MCOS AI uses counts towards your ChatGPT plan or credits.",
                               "soft"))
             lay.addLayout(row(btn("Manage usage", lambda: open_link(chatgpt.USAGE_PAGE), "line"),
                               btn("Refresh models", lambda: self.refresh_models(plan), "line"),
@@ -752,7 +752,7 @@ class Settings(Page):
             self.fill()
             self.win.connections_changed()
             self.say("Signed out." if ok else "Signed out here, but OpenAI couldn't be reached. "
-                     "You can also disconnect MCOS in ChatGPT's settings.")
+                     "You can also disconnect MCOS AI in ChatGPT's settings.")
         background(lambda w: chatgpt.sign_out(conn["id"]), done, lambda e: self.say(e, True))
 
     def remove_local(self, model, name):
@@ -966,7 +966,7 @@ class Window(QMainWindow):
         self.painter.timeout.connect(self.paint_text)
         if block.blocked():
             page = Page()
-            page.lay.addWidget(lab("MCOS was removed from this computer", "head"))
+            page.lay.addWidget(lab("MCOS AI was removed from this computer", "head"))
             page.lay.addWidget(lab('It was asked to make "AI art", which it doesn\'t do.'))
             page.lay.addStretch(1)
             self.stack.addWidget(page)
@@ -1218,7 +1218,7 @@ class Window(QMainWindow):
         if bool(remote.active()) == on:
             return self.refresh()             # (the buttons follow what is, not the click)
         if self.worker or self.setup.job:
-            QMessageBox.information(self, NAME, "MCOS is still busy. Wait until it's done, or stop "
+            QMessageBox.information(self, NAME, "MCOS AI is still busy. Wait until it's done, or stop "
                                     "it first.")
             return self.refresh()
         if on and not remote.linked():
@@ -1368,7 +1368,7 @@ class Window(QMainWindow):
         self.lock()
         if self.worker is None:
             return True
-        if QMessageBox.question(self, NAME, "MCOS is still working in this chat. Stop it?") != \
+        if QMessageBox.question(self, NAME, "MCOS AI is still working in this chat. Stop it?") != \
                 QMessageBox.StandardButton.Yes:
             return False
         self.stop()
@@ -1579,7 +1579,7 @@ class Window(QMainWindow):
         elif isinstance(err, providers.ProviderError):
             self.talk.add_problem(err)
         else:
-            e = providers.ProviderError("Something went wrong in MCOS. Try again.",
+            e = providers.ProviderError("Something went wrong in MCOS AI. Try again.",
                                         detail=f"{err.__class__.__name__}: {err}")
             self.talk.add_problem(e)
         self.refresh()

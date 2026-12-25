@@ -56,7 +56,7 @@ fun SettingsScreen(m: Mcos, back: () -> Unit, connect: () -> Unit) {
             }
             Card("About") {
                 val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { null }
-                Text("MCOS ${version.orEmpty()}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                Text("MCOS AI ${version.orEmpty()}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 Text("Your chats are saved on this phone. The AI runs on your own PC; only web searches and pages it opens go to the internet.",
                     Modifier.padding(horizontal = 16.dp), color = c.soft, fontSize = 14.sp, lineHeight = 20.sp)
                 TextButton(onClick = { openLink(context, "https://github.com/MCOperatingSystem/local-ai") }, Modifier.padding(horizontal = 4.dp)) { Text("Source code") }

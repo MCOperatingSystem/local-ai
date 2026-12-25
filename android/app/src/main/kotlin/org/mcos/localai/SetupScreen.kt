@@ -73,7 +73,7 @@ fun SetupScreen(m: Mcos, back: (() -> Unit)?) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.text)
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp), Arrangement.Center) {
-            Text("MCOS", color = c.accent, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+            Text("MCOS AI", color = c.accent, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 24.sp)
             if (code) CodeForm(m) { code = false } else Steps(m)
         }
         if (!code && m.home == null) TextButton(onClick = { code = true }, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp)) {
@@ -104,7 +104,7 @@ private fun ColumnScope.Steps(m: Mcos) {
             val at = when (p) { Place.NoServerLink, Place.OldServerLink -> 0; Place.NoNetwork -> 1; else -> 2 }
             Step(1, if (p == Place.OldServerLink) "Update Server Link on this phone" else "Get Server Link on this phone", at)
             Step(2, "Join your home network in it", at)
-            Step(3, "Allow MCOS to use its AI", at)
+            Step(3, "Allow MCOS AI to use its AI", at)
             Spacer(Modifier.height(20.dp))
             when (p) {
                 Place.NoServerLink -> Do("Get Server Link") { openLink(context, HomeNetwork.DOWNLOAD) }
@@ -140,7 +140,7 @@ private fun ColumnScope.Steps(m: Mcos) {
                     if (m.problem.isNotEmpty()) Text(m.problem, Modifier.padding(bottom = 16.dp), color = c.bad)
                     Do("Download it on ${home.name}") { m.get(pick) }
                 }
-                else -> Title("${home.name} has no AI yet", "Open MCOS on that PC and pick an AI there. This goes on by itself then.")
+                else -> Title("${home.name} has no AI yet", "Open MCOS AI on that PC and pick an AI there. This goes on by itself then.")
             }
         }
     }
@@ -169,7 +169,7 @@ private fun CodeForm(m: Mcos, done: () -> Unit) {
     var address by rememberSaveable { mutableStateOf("") }
     var why by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    Title("Connect with a code", "On the PC, open MCOS, go to Settings and press \"Share this PC's AI\". It shows a code. MCOS has to stay open there.")
+    Title("Connect with a code", "On the PC, open MCOS AI, go to Settings and press \"Share this PC's AI\". It shows a code. MCOS AI has to stay open there.")
     OutlinedTextField(code, { code = it.uppercase().take(12) }, Modifier.fillMaxWidth(), label = { Text("Code, like ABCDE-FGHJK") }, singleLine = true,
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false), shape = RoundedCornerShape(14.dp))
     OutlinedTextField(address, { address = it.trim() }, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp), label = { Text("The PC's address (only if it isn't found)") },

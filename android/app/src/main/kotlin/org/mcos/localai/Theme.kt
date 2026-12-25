@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 
-/** The same colours as MCOS on the computers (ui.py). */
+/** The same colours as MCOS AI on the computers (ui.py). */
 class Colours(val bg: Color, val side: Color, val card: Color, val text: Color, val soft: Color, val line: Color,
               val bubble: Color, val accent: Color, val on: Color, val code: Color, val bad: Color, val dark: Boolean)
 
