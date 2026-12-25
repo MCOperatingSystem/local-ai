@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
 from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, guard, hardware, home,
                ollama, overseers, paths, providers, remote, support, vm)
 from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
+from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
 from .widgets import (NAME, WIDTH, Page, background, box, btn, clear, lab, later, open_link, row,
                       tool)
@@ -107,7 +108,9 @@ QToolTip {{ background: {card}; color: {text}; border: 1px solid {line}; padding
 
 
 def is_dark():
-    return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    # (older Qt keeps saying "light" on GNOME and others, also after dark_mode.py made the app dark)
+    return (QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+            or bool(QApplication.instance().property("made_dark")))
 
 
 def colours():
@@ -1632,6 +1635,9 @@ def main():
     except ImportError:
         pass
     app = QApplication(sys.argv)
+    was_dark = dark_mode.is_dark(app)
+    dark_mode.apply_color_scheme(app)
+    app.setProperty("made_dark", dark_mode.is_dark(app) and not was_dark)
     app.setApplicationName(NAME)
     app.setDesktopFileName("mcos-local-ai")
     look(app)
