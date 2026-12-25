@@ -20,14 +20,25 @@ What it may do without asking is described at the top of
 `~/.local/share/mcos-local-ai/connections.json`, readable only by you; the AI can't open that
 folder. The file isn't encrypted.
 
-**Private chat** opens a chat that's saved encrypted with a passphrase (see below).
+**Private chat** opens a chat that's saved encrypted with a passphrase (see below). Only an AI on
+this computer answers it: never a company, a home PC, a proxy or an Ollama cloud model, and it has
+no web, files or browser. No setting changes that.
+
+**Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own
+browser with its own cookies. [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
+Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs
+and folders, the screen and the message bus. `sudo` commands can't be sandboxed: they're checked by
+their text and always need your yes and password.
 
 ## An AI on this computer
 
-One click on "Set up a free AI" looks at the graphics card (VRAM), memory, processor and free
+One click on "Use a free AI on this PC" looks at the graphics card (VRAM), memory, processor and free
 disk space, and downloads two models from Hugging Face that run **well** here: a quick one and
 the smartest one. Switch between them under the message box. Settings has "Let me pick any model
 myself (advanced)", off by default.
+
+With ChatGPT or an API key, a quick one is downloaded by itself and answers whenever the online
+AI can't. Cancel or remove it in Settings and it stays away.
 
 ## Home PC
 

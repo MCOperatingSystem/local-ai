@@ -7,11 +7,13 @@ support (e.g. Arch's plain "ollama"), which makes models crawl on the processor.
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import paths, remote
@@ -32,9 +34,11 @@ def _open(req, timeout):
     if r and r.get("own"):
         from . import home
         return home.open_url(req, timeout)
-    return urllib.request.urlopen(req, timeout=timeout)
+    return _direct.open(req, timeout=timeout)
 
 
+# never through a proxy: what's written to an own AI goes straight to it
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 HF = "https://huggingface.co/v2/"
 RELEASE = "https://github.com/ollama/ollama/releases/latest/download/"
 
@@ -95,7 +99,7 @@ def running():
 def up(base):
     """Whether a runner answers at this address on this computer."""
     try:
-        with urllib.request.urlopen(base + "/api/version", timeout=2):
+        with _direct.open(base + "/api/version", timeout=2):
             return True
     except OSError:
         return False
@@ -181,7 +185,8 @@ def start(progress=lambda s: None, amd=False, local=False):
     progress("Starting the AI runner…")
     env = dict(os.environ, OLLAMA_HOST=HOST, OLLAMA_MODELS=paths.models(),
                # Vulkan: graphics cards that CUDA/ROCm don't cover (many AMD and Intel ones)
-               OLLAMA_VULKAN="1", OLLAMA_KEEP_ALIVE="30m")
+               OLLAMA_VULKAN="1", OLLAMA_KEEP_ALIVE="30m",
+               OLLAMA_NO_CLOUD="1")       # Ollama can also pass chats on to its own servers
     os.makedirs(paths.models(), exist_ok=True)
     os.makedirs(paths.root(), exist_ok=True)
     log = open(os.path.join(paths.root(), "ollama.log"), "ab")
@@ -193,6 +198,21 @@ def start(progress=lambda s: None, amd=False, local=False):
         time.sleep(0.5)
     raise OllamaError("The AI runner didn't start. See " +
                       os.path.join(paths.root(), "ollama.log"))
+
+
+def is_cloud(name):
+    """Ollama's names for models that run on its servers instead of here."""
+    return bool(re.search(r"[:-]cloud$", name.strip(), re.I))
+
+
+def check_private(model):
+    """OllamaError unless this model really runs on this computer. For private chats, just before
+    anything is sent."""
+    host = urllib.parse.urlsplit(api()).hostname
+    if remote.active() or host not in ("127.0.0.1", "localhost", "::1") or is_cloud(model) or \
+            call("/api/show", {"model": model}).get("remote_host"):
+        raise OllamaError("This AI doesn't run on this PC, so it can't be used for a private "
+                          "chat. Nothing was sent.")
 
 
 def gpu_share(model):

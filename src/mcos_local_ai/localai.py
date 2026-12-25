@@ -9,13 +9,13 @@ from . import catalog, config, hardware, ollama, paths, picker, remote
 CTX = 16384
 
 
-def find(use="chat", ctx=CTX):
+def find(use="chat", ctx=CTX, prefer="smart"):
     """(specs, models that run well with the best first, models that don't)."""
     specs = hardware.detect(paths.root())
     models = catalog.load()
     if not models:
         raise RuntimeError("Couldn't load the list of AI models. Check the internet.")
-    good, bad = picker.recommend(models, specs, use, "smart", ctx)
+    good, bad = picker.recommend(models, specs, use, prefer, ctx)
     if not good and not bad:
         raise RuntimeError("Couldn't reach Hugging Face, where the AI models are. Check the "
                            "internet.")
@@ -37,12 +37,22 @@ def pair(ctx=CTX):
     return specs, [(smart, "smart")]
 
 
+def offline(ctx=CTX):
+    """(specs, [(choice, "fast")]): a quick one for when the online AI can't answer. Nothing when
+    none runs well, or when it would fill the disk."""
+    specs, good, _ = find(ctx=ctx, prefer="fast")
+    return specs, [(c, "fast") for c in good
+                   if c.size + 10 * hardware.GB <= specs.disk_free][:1]
+
+
 def named(name):
     """Any model by its name (advanced)."""
     name = name.strip()
     if not re.fullmatch(r"[\w./:@+-]+", name):
         raise ValueError("That doesn't look like a model name. Use an Ollama name like "
                          "qwen3:14b, or hf.co/user/repo:Q4_K_M.")
+    if ollama.is_cloud(name):
+        raise ValueError("That one runs on Ollama's servers, not here.")
     if catalog.is_image_model(name):
         raise ValueError('MCOS doesn\'t run "AI art" models.')
     return picker.Choice({"id": "custom:" + name, "name": name, "ollama": name}, None, 0)
