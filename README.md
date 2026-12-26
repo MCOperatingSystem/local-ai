@@ -156,7 +156,9 @@ can't see your files, and its network (through passt with `--no-map-gw`) reaches
 not your computer's own services. What it made is copied to a new folder of yours when you say
 yes.
 
-Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. Fast with KVM.
+Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. The packages bring them along,
+and MCOS AI installs what's missing. Fast with KVM. Compilers are installed in it the first time it's used.
+What makes the AI good at programming is in `coding.py`.
 
 ## Machines with a screen
 

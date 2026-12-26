@@ -26,13 +26,13 @@ Recommends:     pulseaudio-utils
 Recommends:     libnotify
 Recommends:     xdg-utils
 # the coding helper's own computer
-Recommends:     (qemu-system-x86 if glibc(x86-64))
-Recommends:     (qemu-system-aarch64 if glibc(aarch-64))
-Recommends:     (edk2-aarch64 if glibc(aarch-64))
-Recommends:     qemu-img
-Recommends:     passt
-Recommends:     xorriso
-Recommends:     openssh-clients
+Requires:       (qemu-system-x86 if glibc(x86-64))
+Requires:       (qemu-system-aarch64 if glibc(aarch-64))
+Requires:       (edk2-aarch64 if glibc(aarch-64))
+Requires:       qemu-img
+Requires:       passt
+Requires:       xorriso
+Requires:       openssh-clients
 Recommends:     ollama
 
 %description

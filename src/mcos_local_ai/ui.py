@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, config, connections, guard,
+from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, coding, config, connections, guard,
                hardware, home, localai, machines, office, ollama, overseers, pages, paths, projects, providers, ratings,
                remote, schedule, support, team, vm, voice)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
@@ -270,6 +270,10 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "browser_click": ("Click in the browser", ""),
          "browser_type": ("Type in the browser", "text"),
          "safe_computer": ("Use its safe computer", "command"),
+         "safe_read": ("Read a file in its safe computer", "path"),
+         "safe_write": ("Write a file in its safe computer", "path"),
+         "safe_edit": ("Change a file in its safe computer", "path"),
+         "safe_computer_put": ("Copy into its safe computer", "path"),
          "safe_computer_copy": ("Copy its work to your files", "folder"),
          "team_send": ("Write to its teammate", "to"),
          "team_wait": ("Wait for its teammates", ""),
@@ -1978,6 +1982,46 @@ class Window(QMainWindow):
         self.worker.start()
         self.refresh()
         self.fill_chats()
+        self.coder_tip()
+
+    def coder_tip(self):
+        """In a chat about code: one line when an own AI that's clearly better at it would run well."""
+        chat = self.chat
+        if self.private() or self.choice[0] != "local" or self.setup.job or self.tipped is chat or \
+                not coding.about(chat["messages"]):
+            return
+        self.tipped, model = chat, self.choice[1]
+
+        def show(found):
+            if not found or self.chat is not chat or self.choice != ("local", model) or \
+                    found[1].model["id"] in (config.load().get("no_coder") or []):
+                return
+            specs, c = found
+            name = c.model.get("ollama") or c.resolved.ollama_name
+            here = any(n == name for n, _, _ in connections.local_models())
+            f, lay = box("card")
+            lay.addWidget(lab(f"{'You have' if here else 'There is'} an AI that's better at code and runs well on "
+                              f"{place()}."))
+
+            def close():
+                f.hide()
+                f.deleteLater()
+
+            def get():
+                close()
+                if here:
+                    return self.pick_model("local", name)
+                self.setup.start(c, then=lambda p: (self.model_ready(p), self.pick_model("local", p["ollama_name"])))
+
+            def no():
+                close()
+                config.update(no_coder=[*(config.load().get("no_coder") or []), c.model["id"]])
+            lay.addLayout(row(btn("Use it" if here else f"Download it ({c.size / hardware.GB:.0f} GB)", get, "main"),
+                              btn("No thanks", no, "line")))
+            self.talk.add(f)
+        background(lambda w: coding.better(model), show, failed=lambda e: None)
+
+    tipped = None
 
     def start_thinking(self):
         self.thinking = self.talk.add(Step("Thinking"))
