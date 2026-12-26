@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What makes the assistant good at programming. When a chat is about code it gets rules for that, an
+own AI gets a bigger memory and only the tools that help, changes to files also work when the AI
+quotes a line a bit wrong, long build output keeps its errors, and it isn't done while the last
+build failed."""
+
+import copy
+import difflib
+import re
+
+from . import catalog, fit, localai, picker, ratings, remote, vm
+
+ABOUT = re.compile(
+    r"(?<!zip )(?<!area )(?<!dress )(?<!qr )\b(source ?code|code(?! (?:word|name|of ))|coding|codebase|"
+    r"program(?:ming)|compil\w+|debug\w*|github|gitlab|git|repo(?:sitory)?|pull request|unit tests?|"
+    r"python|java|javascript|typescript|kotlin|rust|golang|c\+\+|c#|html|css|sql|bash|gradle|cmake|makefile|"
+    r"npm|cargo|pip|stack ?trace|traceback|segfault|syntax error)(?!\w)"
+    r"|\b(?:make|write|build|create|fix|change|add|finish|port)\b.{0,50}"
+    r"\b(app|game|program|software|mod|plugin|website|web ?page|bot|script|server|library|extension|emulator)s?\b",
+    re.I | re.S)
+FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go|rb|php|lua|sh|swift|gradle|toml|"
+                   r"html|css|sql|gd|glsl)$", re.I)
+BUILDS = ("safe_computer", "machine_command", "run_command")
+TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command",
+         "github_clone", "github_pull_request")
+# An own AI's memory is small, and the description of every tool takes a part of it. These stay out of a
+# chat about code, unless the newest message sounds like one of them.
+ASIDE = {"country_facts": r"countr|capital|population", "wikipedia": r"wiki|who (is|was)|history",
+         "mcos_store_apps": r"store|install", "mcos_store_install": r"store|install",
+         "update_computer": r"updat|upgrad", "make_document": r"docx?\b|word|pdf|excel|xlsx|slides|pptx|document",
+         "deep_research": r"research", "schedule_task": r"schedul|every|remind|daily|weekly|tomorrow|later",
+         "scheduled_tasks": r"schedul|remind|tasks?\b", "save_skill": r"skill|always|from now on"}
+STEPS = 250                   # building something takes more steps than a question
+OUTPUT = 12000                # what an own AI gets of a command's output when its memory is bigger
+BIGGER = (65536, 49152, 32768, 24576)
+NUDGES = 2
+
+
+def about(messages):
+    """Whether a chat is about code: they said so lately, or the AI is at it already."""
+    asked = [m for m in messages if m["role"] == "user"][-3:]
+    return any(ABOUT.search((m.get("text") or "")[:6000]) or any(FILES.search(f.get("name") or "")
+                                                                for f in m.get("files") or [])
+               for m in asked) or any(c["name"] in TOOLS for m in messages for c in m.get("calls") or [])
+
+
+def fewer(tools, messages):
+    """The tools an own AI gets in a chat about code."""
+    new = next((m.get("text") or "" for m in reversed(messages) if m["role"] == "user"), "")
+    return [t for t in tools if t["name"] not in ASIDE or re.search(ASIDE[t["name"]], new, re.I)]
+
+
+def rules(safe):
+    """What the AI is told on top in a chat about code."""
+    where = f"""
+- Build and run things in your safe computer. It has compilers for C and C++, Python, Node.js, git, cmake \
+and ripgrep; install others with `{vm.INSTALL} ...`. Make files there with safe_write and change them with \
+safe_edit, never with echo or cat. A project that's on the person's computer goes in with safe_computer_put, \
+and what's finished comes out with safe_computer_copy.""" if safe else ""
+    return f"""
+
+This chat is about programming. Work like a careful programmer:{where}
+- Look before you change: list the files, search with rg, read what matters. Follow how the project does things.
+- Small steps: change something, build it, run it. Write whole working files, never "the rest stays the same".
+- When a build fails, read the first error, look at that place in the file, fix the cause, and build again. \
+If the same fix failed twice, do something different: read more of the code, or search the web for the error.
+- Don't guess how a library works: look at its files or its documentation on the web.
+- It's done when it builds without errors and you ran it or its tests and saw the right result. Never say that \
+something works when you didn't see it work.
+- Don't stop to ask what you can find out or decide yourself."""
+
+
+def memory(model, ctx):
+    """How much of a chat an own AI should remember for programming: as much as fits on the computer it
+    runs on without making it much slower."""
+    try:
+        entry = ratings._entry(model, catalog.load(refresh=False))
+        if not entry or not ctx:
+            return ctx
+        specs = copy.copy(ratings.specs())
+        if not remote.active():
+            specs.ram_total -= 4 * localai.hardware.GB       # the safe computer runs beside it
+        size = catalog.estimated_size(entry)
+        now = fit._check(entry, size, specs, ctx)
+        for more in BIGGER:
+            f = fit._check(entry, size, specs, more)
+            if more > ctx and now.ok and f.ok and f.speed >= 0.75 * now.speed and (
+                    f.where == "gpu" or more <= 32768):
+                return more
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ctx
+
+
+def better(model, find=picker.recommend):
+    """(specs, picker.Choice) of an AI that's clearly better at code than this one and runs well where the
+    own AIs run, or None."""
+    models = catalog.load(refresh=False)
+    entry, specs = ratings._entry(model, models), ratings.specs()
+    if not entry:
+        return None                   # one they picked themselves: they'll know why
+    good, _ = find(models, specs, "coding", "smart", localai.CTX, want=1)
+    if good and good[0].model["id"] != entry["id"] and \
+            good[0].model["uses"]["coding"] >= entry["uses"].get("coding", 0) + 8:
+        return specs, good[0]
+    return None
+
+
+# --- changing a part of a file -------------------------------------------------------------------------
+
+def replace(text, old, new):
+    """The text with old replaced by new. old may have other spaces at the ends of its lines or another
+    indentation, as long as it fits only one place. ValueError tells the AI what's wrong."""
+    n = text.count(old) if old else 0
+    if n == 1:
+        return text.replace(old, new)
+    if n > 1:
+        raise ValueError(f"the old text is in the file {n} times. Take more lines around it, so that it's there only once")
+    have, want = text.split("\n"), old.strip("\n").split("\n")
+    bare = [line.strip() for line in want]
+    if any(bare):
+        at = [i for i in range(len(have) - len(want) + 1)
+              if [line.strip() for line in have[i:i + len(want)]] == bare]
+        if len(at) == 1:
+            i = at[0]
+            k = next(k for k, line in enumerate(bare) if line)
+            put = _indented(new.strip("\n"), _indent(want[k]), _indent(have[i + k]))
+            end = "\r" if have[i].endswith("\r") else ""
+            lines = [line.rstrip("\r") + end for line in put.split("\n")] if new.strip("\n") else []
+            return "\n".join(have[:i] + lines + have[i + len(want):])
+        if len(at) > 1:
+            raise ValueError(f"the old text is in the file {len(at)} times. Take more lines around it")
+    raise ValueError("the old text isn't in the file, so nothing was changed." + _near(have, bare))
+
+
+def _indent(line):
+    return line[:len(line) - len(line.lstrip())]
+
+
+def _indented(text, was, now):
+    if was == now:
+        return text
+    out = []
+    for line in text.split("\n"):
+        out.append(now + line[len(was):] if line.strip() and line.startswith(was) else line)
+    return "\n".join(out)
+
+
+def _near(have, bare):
+    first = max(bare, key=len, default="")
+    hit = difflib.get_close_matches(first, [line.strip() for line in have], 1, 0.6) if first else []
+    if not hit:
+        return " Read the file again"
+    i = next(i for i, line in enumerate(have) if line.strip() == hit[0])
+    a = max(0, i - 3)
+    return " This is what it has there:\n" + "\n".join(f"{n}: {line}" for n, line in enumerate(have[a:i + 5], a + 1))
+
+
+# --- what a build says -----------------------------------------------------------------------------------
+
+WRONG = re.compile(r"\berror\b|\bfailed\b|\bfatal\b|exception|undefined reference|traceback|panicked|cannot find", re.I)
+
+
+def clip(text, most):
+    """The start and end of a long output, and the errors in between: builds bury them."""
+    if len(text) <= most:
+        return text
+    a, b = most // 4, most // 2
+    seen, used = [], 0
+    for line in text[a:-b].split("\n"):
+        line = line.strip()[:300]
+        if WRONG.search(line) and line not in seen:
+            used += len(line) + 1
+            if used > most - a - b:
+                break
+            seen.append(line)
+    between = "\n…(cut; errors in the part that was cut:)\n" + "\n".join(seen) + "\n…\n" if seen else "\n…(cut)…\n"
+    return text[:a] + between + text[-b:]
+
+
+# --- not stopping halfway --------------------------------------------------------------------------------
+
+LATER = re.compile(r"\b(i'll|i will|i'm going to|let me|let's|next,? i|now i)\b[^.!?\n]{0,160}[.:…]?\s*$", re.I)
+
+
+def unfinished(messages):
+    """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
+    instead of doing it, or give up at the first failed build."""
+    said = (messages[-1].get("text") or "").strip()
+    if said.endswith("?"):
+        return None
+    if LATER.search(said[-300:]):
+        return "(Note from MCOS AI: you said what you'd do, but didn't do it. Do it now with your tools.)"
+    last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})
+    if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
+        return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "
+                "with your tools. If it really can't be done here, say plainly what doesn't work and why.)")
+    return None

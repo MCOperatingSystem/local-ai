@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import threading
@@ -186,6 +187,37 @@ def start(progress=lambda s: None, amd=False, local=False):
             _start_here(progress, amd)
 
 
+# What an old runner says about an AI that came out after it
+TOO_OLD = re.compile(r"newer version of ollama|unknown (model )?architecture|unsupported (model )?architecture", re.I)
+_renewed = []
+
+
+def renew(why, progress=lambda s: None):
+    """Gets the newest runner when this one is too old for an AI: it's only downloaded once, and AIs come
+    out all the time. Whether it's worth trying again."""
+    if _renewed or remote.active() or not TOO_OLD.search(why) or not binary():
+        return False
+    with _starting:
+        _renewed.append(True)             # (once: the newest one may not know it either)
+        amd = has_rocm()
+        progress("Updating the AI runner…")
+        install(progress, amd)            # (the old one goes on until the new one is there)
+        mine = os.path.realpath(own_dir())
+        for n in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                exe = os.readlink(f"/proc/{n}/exe").removesuffix(" (deleted)")
+                if exe.startswith((mine + "/", os.path.realpath(mine) + "/")):
+                    os.kill(int(n), signal.SIGTERM)
+            except OSError:
+                continue
+        for _ in range(40):
+            if not up(API):
+                break
+            time.sleep(0.25)
+        _start_here(progress, amd)
+    return True
+
+
 def _start_here(progress, amd):
     exe = binary()
     if not exe:
@@ -267,6 +299,8 @@ def pull(name, progress=lambda done, total, status: None, cancelled=lambda: Fals
             return _pull(name, progress, cancelled)
         except OllamaError as e:
             if "no location header" in str(e).lower() and attempt < tries and _small_files(name):
+                continue
+            if attempt < tries and renew(str(e), lambda s: progress(0, 0, s)):
                 continue
             if attempt == tries or not any(p in str(e).lower() for p in PASSING_ERRORS):
                 raise

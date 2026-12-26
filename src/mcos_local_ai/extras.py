@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import artifacts, compact, connections, connectors, guard, memory, office, projects, providers, research, schedule, skills
+from . import artifacts, coding, compact, connections, connectors, guard, memory, office, projects, providers, research, schedule, skills
 
 
 def _tool(name, description, required=(), /, **props):
@@ -77,6 +77,7 @@ AWAY = ("This needs the person's yes, and they aren't there now. Nothing was don
 
 
 class Extras:
+    coding = safe = False
     unattended = None             # the scheduled task it does by itself (schedule.py)
     made_now = None               # what the tool that runs now made: an artifact's id
     _more = None
@@ -112,7 +113,11 @@ class Extras:
 
     def whole(self, system):
         """The rules, and what this chat's AI knows on top: skills, connectors, the project, memory."""
-        if self.private or self.person is not None:
+        if self.private:
+            return system
+        if self.coding:
+            system += coding.rules(self.safe)
+        if self.person is not None:
             return system
         more = skills.for_prompt()
         if have := self.connected():

@@ -48,6 +48,30 @@ try:
     out = agent.run_tool("run_command", {"command": "python3 hello/main.py || cat hello/main.py"})
     print(out)
     assert "hi" in out
+    # the compilers are there from the start
+    if vm.network_mode() == "internet":
+        why = vm.prepare(tell=lambda t: print(t, end="", flush=True))
+        assert why is None, why
+        assert vm.prepare() is None
+        code, out = vm.run("printf 'int main(){return 7;}' > a.c && gcc a.c && ./a.out; echo rc=$?; "
+                           "g++ --version && cmake --version && node --version && rg --version && pip --version")
+        print(out)
+        assert code == 0 and "rc=7" in out
+    # files go in, are read and changed, and mistakes are noticed
+    mine = os.path.join(tempfile.mkdtemp(), "my project")
+    os.makedirs(os.path.join(mine, "node_modules"))
+    with open(os.path.join(mine, "it's.py"), "w") as f:
+        f.write("print('one')\n")
+    vm.copy_in(mine)
+    assert vm.run("ls 'my project'")[1].strip() == "it's.py"
+    assert vm.read_file("my project/it's.py") == "print('one')\n"
+    assert vm.write_file("~/work/my project/it's.py", "print('two'\n")[0] == 0
+    assert "SyntaxError" in vm.mistakes("my project/it's.py"), vm.mistakes("my project/it's.py")
+    assert vm.write_file("my project/it's.py", "print('two')\n")[0] == 0 and not vm.mistakes("my project/it's.py")
+    for part, name in (("my project", "it's.py"), ("my project/it's.py", "it's.py")):
+        got = tempfile.mkdtemp()
+        vm.copy_out(got, part)
+        assert os.listdir(got) == [name], os.listdir(got)
     # a build that's cut off is really over, and doesn't lock out the next one
     code, out = vm.run("flock lock sh -c 'while :; do :; done'", timeout=5)
     print("cut off:", code, out)

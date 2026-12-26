@@ -51,7 +51,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (browsers, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
+from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
                paths, providers, pull_requests, remote, store, vm, web)
 
 MAX_STEPS = 60
@@ -160,9 +160,21 @@ SAFE_TOOLS = [
           "the internet. Make, install, run and test programs and code there. The work folder "
           f"is {vm.WORK}; install with `{vm.INSTALL} ...` (first `{vm.REFRESH}`). " + LONG, ["command"],
           command=("string", "The bash command"), minutes=MINUTES),
-    _tool("safe_computer_copy", "Copy everything in the safe computer's work folder to a new "
+    _tool("safe_read", "Read a text file in the safe computer, with line numbers.", ["path"],
+          path=("string", "File in the work folder"), line=("integer", "Start at this line")),
+    _tool("safe_write", "Create a file in the safe computer, or replace a whole file. Says so when it has "
+          "mistakes.", ["path", "content"], path=("string", "File in the work folder"),
+          content=("string", "Everything the file should hold")),
+    _tool("safe_edit", "Change one part of a file in the safe computer. Read it first.", ["path", "old", "new"],
+          path=("string", "File in the work folder"),
+          old=("string", "The exact lines to replace, without line numbers; they must be in the file only once"),
+          new=("string", "The new lines")),
+    _tool("safe_computer_put", "Copy a file or folder from the person's computer into the safe computer's work "
+          "folder, to work on it there. Theirs stays as it is.", ["path"], path=("string", "The file or folder")),
+    _tool("safe_computer_copy", "Copy what's in the safe computer's work folder to a new "
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
+          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game"),
+          path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
 ]
 GITHUB_TOOLS = [
     _tool("github_clone", "Copy a GitHub repository to a new folder on the person's computer, also a "
@@ -235,7 +247,7 @@ def system_prompt(browser, today=None):
         system = "Linux"
     beside = (" Use the browser beside the chat (browser_open and the other browser tools) "
               "for sites that need clicking or a sign-in." if browser else "")
-    if not vm.missing_tools():
+    if vm.possible():
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
                    "build and try programs without touching the person's files.")
     return f"""You are MCOS AI, a friendly assistant on the person's own computer ({system}, home \
@@ -369,11 +381,13 @@ class Assistant(extras.Extras):
         self.private = False        # a private chat: only talking, no tools at all
         self.guard = guard.Guard()  # the window gives it the chat
         self.messages, self.settled = [], False
-        self.safe = not vm.missing_tools()
+        self.safe = vm.possible()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
+        self.coding, self.unready = False, ""     # this chat is about code; what the safe computer lacks
+        self.output = OWN_OUTPUT
         self.store = store.here()
         self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
@@ -382,7 +396,17 @@ class Assistant(extras.Extras):
     def tools(self):
         if self.private:
             return []
-        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
+
+    def about_code(self, model, messages, ctx):
+        """Gets ready for a chat about code, if it's one. Returns how much the AI should remember."""
+        self.messages, self.coding = messages, not self.private and coding.about(messages)
+        if not self.coding or self.company:
+            return ctx
+        ctx = coding.memory(model, ctx)
+        self.output = coding.OUTPUT if (ctx or 0) >= 32768 else OWN_OUTPUT
+        return ctx
 
     def thousand(self):
         return not self.company or bool(machines.THOUSAND.search(self.model))
@@ -408,6 +432,7 @@ class Assistant(extras.Extras):
                 ollama.check_private(model)
             except ollama.OllamaError as e:
                 raise providers.ProviderError(str(e)) from e
+        ctx = self.about_code(model, messages, ctx)
         self.messages, self.ways = messages, (stream, conn, model, ctx)
         self._more, self.unfoldable = None, False
         system = self.whole(system)
@@ -430,19 +455,26 @@ class Assistant(extras.Extras):
             event("result", {"name": "deep_research", "text": "", "error": False})
             messages.append({"role": "assistant", "text": text, "calls": [], "artifact": made})
             return event("message", messages[-1])
+        nudge, nudges = [], 0
         same = {}                     # what was done and came out -> how often in this answer
-        for _ in range(MAX_STEPS):
+        for _ in range(coding.STEPS if self.coding else MAX_STEPS):
             sent = (system, messages)
             if self.company:
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
             elif ctx:
-                sent = (system, self.fold(system, messages, ctx))
+                sent = (system, self.fold(system, messages, ctx) + nudge)
             msg = self.answer(stream, conn, model, sent, event, ctx)
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
-                return
+                more = self.coding and not self.company and ctx and nudges < coding.NUDGES and \
+                    coding.unfinished(messages)
+                if not more:
+                    return
+                nudge, nudges = [{"role": "user", "text": more, "files": []}], nudges + 1
+                continue
+            nudge = []
             for call in msg["calls"]:
                 if self.cancelled():
                     raise providers.Cancelled()
@@ -485,7 +517,9 @@ class Assistant(extras.Extras):
             event(kind, data)
         try:
             return stream(conn, model, *sent, self.tools, on, self.cancelled, ctx)
-        except providers.ProviderError:
+        except providers.ProviderError as e:
+            if conn["kind"] == "local" and not began and ollama.renew(f"{e} {e.detail}", self.status):
+                return stream(conn, model, *sent, self.tools, event, self.cancelled, ctx)
             if conn["kind"] != "local" or began or self.cancelled() or \
                     not _awake.pop((ollama.api(), model), None):
                 raise
@@ -498,6 +532,7 @@ class Assistant(extras.Extras):
         if self.private or not ollama.running() or not ollama.has(model):
             return
         _awake[ollama.api(), model] = time.monotonic()
+        ctx = self.about_code(model, messages, ctx)
         try:
             providers.warm(model, self.whole(system), compact.view(messages), self.tools, ctx)
         except ollama.OllamaError:
@@ -667,7 +702,7 @@ class Assistant(extras.Extras):
         if spec is None:
             return f"There is no tool called {name}.", True
         missing = [k for k in spec["parameters"]["required"] if args.get(k) in (None, "")
-                   and not (name in ("write_file", "edit_file", "artifact_edit") and args.get(k) == "")]
+                   and not (name in ("write_file", "edit_file", "artifact_edit", "safe_write", "safe_edit") and args.get(k) == "")]
         if missing:
             return f"Missing: {', '.join(missing)}. Nothing was done.", True
         try:
@@ -830,13 +865,10 @@ class Assistant(extras.Extras):
             return no, True
         with open(p, encoding="utf-8", newline="") as f:
             text = f.read()
-        n = text.count(old) if old else 0
-        if n != 1:
-            return (f"The old text is in the file {n} times; it has to be there exactly once. "
-                    "Nothing was changed."), True
+        changed = coding.replace(text, old, new)
         if no := self.may_write(p, f"Replace:\n{old}\n\nWith:\n{new}"):
             return no, True
-        save_text(p, text.replace(old, new))
+        save_text(p, changed)
         return f"Changed {p}"
 
     def do_move_to_trash(self, a):
@@ -914,18 +946,45 @@ class Assistant(extras.Extras):
         self.event("output", text)
 
     def clip(self, text):
-        return clip(text) if self.company else clip(text, OWN_OUTPUT)
+        return coding.clip(text, MAX_TEXT if self.company else self.output)
 
     # its own computer
 
     def start_safe(self):
         """None when it runs, else what to tell the AI."""
         with _safe:                       # (all AIs of a team use the same one)
-            return self._start_safe()
+            no = self._start_safe()
+            if no is None:
+                self.ready_to_build()
+            return no
+
+    def ready_to_build(self):
+        """The compilers, once. Without them it still works, and the AI is told."""
+        if vm.d("key") in _built:
+            return
+        self.status("Installing what programs are built with, only this once…")
+        why = vm.prepare(self.cancelled, self.tell)
+        if self.cancelled():
+            raise providers.Cancelled()
+        _built.add(vm.d("key"))       # (once is enough until MCOS AI starts again)
+        self.unready += "" if why is None else ("\n(The compilers couldn't be installed in the safe computer by themselves, so "
+                                f"install what you need: {why})")
 
     def _start_safe(self):
         if vm.running() and vm.ready():
             return None
+        if missing := vm.missing_tools():
+            command = vm.install_command()
+            if not command or not self.allow(Request(
+                    "Install what the AI's safe computer needs?", command,
+                    note="MCOS AI builds and tries programs in there, away from your files."), person=True):
+                return (f"The safe computer can't start: {', '.join(missing)} isn't installed on the person's "
+                        "computer. Tell them.")
+            self.status("Installing what the safe computer needs…")
+            code, out = run_command("sudo " + command, self.cancelled, guard=self.guard, tell=self.tell,
+                                    status=self.status)
+            if vm.missing_tools():
+                return f"What the safe computer needs couldn't be installed (exit code {code}):\n{clip(out, 3000)}"
         if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
                 "Make a safe computer for the AI?", "", note="A virtual machine where MCOS AI can "
                 "build and try things without touching your files. It downloads about 500 MB "
@@ -938,12 +997,29 @@ class Assistant(extras.Extras):
             self.status(text)
         if not vm.kvm():
             self.event("stuck", "This PC doesn't let programs use fast virtual machines (KVM), so the safe "
-                       "computer is very slow here. Turning on virtualization in the PC's "
-                       "start-up settings (BIOS) usually fixes that.")
+                       "computer is very slow here. " + (
+                           "Your user isn't allowed to: run \"sudo usermod -aG kvm $USER\" once and restart the PC."
+                           if os.path.exists("/dev/kvm") else "Turning on virtualization in the PC's "
+                           "start-up settings (BIOS) usually fixes that."))
         specs = hardware.detect(paths.root(), local=True)
         left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
-        vm.start(memory_mb=int(max(2048, min(4096, left))),
-                 cpus=max(1, (os.cpu_count() or 2) // 2), progress=progress)
+        size = {"memory_mb": int(max(2048, min(4096, left), min(8192, left // 3))),
+                "cpus": max(1, (os.cpu_count() or 2) // 2), "progress": progress}
+        try:
+            vm.start(**size)
+        except vm.VmHangs:
+            self.status("The safe computer hangs. Starting it again…")
+            vm.stop()
+            try:
+                vm.start(**size)
+            except vm.VmHangs:
+                # what broke it is on its disk (a cut-off update, a full disk)
+                vm.set_aside()
+                _built.discard(vm.d("key"))
+                vm.start(**size)
+                self.event("stuck", "The AI's safe computer was broken, so it got a fresh one. What was in it is "
+                           f"kept in {shown(vm.d('disk-old.qcow2'))}.")
+                self.unready = "\n(The safe computer was broken and is a fresh one now: its work folder is empty.)"
         return None
 
     def do_safe_computer(self, a):
@@ -956,7 +1032,56 @@ class Assistant(extras.Extras):
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
             raise providers.Cancelled()
-        return f"exit code {code}\n{self.clip(out)}", code != 0
+        note, self.unready = self.unready, ""
+        return f"exit code {code}\n{self.clip(out)}{note}", code != 0
+
+    def do_safe_read(self, a):
+        if no := self.start_safe():
+            return no, True
+        lines = vm.read_file(a["path"]).split("\n")
+        first = min(len(lines), max(1, int(a.get("line") or 1)))
+        out, used, most = [], 0, MAX_TEXT if self.company else self.output
+        for n, line in enumerate(lines[first - 1:], first):
+            used += len(line) + 6
+            if out and used > most:
+                return "\n".join(out) + f"\n…(goes on: {len(lines)} lines. Read on with line {n})"
+            out.append(f"{n}: {line[:most]}")
+        return "\n".join(out)
+
+    def do_safe_write(self, a):
+        if no := self.start_safe():
+            return no, True
+        return self.put_safe(a["path"], str(a["content"]), "Saved")
+
+    def do_safe_edit(self, a):
+        if no := self.start_safe():
+            return no, True
+        text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
+        return self.put_safe(a["path"], text, "Changed")
+
+    @staticmethod
+    def put_safe(path, text, done):
+        path = str(path).strip()
+        code, why = vm.write_file(path, text)
+        if code:
+            return f"It couldn't be written: {why.strip()}", True
+        bad = vm.mistakes(path)
+        return f"{done} {path}" + (f", but it has a mistake. Fix it:\n{bad}" if bad else "")
+
+    def do_safe_computer_put(self, a):
+        p = real(a["path"])
+        if not os.path.exists(p):
+            return "There's no such file or folder.", True
+        theirs = browsers.folders()
+        if browsers.private(p, theirs) or any(inside(f, p) for f in (*theirs, own_folder(), real("~"))):
+            return "The person's browsers or MCOS AI itself are in there. Copy a smaller folder.", True
+        if no := self.may_read(p, is_folder=os.path.isdir(p)):
+            return no, True
+        if no := self.start_safe():
+            return no, True
+        self.status("Copying it into the safe computer…")
+        vm.copy_in(p)
+        return f"{shown(p)} is now {vm.WORK}/{os.path.basename(p)} in the safe computer."
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])
@@ -968,7 +1093,7 @@ class Assistant(extras.Extras):
             return no, True
         if not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
             return NO, True
-        vm.copy_out(p)
+        vm.copy_out(p, str(a.get("path") or "."))
         return f"Copied to {p}"
 
     # other AIs in the same chat
@@ -1273,6 +1398,7 @@ class Assistant(extras.Extras):
 
 
 _safe = threading.Lock()
+_built = set()                 # safe computers whose compilers were looked after
 # what these say is no secret of the person's, so an online AI may see it later in the chat
 PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research")
 # what the small AI looks at before an online AI does it
