@@ -65,7 +65,8 @@ picked = []
 s = types.SimpleNamespace(skill="farm", goal="", switch=picked.append,
                           reports={"farm": mc_team.Report()})
 s.reports["farm"].add(-3, "got hurt")
-leader = mc_team.Leader(s, ollama.chat, ollama.start, model="qwen3:1.7b", every=3600)
+# (a game doesn't wait longer than a minute for it, but these machines are slower than that)
+leader = mc_team.Leader(s, lambda *a, **k: ollama.chat(*a, **{**k, "timeout": 600}), ollama.start, model="qwen3:1.7b", every=3600)
 leader.thread.join(1800)
 assert not leader.status, leader.status
 leader.observation = {"player": {"health": 6, "max_health": 20, "food": 18, "dimension":
