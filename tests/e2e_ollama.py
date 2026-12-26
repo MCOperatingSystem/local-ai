@@ -12,7 +12,7 @@ import tempfile
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 os.environ["MCOS_BLOCK_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import bridge, catalog, config, ollama  # noqa: E402
+from mcos_local_ai import bridge, catalog, config, ollama, osdep  # noqa: E402
 
 with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:
     models = json.load(f)["models"]
@@ -27,7 +27,8 @@ print("ollama", ollama.running(), "on", ollama.HOST)
 lib = os.path.join(ollama.own_dir(), "lib", "ollama")
 backends = sorted(os.listdir(lib)) if os.path.isdir(lib) else []
 print("graphics backends shipped:", backends)
-assert any("cuda" in b for b in backends), "no CUDA backend in Ollama's build"
+assert osdep.MAC or osdep.WINDOWS and ollama._arch() == "arm64" or any("cuda" in b for b in backends), \
+    "no CUDA backend in Ollama's build"
 last = [0]
 
 
@@ -64,7 +65,8 @@ picked = []
 s = types.SimpleNamespace(skill="farm", goal="", switch=picked.append,
                           reports={"farm": mc_team.Report()})
 s.reports["farm"].add(-3, "got hurt")
-leader = mc_team.Leader(s, ollama.chat, ollama.start, model="qwen3:1.7b", every=3600)
+# (a game doesn't wait longer than a minute for it, but these machines are slower than that)
+leader = mc_team.Leader(s, lambda *a, **k: ollama.chat(*a, **{**k, "timeout": 600}), ollama.start, model="qwen3:1.7b", every=3600)
 leader.thread.join(1800)
 assert not leader.status, leader.status
 leader.observation = {"player": {"health": 6, "max_health": 20, "food": 18, "dimension":

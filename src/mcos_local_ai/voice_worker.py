@@ -61,8 +61,10 @@ class Sound(ctypes.Structure):
 
 def library(folder):
     where = os.path.join(folder, "sherpa_onnx", "lib")
-    ctypes.CDLL(os.path.join(where, "libonnxruntime.so"), mode=ctypes.RTLD_GLOBAL)
-    lib = ctypes.CDLL(os.path.join(where, "libsherpa-onnx-c-api.so"))
+    name = {"win32": "%s.dll", "darwin": "lib%s.dylib"}.get(sys.platform, "lib%s.so")
+    if sys.platform != "darwin":          # (there, the second one finds the first)
+        ctypes.CDLL(os.path.join(where, name % "onnxruntime"), mode=ctypes.RTLD_GLOBAL)
+    lib = ctypes.CDLL(os.path.join(where, name % "sherpa-onnx-c-api"))
     p, i = ctypes.c_void_p, ctypes.c_int32
     for name, back, *takes in (
             ("CreateOfflineRecognizer", p, p), ("CreateOfflineStream", p, p), ("DestroyOfflineStream", None, p),

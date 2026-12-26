@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from . import connections, paths
+from . import connections, osdep, paths
 
 REPEAT = ("once", "hourly", "daily", "weekdays", "weekly", "monthly")
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -37,14 +37,13 @@ def every():
 
 def _change(fn):
     """(The window and the service both change it: the lock file keeps them apart.)"""
-    import fcntl
     os.makedirs(paths.root(), exist_ok=True)
     with _lock, open(_file() + ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        rows = every()
-        out = fn(rows)
-        connections.write_private(_file(), rows)
-        return out
+        with osdep.locked(lock):
+            rows = every()
+            out = fn(rows)
+            connections.write_private(_file(), rows)
+            return out
 
 
 def following(t, after):
@@ -145,7 +144,8 @@ def watch(start=None, wait=30):
     program = os.path.join(paths.LIB, "..", "..", "bin", "mcos-local-ai")
     if not os.path.exists(program):
         program = os.path.join(os.path.dirname(__file__), "..", "mcos-local-ai")
-    start = start or (lambda t: subprocess.run([sys.executable, program, "--task", json.dumps(t)], timeout=4 * 3600))
+    argv = [sys.executable, program] if osdep.LINUX else osdep.program()
+    start = start or (lambda t: subprocess.run([*argv, "--task", json.dumps(t)], timeout=4 * 3600))
     time.sleep(min(wait, 30))         # (just logged in: the desktop comes first)
     while True:
         try:
@@ -168,7 +168,8 @@ def run(t):
     if block.blocked():
         return None
     chat = chats.new(assistant.system_prompt(False), t.get("project"))
-    chat.update(title=f"{t['name']} ({datetime.datetime.now():%-d %b, %H:%M})", new=True)
+    now = datetime.datetime.now()
+    chat.update(title=f"{t['name']} ({now.day} {now:%b, %H:%M})", new=True)
     chat["messages"].append({"role": "user", "text": t["task"], "files": []})
     pick = t.get("choice")
     if not pick or connections.get(pick[0]) is None:
@@ -198,7 +199,9 @@ def run(t):
 
 
 def notify(title, text):
-    if shutil.which("notify-send"):
+    if not osdep.LINUX:
+        osdep.notify(title, text)
+    elif shutil.which("notify-send"):
         try:
             subprocess.run(["notify-send", "-a", "MCOS AI", "-i", "mcos-local-ai", title, text], timeout=10)
         except (OSError, subprocess.TimeoutExpired):

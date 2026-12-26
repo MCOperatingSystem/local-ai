@@ -25,7 +25,8 @@ QUANT_BITS = {
     "Q5_K_S": 5.55, "Q5_K_M": 5.7, "Q6_K": 6.6, "Q8_0": 8.5, "F16": 16.0, "BF16": 16.0,
 }
 
-GPU_BANDWIDTH = {"nvidia": 300e9, "amd": 250e9, "intel": 180e9, "other": 150e9}
+GPU_BANDWIDTH = {"nvidia": 300e9, "amd": 250e9, "intel": 180e9, "other": 150e9,
+                 "apple": 100e9}
 CPU_BANDWIDTH = 25e9      # dual-channel DDR4/DDR5, what most PCs really get
 EFFICIENCY = 0.6          # real llama.cpp speed vs. the bandwidth limit
 OVERHEAD = 0.7 * GB       # llama.cpp's working buffers
@@ -93,7 +94,8 @@ def _check(model, size, specs, ctx):
         return _done(Fit(True, speed, "gpu", 1.0, 1 * GB, total,
                          "Runs fully on the graphics card"))
 
-    if gpu and vram_budget > kv + OVERHEAD + 0.5 * GB:
+    # (Apple's chips have one memory for both, so there's nothing to add up)
+    if gpu and gpu.vendor != "apple" and vram_budget > kv + OVERHEAD + 0.5 * GB:
         on_gpu = vram_budget - kv - OVERHEAD
         frac = min(1.0, on_gpu / size)
         on_cpu = size - on_gpu
@@ -111,7 +113,8 @@ def _check(model, size, specs, ctx):
 
 def _too_big(size, kv, specs):
     need = (size + kv + OVERHEAD) / GB
-    have = (max(0, specs.vram - VRAM_RESERVED) + max(0, specs.ram_total - RAM_RESERVED)) / GB
+    own = 0 if specs.gpu and specs.gpu.vendor == "apple" else specs.vram
+    have = (max(0, own - VRAM_RESERVED) + max(0, specs.ram_total - RAM_RESERVED)) / GB
     return Fit(False, 0, "cpu", 0, int(need * GB), 0,
                f"Needs about {need:.0f} GB of memory, this computer has about {have:.0f} GB "
                "to spare")

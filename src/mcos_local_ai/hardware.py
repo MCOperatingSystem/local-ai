@@ -9,6 +9,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 
+from . import osdep
+
 GB = 1024 ** 3
 
 
@@ -16,7 +18,7 @@ GB = 1024 ** 3
 class Gpu:
     name: str
     vram: int          # bytes
-    vendor: str        # nvidia / amd / intel / other
+    vendor: str        # nvidia / amd / intel / apple / other
     dedicated: bool    # its own memory (not shared with the processor)
 
 
@@ -46,7 +48,9 @@ class Specs:
         lines = [f"Processor: {self.cpu_name} ({self.cpu_threads} threads)",
                  f"Memory (RAM): {self.ram_total / GB:.0f} GB"]
         g = self.gpu
-        if g:
+        if g and g.vendor == "apple":
+            lines.append(f"Graphics: {g.name}, which can use about {g.vram / GB:.0f} GB of the memory")
+        elif g:
             lines.append(f"Graphics: {g.name} with {g.vram / GB:.0f} GB of its own memory (VRAM)")
         elif self.gpus:
             lines.append(f"Graphics: {self.gpus[0].name} (shares the computer's memory, "
@@ -147,6 +151,8 @@ def _pci_name(dev):
 
 
 def detect_local_kvm():
+    if not osdep.LINUX:
+        return osdep.fast_machines(osdep.tool("qemu-img"))
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
@@ -159,10 +165,17 @@ def detect(disk_path=None, local=False):
             server = remote.specs()
             if server:
                 return server
-    total, avail = meminfo()
-    name, flags = cpuinfo()
+    if osdep.LINUX:
+        total, avail = meminfo()
+        name, flags = cpuinfo()
+        cards = drm_gpus()
+    else:
+        total, avail = osdep.memory()
+        name, flags = osdep.processor() or platform.processor() or "Unknown processor", set()
+        # (a processor's own graphics borrows some memory: that's not a real card)
+        cards = [Gpu(n, size, vendor, size >= 2 * GB) for n, size, vendor in osdep.graphics()]
     gpus = nvidia_gpus()
-    for g in drm_gpus():
+    for g in cards:
         if g.vendor == "nvidia" and any(x.vendor == "nvidia" for x in gpus):
             continue
         gpus.append(g)

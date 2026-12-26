@@ -36,6 +36,7 @@ The safe computer (vm.py) is a virtual machine that can't reach the person's fil
 the AI does in there is asked about, only making it and copying something out of it. The same goes for
 machines with a desktop on the network's computers that chip in with compute (machines.py)."""
 
+import contextlib
 import datetime
 import fnmatch
 import json
@@ -51,8 +52,8 @@ import threading
 import time
 import urllib.parse
 
-from . import (browsers, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
-               paths, providers, pull_requests, remote, store, vm, web)
+from . import (browsers, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, osdep,
+               overseers, paths, providers, pull_requests, remote, store, vm, web)
 
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
@@ -63,11 +64,14 @@ SECRET = re.compile(r"(^|/)(\.ssh|\.gnupg|\.pki|\.password-store|\.aws|\.kube|\.
                     r"\.git-credentials|\.pgpass|\.mozilla|\.librewolf|\.thunderbird|\.env[^/]*|"
                     r"keyrings|kwalletd|chromium|google-chrome|BraveSoftware|shadow|"
                     r"gh/hosts\.yml|\.codex|\.claude[^/]*|prismlauncher|PrismLauncher|"
+                    r"Library/Keychains|Microsoft/(Credentials|Protect|Vault|Crypto)|"
                     r"[^/]*\.(kdbx|pem|p12|key))(/|$)", re.I)
 # starts by itself later or decides what opens, so changing it is always asked about
 STARTS = re.compile(r"/(\.bash\w*|\.zsh\w*|\.profile|\.xprofile|\.xinitrc)$|/\.config/(autostart|"
                     r"systemd|fish|plasma-workspace|environment\.d|mimeapps\.list)(/|$)|"
-                    r"/\.local/(bin|share/(applications|dbus-1|systemd))(/|$)|^/etc/")
+                    r"/\.local/(bin|share/(applications|dbus-1|systemd))(/|$)|^/etc/|"
+                    r"/Library/Launch(Agents|Daemons)(/|$)|/Start Menu/Programs/|"
+                    r"PowerShell/[^/]*profile\.ps1$|/Windows/System32/", re.I if osdep.WINDOWS else 0)
 PAYING = re.compile(r"\b(buy|pay|purchase|order|checkout|check out|donate|transfer|book now|"
                     r"subscribe)\b", re.I)
 
@@ -113,7 +117,8 @@ TOOLS = [
           new=("string", "The new text")),
     _tool("move_to_trash", "Delete a file or folder in a way the person can undo.", ["path"],
           path=("string", "File or folder")),
-    _tool("run_command", "Run one bash command on the person's computer and get its output. "
+    _tool("run_command", f"Run one {'PowerShell' if osdep.WINDOWS else 'bash'} command on the person's "
+          "computer and get its output. "
           "For administrator rights start it with \"sudo \" (the system then asks for the "
           "password itself). Nobody can type into it, so use options like -y. To delete "
           "files use move_to_trash instead. Commands can't open windows, "
@@ -230,16 +235,17 @@ def system_prompt(browser, today=None):
     """Made once per chat and then kept as it is."""
     today = today or datetime.date.today()
     try:
-        system = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
+        system = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux") if osdep.LINUX else \
+            osdep.system_name()
     except OSError:
         system = "Linux"
     beside = (" Use the browser beside the chat (browser_open and the other browser tools) "
               "for sites that need clicking or a sign-in." if browser else "")
-    if not vm.missing_tools():
+    if not vm.missing_tools() or vm.installable():
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
                    "build and try programs without touching the person's files.")
     return f"""You are MCOS AI, a friendly assistant on the person's own computer ({system}, home \
-folder {os.path.expanduser("~")}). This chat started on {today:%A %-d %B %Y}.
+folder {os.path.expanduser("~")}). This chat started on {today:%A} {today.day} {today:%B %Y}.
 
 You can search the web, read pages, look at files, change files and run commands with your \
 tools.{beside} Do the work with them instead of explaining to the person how to do it. If a \
@@ -277,6 +283,10 @@ friendly sentence and suggest drawing it themselves or asking an artist."""
 
 def about_store():
     """What small AIs otherwise look up on the web, where "MCOS Store" is a car parts shop."""
+    if not osdep.LINUX:
+        return ("\nCommands are PowerShell here, not bash. Apps come from winget (run_command with sudo)." if
+                osdep.WINDOWS else "\nIt's a Mac: apps come from the App Store or their maker's website, or from "
+                "Homebrew if that's installed.") + "\n"
     linux = ("\nThis computer runs Linux, not Windows: it has no Microsoft Store, and .exe files "
              "aren't for it.")
     if not store.here():
@@ -333,7 +343,8 @@ def real(path):
 
 
 def inside(path, folder):
-    return path == folder or path.startswith(folder.rstrip("/") + "/")
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def shown(path):
@@ -369,7 +380,7 @@ class Assistant(extras.Extras):
         self.private = False        # a private chat: only talking, no tools at all
         self.guard = guard.Guard()  # the window gives it the chat
         self.messages, self.settled = [], False
-        self.safe = not vm.missing_tools()
+        self.safe = not vm.missing_tools() or vm.installable()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
@@ -600,7 +611,7 @@ class Assistant(extras.Extras):
         folder = path if is_folder else os.path.dirname(path)
         to = (f"What the AI reads is sent to {self.company}." if self.company else
               "The AI runs on this computer, so nothing leaves it.")
-        if SECRET.search(path):
+        if SECRET.search(osdep.slashes(path)):
             ok = self.allow(Request("Look at something that may hold passwords or keys?",
                                     shown(path), note=to))
         elif not self.company:
@@ -620,7 +631,7 @@ class Assistant(extras.Extras):
         if browsers.private(path):
             return browsers.MINE + "Its folders are off limits."
         folder = os.path.dirname(path)
-        secret = bool(SECRET.search(path) or STARTS.search(path))
+        secret = bool(SECRET.search(osdep.slashes(path)) or STARTS.search(osdep.slashes(path)))
         if not secret and any(k[0] == "write" and inside(folder, k[1])
                                            for k in self.allowed):
             return None
@@ -830,6 +841,8 @@ class Assistant(extras.Extras):
             return no, True
         with open(p, encoding="utf-8", newline="") as f:
             text = f.read()
+        if "\r\n" in text and "\r" not in old:            # a file made on Windows: its lines end this way
+            old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
         n = text.count(old) if old else 0
         if n != 1:
             return (f"The old text is in the file {n} times; it has to be there exactly once. "
@@ -850,6 +863,8 @@ class Assistant(extras.Extras):
             return "That's off limits: the person's browsers or MCOS AI itself are in there.", True
         if not self.allow(Request("Move this to the trash?", shown(p))):
             return NO, True
+        if not osdep.LINUX:
+            return (f"Moved to the trash: {p}", False) if osdep.trash(p) else ("That didn't work.", True)
         r = subprocess.run(["gio", "trash", p], capture_output=True, text=True, timeout=120)
         return (f"Moved to the trash: {p}", False) if r.returncode == 0 else \
             (f"That didn't work: {r.stderr.strip()}", True)
@@ -862,11 +877,12 @@ class Assistant(extras.Extras):
             return no + " Nothing was done.", True
         if knowledge.loads_wikipedia(command):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
-        if not command.startswith("sudo "):
+        if not command.startswith("sudo ") and not osdep.WINDOWS:
             browsers.sandbox()            # says so if there's none, before the person is asked
-        admin = re.search(r"\b(sudo|pkexec|su|doas|run0)\b", command)
+        # (there's no sandbox on Windows, so there every command is the person's choice)
+        admin = osdep.WINDOWS or re.search(r"\b(sudo|pkexec|su|doas|run0)\b", command)
         # MCOS AI's keys and private chats, or someone's passwords: always the person's choice
-        care = bool(admin or SECRET.search(command) or paths.APP_ID in command)
+        care = bool(admin or SECRET.search(osdep.slashes(command)) or paths.APP_ID in command)
         req = Request("Run this command?", command,
                       "" if care else "Allow this exact command for this chat",
                       None if care else ("command", command), str(a["why"]))
@@ -889,7 +905,8 @@ class Assistant(extras.Extras):
         if os.path.exists(p):
             if inside(p, own_folder()) or browsers.private(p):
                 return "That folder is off limits.", True
-            if os.path.isfile(p) and (os.access(p, os.X_OK) or p.endswith(".desktop")):
+            if osdep.STARTS_SOMETHING.search(p) if not osdep.LINUX else \
+                    os.path.isfile(p) and (os.access(p, os.X_OK) or p.endswith(".desktop")):
                 return "That's a program. Use run_command to start it.", True
             app, no = browsers.opener(p)
             if no:
@@ -899,12 +916,15 @@ class Assistant(extras.Extras):
             app, files = find_app(what), []
             if not app:
                 return f"There's no file or installed app called \"{what}\".", True
-            if browsers.is_browser(app):
+            if app in browsers.installed() if not osdep.LINUX else browsers.is_browser(app):
                 return browsers.MINE + browsers.USE_OWN, True
         # exactly the app that was checked, not whatever xdg-open would pick
         argv = ["gio", "launch", app, *files]
         if not self.allow(Request("Open this on your screen?", what)):
             return NO, True
+        if not osdep.LINUX:
+            osdep.open_file(files[0] if files else app)
+            return "Opened."
         subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return "Opened."
@@ -929,17 +949,23 @@ class Assistant(extras.Extras):
         if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
                 "Make a safe computer for the AI?", "", note="A virtual machine where MCOS AI can "
                 "build and try things without touching your files. It downloads about 500 MB "
-                "once and takes a few minutes."), free=True):
+                "once and takes a few minutes." + (" It needs the free program QEMU, which gets installed "
+                                                   "too." if vm.missing_tools() else "")), free=True):
             return NO
 
         def progress(text):
             if self.cancelled():
                 raise providers.Cancelled()
             self.status(text)
+        if vm.missing_tools() and vm.installable():
+            vm.install_tools(progress)
         if not vm.kvm():
             self.event("stuck", "This PC doesn't let programs use fast virtual machines (KVM), so the safe "
                        "computer is very slow here. Turning on virtualization in the PC's "
-                       "start-up settings (BIOS) usually fixes that.")
+                       "start-up settings (BIOS) usually fixes that." if osdep.LINUX else
+                       "Fast virtual machines are switched off on this computer, so the safe computer is "
+                       "very slow here." + (" Turning on \"Windows Hypervisor Platform\" under \"Turn Windows "
+                                            "features on or off\" usually fixes that." if osdep.WINDOWS else ""))
         specs = hardware.detect(paths.root(), local=True)
         left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
         vm.start(memory_mb=int(max(2048, min(4096, left))),
@@ -960,7 +986,7 @@ class Assistant(extras.Extras):
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p):
+        if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)):
             return "That folder can't be used. Pick another one.", True
         if os.path.exists(p):
             return "That folder is already there. Pick a new name.", True
@@ -1000,7 +1026,7 @@ class Assistant(extras.Extras):
 
     def do_github_clone(self, a):
         repo, p = pull_requests.name(a["repo"]), real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
+        if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)) or STARTS.search(osdep.slashes(p)) or browsers.private(p):
             return "That folder can't be used. Pick another one.", True
         if os.path.exists(p):
             return "That folder is already there. Pick a new name.", True
@@ -1170,7 +1196,7 @@ class Assistant(extras.Extras):
 
     def do_machine_get(self, a):
         p = real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
+        if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)) or STARTS.search(osdep.slashes(p)) or browsers.private(p):
             return "That folder can't be used. Pick another one.", True
         if os.path.exists(p):
             return "That folder is already there. Pick a new name.", True
@@ -1316,6 +1342,8 @@ def file_text(path, limit=5_000_000):
                          else "that isn't a normal file")
     with open(path, "rb") as f:
         raw = f.read(limit)
+    if raw.startswith(b"%PDF") and not osdep.LINUX:
+        return pdf_text(path)
     if raw.startswith(b"%PDF"):
         if not shutil.which("pdftotext"):
             raise ValueError("reading PDFs needs the program pdftotext (package poppler-utils, "
@@ -1330,6 +1358,18 @@ def file_text(path, limit=5_000_000):
     if b"\0" in raw[:8000]:
         raise ValueError("this isn't a text file")
     return raw.decode("utf-8", "replace")
+
+
+def pdf_text(path):
+    """A PDF's text, read by Qt (the Linux packages use pdftotext, which keeps tables tidier)."""
+    from PyQt6.QtPdf import QPdfDocument
+    doc = QPdfDocument(None)
+    if doc.load(path) != QPdfDocument.Error.None_:
+        raise ValueError("this PDF can't be opened (damaged, or it has a password)")
+    text = "\n\n".join(doc.getAllText(i).text() for i in range(doc.pageCount())).replace("\r\n", "\n")
+    if not text.strip():
+        raise ValueError("this PDF has no text in it (probably scanned pictures)")
+    return text
 
 
 def save_text(path, content):
@@ -1375,6 +1415,29 @@ def admin_command(command, password):
     return None
 
 
+def _run_elsewhere(command, cancelled, timeout, tell, stopped, quiet, status):
+    """run_command for Windows and Mac."""
+    admin = command.startswith("sudo ")
+    if admin:
+        status("Waiting for your yes, in the system's own window")
+    with osdep.output_file() as out, (osdep.admin_shell(command[5:].strip()) if admin else
+                                      contextlib.nullcontext()) as argv:
+        argv = argv or (browsers.sandbox() if osdep.MAC else []) + osdep.shell(command)
+        p = subprocess.Popen(argv, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        # (what an administrator's command does can't be seen, so only the time limit counts for it)
+        reason = jobs.follow(p, out, lambda: None if admin else osdep.used(p.pid), cancelled, tell, timeout,
+                             timeout if admin else quiet)
+        if reason:
+            osdep.end(p.pid)
+            if reason == "cancelled":
+                raise providers.Cancelled()
+            stopped(reason)
+        text = jobs.ends(out)
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
+    return (124, text + jobs.why(reason, timeout, quiet)) if reason else (p.returncode, text)
+
+
 def run_command(command, cancelled=lambda: False, timeout=jobs.LIMIT, guard=None,
                 tell=lambda text: None, stopped=lambda reason: None, quiet=None,
                 status=lambda text: None):
@@ -1382,6 +1445,8 @@ def run_command(command, cancelled=lambda: False, timeout=jobs.LIMIT, guard=None
     (jobs.follow). tell(text) gets the output while it runs. guard: knows the root password if the
     person gave it; else the system asks for it."""
     quiet = quiet or jobs.QUIET
+    if not osdep.LINUX:
+        return _run_elsewhere(command, cancelled, timeout, tell, stopped, quiet, status)
     password = guard.root() if guard and command.startswith("sudo ") else None
     argv = admin_command(command[5:], password) if password else None
     if password and argv is None:
@@ -1448,6 +1513,9 @@ def at_password(pid):
 def find_app(name):
     """The .desktop file of an installed app by its name."""
     want, close = name.lower().strip(), None
+    if not osdep.LINUX:
+        apps = osdep.apps()
+        return apps.get(want) or (want and next((apps[a] for a in sorted(apps, key=len) if want in a), None))
     for folder in browsers.app_dirs():
         for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
             if not f.endswith(".desktop"):

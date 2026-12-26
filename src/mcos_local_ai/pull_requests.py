@@ -18,7 +18,7 @@ import tempfile
 import threading
 import urllib.parse
 
-from . import browsers, github, paths, providers
+from . import browsers, github, osdep, paths, providers
 
 SITE = "https://github.com/"
 BRANCH = "mcos-ai/"
@@ -30,7 +30,8 @@ SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "p
 
 
 def ready():
-    return bool(github.token()) and shutil.which("git") is not None
+    # (Windows has no sandbox to run git of a stranger's project in)
+    return not osdep.WINDOWS and bool(github.token()) and shutil.which("git") is not None
 
 
 def name(text):

@@ -114,5 +114,5 @@ def search(query, skip=None, limit=6):
             found.append((max([n] + [h[0] for h in hits]), c.get("updated") or 0, c, hits[:3]))
     found.sort(key=lambda f: (-f[0], -f[1]))
     return "\n\n".join(
-        f"\"{c.get('title') or 'New chat'}\" ({time.strftime('%-d %B %Y', time.localtime(when))}):\n"
+        f"\"{c.get('title') or 'New chat'}\" ({time.strftime('%d %B %Y', time.localtime(when)).lstrip('0')}):\n"
         + "\n".join(h for _, h in hits) for _, when, c, hits in found[:limit]) or "No earlier chat has that."

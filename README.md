@@ -130,7 +130,7 @@ typed on. The code is in [`android/`](android/).
 ## How it runs
 
 Models run with [Ollama](https://ollama.com): Local AI always uses its own copy of Ollama's
-official Linux build (in its own folder, port 11435) with CUDA, ROCm (AMD) and Vulkan switched
+official build (in its own folder, port 11435) with CUDA, ROCm (AMD) and Vulkan switched
 on, because distribution packages are often built without graphics card support. If a model
 still lands on the processor, the chat says so.
 
@@ -201,5 +201,18 @@ for testing). Nothing else on the computer is touched.
 Every merge to `main` releases `.deb`, `.rpm` and Arch packages (see
 [`.github/workflows/build.yml`](.github/workflows/build.yml)); the MCOS Store installs the one
 for your system.
+
+**Windows** 10 and 11: `mcos-local-ai-VERSION-windows-setup.exe`, or `-windows-arm64-setup.exe` for a PC
+with an ARM processor. **Mac** (macOS 14 or newer): `-mac-apple-silicon-untested.dmg` or
+`-mac-intel-untested.dmg`. **The Mac version is not tested**: nobody has tried it on a real Mac.
+
+Different there:
+
+- Windows has no sandbox that keeps commands away from your browsers, so the AI can't run a single command on
+  your PC without your yes, and it can't open pull requests. On a Mac, macOS' own sandbox does that.
+- The safe computer needs QEMU. MCOS AI installs it when you allow the safe computer (with winget, or with
+  Homebrew on a Mac that has it). Homebrew has no ready-made QEMU for Intel Macs, so there the safe computer
+  only works when QEMU is already installed.
+- The MCOS Store tools and offline Wikipedia aren't there.
 
 The app icon is a theme icon (`applications-science`) for now.

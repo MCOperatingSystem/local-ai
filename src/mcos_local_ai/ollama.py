@@ -16,8 +16,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
-from . import paths, remote
+from . import osdep, paths, remote
 
 HOST = os.environ.get("MCOS_OLLAMA_HOST", "127.0.0.1:11435")
 API = f"http://{HOST}"
@@ -49,7 +50,13 @@ class OllamaError(Exception):
 
 
 def _arch():
-    return {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "amd64")
+    return "arm64" if platform.machine().lower() in ("aarch64", "arm64") else "amd64"
+
+
+def _build():
+    """The name of Ollama's download for this system."""
+    return "ollama-darwin" if osdep.MAC else \
+        f"ollama-{'windows' if osdep.WINDOWS else 'linux'}-{_arch()}"
 
 
 def own_dir():
@@ -57,7 +64,8 @@ def own_dir():
 
 
 def binary():
-    own = os.path.join(own_dir(), "bin", "ollama")
+    own = os.path.join(own_dir(), "ollama.exe" if osdep.WINDOWS else
+                       "ollama" if osdep.MAC else os.path.join("bin", "ollama"))
     return own if os.access(own, os.X_OK) else None
 
 
@@ -121,6 +129,10 @@ def _download(url, dest, progress):
 
 def _extract(archive, dest):
     os.makedirs(dest, exist_ok=True)
+    if archive.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(dest)
+        return
     if archive.endswith(".zst"):
         # Python's tarfile can't read zstd before 3.14; tar can when zstd is installed
         subprocess.run(["tar", "--zstd", "-xf", archive, "-C", dest], check=True)
@@ -130,9 +142,9 @@ def _extract(archive, dest):
 
 
 def install(progress=lambda s: None, amd=False, only_rocm=False):
-    """Downloads Ollama's official Linux build (+ its AMD graphics part when asked)."""
-    base = f"ollama-linux-{_arch()}"
-    parts = [base] + ([f"{base}-rocm"] if amd and _arch() == "amd64" else [])
+    """Downloads Ollama's official build (+ its AMD graphics part when asked)."""
+    base = _build()
+    parts = [base] + ([f"{base}-rocm"] if amd and _arch() == "amd64" and not osdep.MAC else [])
     if only_rocm:
         parts = parts[1:]
     tmp = own_dir() + ".new"
@@ -142,7 +154,7 @@ def install(progress=lambda s: None, amd=False, only_rocm=False):
     else:
         os.makedirs(tmp)
     for part in parts:
-        for ext in (".tar.zst", ".tgz"):
+        for ext in ((".zip",) if osdep.WINDOWS else (".tar.zst", ".tgz")):
             archive = os.path.join(paths.runtime(), part + ext)
             try:
                 _download(RELEASE + part + ext, archive, progress)
@@ -190,7 +202,7 @@ def _start_here(progress, amd):
     exe = binary()
     if not exe:
         exe = install(progress, amd)
-    elif amd and not has_rocm():
+    elif amd and _arch() == "amd64" and not osdep.MAC and not has_rocm():
         exe = install(progress, amd, only_rocm=True)
     progress("Starting the AI runner…")
     env = dict(os.environ, OLLAMA_HOST=HOST, OLLAMA_MODELS=paths.models(),

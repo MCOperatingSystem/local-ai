@@ -476,7 +476,8 @@ class Connectors(Case):
         connectors.check(c)
         self.assertEqual(seen[0]["code"], "C")
         self.assertEqual(connectors.session(connectors.find("Mail")).use("who", {})[0], "me")
-        self.assertEqual(os.stat(connectors._file()).st_mode & 0o77, 0, "keys are only for the person")
+        if os.name == "posix":               # (Windows has the folder's own rights for that)
+            self.assertEqual(os.stat(connectors._file()).st_mode & 0o77, 0, "keys are only for the person")
 
 
 class Rest(Case):

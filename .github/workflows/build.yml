@@ -1,5 +1,5 @@
-# Tests Local AI and builds it as .rpm (Fedora), .deb (Debian, Ubuntu), Arch package and Android app.
-# Every merge to main publishes all four as a new release by itself: the newest release's
+# Tests Local AI and builds it as .rpm (Fedora), .deb (Debian, Ubuntu), Arch package, Android app and
+# for Windows and Mac. Every merge to main publishes all of them as a new release by itself: the newest release's
 # version with its last number raised (v0.1.0 -> v0.1.1). To start a bigger version, make
 # that release on GitHub's Releases page (e.g. v0.2.0); the packages are added to it. The
 # MCOS Store lists the app from these releases.
@@ -268,6 +268,111 @@ jobs:
           name: mcos-local-ai-deb
           path: out/*.deb
 
+  # Windows, for Intel and AMD processors and for ARM ones
+  windows:
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: windows-latest}
+          - {arch: arm64, runner: windows-11-arm}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test on Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check -q PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib
+          python -m unittest discover -s tests -v
+      - name: A real small AI model
+        if: github.event_name != 'push'
+        run: python tests/e2e_ollama.py
+      - name: Build the installer
+        shell: pwsh
+        run: packaging/windows/build.ps1 -Version ${{ needs.version.outputs.version }}
+      - name: Talk to the built app
+        if: github.event_name != 'push'
+        shell: pwsh
+        run: python tests/e2e_voice.py (Get-ChildItem -Recurse -Filter "MCOS AI.exe" dist | Select-Object -First 1).FullName
+      - name: Install it, open it, remove it
+        shell: pwsh
+        run: packaging/windows/try.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcos-local-ai-windows-${{ matrix.arch }}
+          path: out/*.exe
+
+  # The Mac version. Nobody tests it on a real Mac, and its file name, first start and the release say so.
+  mac:
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {chip: apple-silicon, runner: macos-15}
+          - {chip: intel, runner: macos-15-intel}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test on Mac
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --disable-pip-version-check -q PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib pyobjc-framework-Cocoa
+          python -m unittest discover -s tests -v
+      - name: A real small AI model
+        if: github.event_name != 'push'
+        run: python tests/e2e_ollama.py
+      - run: echo "${{ needs.version.outputs.version }}" > data/version
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
+        with:
+          name: MCOS AI
+          slug: mcos-local-ai
+          version: ${{ needs.version.outputs.version }}
+          pip: PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib pyobjc-framework-Cocoa
+      - name: Talk to the built app
+        if: github.event_name != 'push'
+        run: python tests/e2e_voice.py "dist/MCOS AI.app/Contents/MacOS/MCOS AI"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcos-local-ai-mac-${{ matrix.chip }}
+          path: out/*.dmg
+
+  # The safe computer on Windows and Mac, booted for real (these machines are slow at it)
+  vm-elsewhere:
+    if: github.event_name != 'push'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-15]       # (Intel Macs: there's no ready-made QEMU to install)
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --disable-pip-version-check -q psutil pycdlib
+      - run: python tests/e2e_vm.py
+
   # The phone app: chats with the AI on a computer at home (a phone can't run one itself)
   android:
     needs: version
@@ -327,8 +432,18 @@ jobs:
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" phone-screenshots
 
   release:
-    if: github.event_name == 'push'
-    needs: [version, rpm, arch, deb, android]
+    # (GitHub sometimes has no Mac free for hours and gives up: the rest is released without it then)
+    if: >-
+      ${{ github.event_name == 'push' &&
+      !cancelled() &&
+      needs.mac.result != 'failure' &&
+      needs.version.result == 'success' &&
+      needs.rpm.result == 'success' &&
+      needs.arch.result == 'success' &&
+      needs.deb.result == 'success' &&
+      needs.android.result == 'success' &&
+      needs.windows.result == 'success' }}
+    needs: [version, rpm, arch, deb, android, windows, mac]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -338,6 +453,7 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTE: "The Mac versions (.dmg) are **not tested**: nobody has tried them on a real Mac, so parts may not work."
         run: |
           ls -l out
           tag=v${{ needs.version.outputs.version }}
@@ -347,5 +463,5 @@ jobs:
           else
             # (the tag is made by GitHub's own token, which doesn't start this workflow again)
             gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Local AI $tag" --generate-notes --latest
+              --title "Local AI $tag" --generate-notes --latest --notes "$NOTE"
           fi
