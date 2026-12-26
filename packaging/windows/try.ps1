@@ -3,7 +3,10 @@ $ErrorActionPreference = "Stop"
 # a real window: the tests before this run without one
 $env:QT_QPA_PLATFORM = $env:QTWEBENGINE_CHROMIUM_FLAGS = $null
 $setup = Get-ChildItem out\*-setup.exe | Select-Object -First 1
-$p = Start-Process $setup.FullName "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$env:RUNNER_TEMP\setup.log" -PassThru -Wait
+$p = Start-Process $setup.FullName "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$env:RUNNER_TEMP\setup.log" -PassThru
+# (-Wait would also wait for the bridge that the installer starts, which never ends)
+$null = $p.Handle
+if (-not $p.WaitForExit(600000)) { Get-Content "$env:RUNNER_TEMP\setup.log"; throw "the installer didn't end" }
 if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; throw "the installer failed: $($p.ExitCode)" }
 $app = "$env:LOCALAPPDATA\Programs\MCOS AI"
 if (-not (Test-Path "$app\MCOS AI.exe")) { $app = "$env:ProgramFiles\MCOS AI" }

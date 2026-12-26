@@ -5,9 +5,11 @@ import http.server
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -183,9 +185,14 @@ class RealComputer(unittest.TestCase):
             self.assertEqual(self.run_it(f"mkdir '{self.dir}/m1' && mv '{self.dir}/m1' '{self.dir}/m2'")[0], 0)
             for c in ("open -a Calculator", "open https://example.com", "screencapture /tmp/x.png",
                       "osascript -e 'tell application \"Finder\" to activate'",
-                      "touch ~/Library/LaunchAgents/bad.plist", "cp /usr/bin/open /tmp/op; /tmp/op -a Calculator"):
+                      "touch ~/Library/LaunchAgents/bad.plist"):
                 code, out = self.run_it(c)
                 self.assertNotEqual(code, 0, (c, out))
+            # (a copy of the program isn't on the list, but still can't open anything)
+            said = self.run_it("cp /usr/bin/open /tmp/op; /tmp/op -a Calculator")
+            time.sleep(5)
+            seen = subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout
+            self.assertEqual(seen, "", said)
             self.assertEqual(self.run_it(f"mkdir -p '{self.dir}/a/b' && ls /usr && python3 --version")[0], 0)
 
     @unittest.skipUnless(vm.missing_tools() == [], "needs QEMU")

@@ -263,6 +263,9 @@ def qemu_installer():
         exe = shutil.which("winget")
         return exe and [exe, "install", "--id", "SoftwareFreedomConservancy.QEMU", "--exact", "--silent",
                         "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
+    import platform
+    if platform.machine() != "arm64":
+        return None                              # no ready-made QEMU for Intel Macs: Homebrew compiles for hours
     exe = tool("brew")
     return exe and [exe, "install", "qemu"]
 

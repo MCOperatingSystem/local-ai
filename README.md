@@ -191,7 +191,8 @@ Different there:
 - Windows has no sandbox that keeps commands away from your browsers, so the AI can't run a single command on
   your PC without your yes, and it can't open pull requests. On a Mac, macOS' own sandbox does that.
 - The safe computer needs QEMU. MCOS AI installs it when you allow the safe computer (with winget, or with
-  Homebrew on a Mac that has it).
+  Homebrew on a Mac that has it). Homebrew has no ready-made QEMU for Intel Macs, so there the safe computer
+  only works when QEMU is already installed.
 - The MCOS Store tools and offline Wikipedia aren't there.
 
 The app icon is a theme icon (`applications-science`) for now.

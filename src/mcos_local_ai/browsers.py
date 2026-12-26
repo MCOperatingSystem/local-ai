@@ -481,5 +481,5 @@ def _sandbox_mac():
              '(global-name "com.apple.pasteboard.1") (global-name "com.apple.SecurityServer") '
              '(global-name "com.apple.coreservices.appleevents") (global-name "com.apple.screencapture.interactive") '
              '(global-name-regex #"^com\\.apple\\.(windowserver|lsd|screencapturekit|replayd))"))',
-             "(deny appleevent-send)", "(deny iokit-open (iokit-user-client-class \"IOHIDParamUserClient\"))"]
+             "(deny appleevent-send)", "(deny lsopen)", "(deny iokit-open (iokit-user-client-class \"IOHIDParamUserClient\"))"]
     return ["/usr/bin/sandbox-exec", "-p", "\n".join(rules)]

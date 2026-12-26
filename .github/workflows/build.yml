@@ -339,7 +339,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-latest, macos-15-intel]
+        runner: [windows-latest, macos-15]       # (Intel Macs: there's no ready-made QEMU to install)
     env:
       PYTHONUTF8: "1"
     steps:
