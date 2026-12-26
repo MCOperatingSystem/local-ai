@@ -13,7 +13,7 @@ Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
 Depends: python3, python3-pyqt6, python3-cryptography, python3-numpy, polkitd | policykit-1, bubblewrap, git, libglib2.0-bin, libsecret-tools, tar, zstd
-Recommends: python3-pyqt6.qtwebengine, poppler-utils, xdg-utils, qemu-system-x86 | qemu-system-arm, qemu-efi-aarch64, qemu-utils, passt, xorriso, openssh-client
+Recommends: python3-pyqt6.qtwebengine, pulseaudio-utils | alsa-utils, libnotify-bin, poppler-utils, xdg-utils, qemu-system-x86 | qemu-system-arm, qemu-efi-aarch64, qemu-utils, passt, xorriso, openssh-client
 Section: utils
 Priority: optional
 Homepage: https://github.com/MCOperatingSystem/local-ai

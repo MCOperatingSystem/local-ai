@@ -10,6 +10,9 @@ sys.path.insert(0, src)
 hidden = collect_submodules("mcos_local_ai") + ["psutil", "pycdlib", "PyQt6.QtPdf"]
 hidden += ["AppKit", "Foundation"] if sys.platform == "darwin" else []
 datas = [(os.path.join(root, "data", f), "data") for f in ("catalog.json", "countries.json", "version")]
+datas.append((os.path.join(root, "data", "lib"), "data/lib"))        # (what artifacts are drawn with)
+# (the Mac asks the person with this)
+mac_info = {"NSMicrophoneUsageDescription": "Only used while you talk to the AI. No sound is saved or sent anywhere."}
 
 a = Analysis([os.path.join(root, "src/mcos-local-ai")], pathex=[src], hiddenimports=hidden,
              datas=datas, excludes=["tkinter"], runtime_hooks=[os.path.join(SPECPATH, "runtime.py")])

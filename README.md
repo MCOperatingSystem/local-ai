@@ -52,6 +52,26 @@ Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the 
 and folders, the screen and the message bus. `sudo` commands can't be sandboxed: they're checked by
 their text and always need your yes and password.
 
+## What it can do besides answering
+
+- **Artifacts**: small apps, charts, diagrams and documents open beside the chat, with all their versions. An app runs
+  without internet and can't send anything away ([`artifact_panel.py`](src/mcos_local_ai/artifact_panel.py)).
+- **Word, Excel, PowerPoint and PDF** files: makes and reads them. It also looks at pictures on your computer, if the AI can see.
+- **Research** (＋ under the message box): reads many websites and writes a report with sources.
+- **Projects**: chats that share instructions, files and a folder.
+- **Memory**: what you write under Settings → About you, and what it's told to remember. What your own AI remembers isn't
+  given to online AIs.
+- **Skills**: instructions for a kind of task, in the same format as Claude's.
+- **Connectors**: other services and apps through [MCP](https://modelcontextprotocol.io), by address or command. A command
+  runs as a normal program of yours, so only add ones you trust.
+- **Scheduled tasks**: "Every morning at 8, …" in any chat. They run while the computer is on, and can't do what needs your yes.
+- **Talking**: dictate, have answers read aloud, or talk back and forth. Speech is turned into text and back on this PC, after
+  one download.
+- Change an earlier message, pin chats, save them as a file, and pick how long the AI thinks.
+
+Long chats with your own AI are summed up by it, so they can go on; the chat you see keeps everything. A private chat has
+none of these except talking and changing a message. They aren't in the phone app.
+
 ## A team of AIs
 
 **Team** under the message box takes more AIs into a chat: your ChatGPT plan, any AI with an API key, one on this PC, one

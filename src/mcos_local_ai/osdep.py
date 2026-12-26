@@ -47,6 +47,57 @@ def program():
     return [sys.executable, os.path.join(os.path.dirname(__file__), "..", "mcos-local-ai")]
 
 
+def module(name):
+    """How to start one of MCOS AI's own parts as a program of its own."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "-m", "mcos_local_ai." + name]        # (see packaging/windows/runtime.py)
+    return [sys.executable, os.path.join(os.path.dirname(__file__), name + ".py")]
+
+
+def language():
+    """The person's language, like "de_DE", or ""."""
+    if MAC:
+        return _out("defaults", "read", "-g", "AppleLocale")
+    text = ctypes.create_unicode_buffer(85)
+    return text.value if ctypes.windll.kernel32.GetUserDefaultLocaleName(text, 85) else ""
+
+
+@contextlib.contextmanager
+def locked(f):
+    """Holds a lock file, so that two of MCOS AI's programs don't change the same thing at once."""
+    if not WINDOWS:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield                            # (closing the file lets go of it)
+        return
+    import msvcrt
+    import time
+    while True:
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def notify(title, text):
+    """A message from the system, for when no window is open."""
+    if MAC:
+        _out("osascript", "-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)",
+             "-e", "end run", title, text)
+        return
+    _out(*POWERSHELL, "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+         "$n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; "
+         f"$n.Visible = $true; $n.ShowBalloonTip(10000, {_ps(title)}, {_ps(text)}, 'Info'); Start-Sleep 11; $n.Dispose()",
+         timeout=40)
+
+
 # --- processes -----------------------------------------------------------------------------------------
 
 def command_line(pid):

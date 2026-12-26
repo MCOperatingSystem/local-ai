@@ -21,6 +21,9 @@ Requires:       python3-cryptography
 Requires:       python3-numpy
 Recommends:     python3-pyqt6-webengine
 Recommends:     poppler-utils
+# talking, and saying that a scheduled task is done
+Recommends:     pulseaudio-utils
+Recommends:     libnotify
 Recommends:     xdg-utils
 # the coding helper's own computer
 Recommends:     (qemu-system-x86 if glibc(x86-64))

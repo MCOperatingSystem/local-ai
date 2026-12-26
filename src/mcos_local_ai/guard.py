@@ -149,7 +149,7 @@ def shown(chat, text):
 def _message(m, fn):
     """A message with fn over everything written in it."""
     m = dict(m)
-    for k in ("text", "note"):
+    for k in ("text", "note", "summary"):
         if m.get(k):
             m[k] = fn(m[k])
     if m.get("files"):
@@ -382,6 +382,7 @@ class Guard:
         messages = without_home(messages)
         if not rows:
             return system, messages
+        system = mask(self.chat, system)
         system += NOTE % ("\n".join(f"{s['id']} = {LABELS.get(s['kind'], 'your password')}".replace(
             "your", "the person's") for s in rows), ROOT_NOTE if self.root() else "")
         return system, [_message(m, lambda t: mask(self.chat, t)) for m in messages]
