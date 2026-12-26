@@ -1656,7 +1656,7 @@ class ServerLink:
                     out = {"places": [{"device": "pc"}]}
                 elif path == "/machines" and self.command == "POST":
                     fake.m = {"id": "ab", "place": "pc", "place_name": "Big PC", "name": json.loads(body)["name"], "cores": 4,
-                              "system_name": "Debian", "state": "making", "note": "Installing", "width": 1280, "height": 800}
+                              "system_name": json.loads(body)["system"].title(), "state": "making", "note": "Installing", "width": 1280, "height": 800}
                     out = fake.m
                 elif path == "/machines":
                     out = {"machines": [fake.m] if fake.m else []}
@@ -1726,8 +1726,10 @@ class Machines(Base):
         a.machines, a.event = True, lambda *e: events.append(e)
         a.company, a.model = "OpenAI", "gpt-6"
         self.assertIn("no machine yet", a.run("machine_look", {})[0])
-        text, bad = a.run("machine_new", {"name": "Try the game"})
+        self.assertTrue(a.run("machine_new", {"name": "x", "system": "windows"})[1])
+        text, bad = a.run("machine_new", {"name": "Try the game", "system": "Fedora"})
         self.assertFalse(bad, text)
+        self.assertIn("Fedora with KDE", text)
         self.assertIn("Big PC", text)
         self.assertTrue(a.picture)
         self.assertIn(("machine", ("pc", "ab", "Try the game")), events)
