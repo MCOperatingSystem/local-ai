@@ -112,16 +112,16 @@ class _Shared:
 
     def __init__(self, path):
         self.path = path
-        self.write, self.read = open(path, "wb"), open(path, "rb")
-        self.seek, self.fileno = self.read.seek, self.write.fileno
+        self._out, self._in = open(path, "wb"), open(path, "rb")
+        self.seek, self.read, self.fileno = self._in.seek, self._in.read, self._out.fileno
 
     def look(self, n, at):
-        self.read.seek(at)
-        return self.read.read(n)
+        self._in.seek(at)
+        return self._in.read(n)
 
     def close(self):
-        self.write.close()
-        self.read.close()
+        self._out.close()
+        self._in.close()
         with contextlib.suppress(OSError):           # (something it left running still writes)
             os.remove(self.path)
 
