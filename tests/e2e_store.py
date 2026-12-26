@@ -11,7 +11,7 @@ import urllib.request
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import assistant, connections, ollama, store, web  # noqa: E402
+from mcos_local_ai import assistant, connections, ollama, overseers, store, web  # noqa: E402
 
 lib = tempfile.mkdtemp()
 urllib.request.urlretrieve("https://raw.githubusercontent.com/Kinggregv2/MCOS-store/main/src/"
@@ -37,8 +37,8 @@ for text, tool, app in (
         ("what apps are in the mcos store?", None, ""),
         ("update my computer", "update_computer", ""),
         ("what's 2+2?", "", "")):
-    ai = assistant.Assistant(lambda req: "once", auto=True, unchecked=True)
-    ai.oversee = lambda action: None
+    ai = assistant.Assistant(lambda req: "once", auto=True)
+    ai.oversee = lambda action: overseers.Decision(True, "", "", [])
     run, calls = ai.run, []
 
     def note(name, args, run=run, calls=calls):

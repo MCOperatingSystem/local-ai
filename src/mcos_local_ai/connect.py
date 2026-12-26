@@ -5,9 +5,9 @@ import re
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QComboBox, QLineEdit, QMessageBox, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QMessageBox, QVBoxLayout, QWidget
 
-from . import chatgpt, connections, providers, remote
+from . import chatgpt, connections, providers, remote, web
 from .cards import Progress, place
 from .widgets import NAME, Page, background, box, btn, lab, open_link, row
 
@@ -75,6 +75,10 @@ class KeyForm(QWidget):
         self.key.returnPressed.connect(self.connect_key)
         lay.addWidget(self.name)
         lay.addWidget(self.base)
+        self.own = QCheckBox("It's my own server at home, not a company's")
+        self.own.setToolTip("Then it's trusted like an AI on this PC. Don't pick this for a program that "
+                            "passes everything on to an online AI.")
+        lay.addWidget(self.own)
         self.add = btn("Connect", self.connect_key, "main")
         lay.addLayout(row(self.key, self.add, stretch=0))
         self.kind_changed()
@@ -83,6 +87,7 @@ class KeyForm(QWidget):
         k = self.kind.currentData()
         self.name.setVisible(k == "custom")
         self.base.setVisible(k == "custom")
+        self.own.setVisible(k == "custom")
         self.get_key.setVisible(k != "custom")
         self.get_key.setText(f"Get a key from {connections.KINDS[k][4]}")
 
@@ -96,6 +101,11 @@ class KeyForm(QWidget):
                 conn["base"] = connections.check_base(self.base.text())
             except ValueError as e:
                 return self.say(str(e), True)
+            if self.own.isChecked():
+                if not web.is_private(conn["base"]):
+                    return self.say("That address isn't in your home network, so it can't be your own "
+                                    "server at home.", True)
+                conn["own"] = True
             conn["name"] = self.name.text().strip() or re.sub(r"https?://([^/:]+).*", r"\1",
                                                               conn["base"])
         elif not key:

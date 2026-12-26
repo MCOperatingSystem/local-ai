@@ -14,6 +14,9 @@ their place it gets a random stand-in, while the chat on the screen stays as it 
   system's keyring (KWallet, GNOME Keyring) if there is one, else they're forgotten on exit. The
   hash still recognises one after that. (A plain SHA-256 could be guessed quickly.)
 
+What an own AI found with its tools isn't passed on when an online one goes on with the chat
+(without_home), only what it wrote in its answers.
+
 What this can't catch: passwords in pictures, ones cut into pieces or changed in some way, and
 ones neither the small AI nor the rules notice."""
 
@@ -324,6 +327,28 @@ ROOT_NOTE = ("For administrator rights just start the command with \"sudo \": MC
              "password by itself, so don't pipe it in.")
 
 
+HIDDEN = ("(Here an AI at the person's home used tools. What it found stays there. If you need it, look "
+          "yourself.)")
+
+
+def without_home(messages):
+    """The chat without what an own AI found with its tools: it may read anything, because that
+    stays at home. The online AI is told that something is missing."""
+    home = {m["id"] for m in messages if m["role"] == "tool" and m.get("home")}
+    out = []
+    for m in messages:
+        if m["role"] == "tool" and m["id"] in home:
+            continue
+        calls = m.get("calls") or []
+        left = [c for c in calls if c["id"] not in home]
+        if len(left) < len(calls):
+            m = {k: v for k, v in m.items() if k != "raw"}
+            m["calls"] = left
+            m["text"] = (m["text"] + "\n" if m["text"].strip() else "") + HIDDEN
+        out.append(m)
+    return out
+
+
 class Guard:
     """Checks everything between one chat and an online AI."""
 
@@ -338,7 +363,7 @@ class Guard:
         for m in messages:
             if m["role"] == "user" and not m.get("checked"):
                 status("Checking for passwords before sending…")
-                self._check(m, company, ask, status)
+                self.look(m, company, ask, status)
                 m["checked"] = new = True
             elif m["role"] == "tool" and id(m) not in self.seen:
                 for v, kind in by_rules(m["text"], written=False):
@@ -354,13 +379,16 @@ class Guard:
                 s["told"] = True
             hidden = [LABELS.get(s["kind"], "your password") for s in fresh]
             event("checked", (sorted(set(hidden)), company))
+        messages = without_home(messages)
         if not rows:
             return system, messages
         system += NOTE % ("\n".join(f"{s['id']} = {LABELS.get(s['kind'], 'your password')}".replace(
             "your", "the person's") for s in rows), ROOT_NOTE if self.root() else "")
         return system, [_message(m, lambda t: mask(self.chat, t)) for m in messages]
 
-    def _check(self, m, company, ask, status):
+    def look(self, m, company, ask, status):
+        """Finds the passwords and keys in a message before it's sent. ProviderError when nobody
+        can look and the person says no."""
         text = providers.user_text(m)
         found, ready = by_rules(text), True
         if text.strip():

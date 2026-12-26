@@ -9,7 +9,7 @@ import re
 import threading
 import uuid
 
-from . import catalog, config, paths, remote
+from . import catalog, config, ollama, paths, remote
 
 # kind -> name, API style, address, page where a key is made, first letters of its keys.
 # Claude has no plan sign-in on purpose: Anthropic doesn't allow other apps to offer it
@@ -119,8 +119,16 @@ def base(conn):
     return (conn.get("base") or KINDS[conn["kind"]][2]).rstrip("/")
 
 
-def company(conn):
-    """Who receives what's written in the chat ("" = nobody, it stays here)."""
+def company(conn, model=""):
+    """Who receives what's written in the chat ("" = nobody, it stays on this computer or the
+    person's own home server)."""
+    if conn["kind"] == "local":
+        if ollama.is_cloud(model):
+            return "Ollama"
+        r = remote.active()
+        return f"{remote.name()} (someone else's PC)" if r and remote.foreign(r) else ""
+    if conn.get("own"):
+        return ""                         # their own server, they said
     if conn["kind"] == "custom":
         return conn.get("name") or "that company"
     return KINDS[conn["kind"]][4]

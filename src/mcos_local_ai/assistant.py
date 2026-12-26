@@ -3,10 +3,19 @@
 and run commands on this computer, with whichever AI the person picked.
 
 It works on its own: small AIs by other makers (overseers.py) allow or decline what it does, and
-the person isn't asked. Looking at ordinary files and links isn't even checked. Administrator
-commands, clicks that buy or pay and typing a password into a website need the person's yes on top.
-If the overseers aren't there, the person is asked. Who picked "Works on its own" themselves is then
-only asked about passwords and keys, what starts by itself later and the home network.
+the person isn't asked. Administrator commands, clicks that buy or pay and typing a password into a
+website need the person's yes on top. If the overseers aren't there, the person is asked.
+
+How closely it's watched depends on where its model runs (Assistant.company):
+* On this computer or the person's own home server: what it reads stays at home, so ordinary files
+  and links aren't checked. The person can switch on "Full autonomy" for these: then nothing needs
+  their yes any more, not even the things above, but the overseers still decide.
+* At a company, or on someone else's computer: what it reads is sent there, so the overseers also
+  check every file and folder first. It never gets full autonomy, and doesn't get to see what an own
+  AI read earlier in the same chat (guard.py).
+
+Several of them can work together (team.py), and open pull requests (pull_requests.py).
+
 MCOS AI's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all. A refusal
 or a no is never remembered: the AI may try the same thing again, and is checked again.
 
@@ -38,10 +47,11 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, jobs, knowledge, machines, ollama, overseers, paths, providers, remote, store, vm, web
+from . import browsers, config, connections, guard, hardware, jobs, knowledge, machines, ollama, overseers, paths, providers, pull_requests, remote, store, vm, web
 
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
@@ -151,6 +161,24 @@ SAFE_TOOLS = [
     _tool("safe_computer_copy", "Copy everything in the safe computer's work folder to a new "
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
+]
+GITHUB_TOOLS = [
+    _tool("github_clone", "Copy a GitHub repository to a new folder on the person's computer, also a "
+          "private one of theirs. MCOS AI does the signing in, you never need a password or token. "
+          "Then work on it with the other tools and commit with git.", ["repo", "folder"],
+          repo=("string", "owner/name"),
+          folder=("string", "A folder that doesn't exist yet, e.g. ~/Projects/name")),
+    _tool("github_pull_request", "Send the commits in a folder from github_clone to GitHub as a pull "
+          "request, signed in as the person. Commit everything first. It goes to a branch of its "
+          "own, never straight into the project. Call it again with the same branch to add "
+          "commits.", ["folder", "branch", "title", "text"],
+          folder=("string", "The repository's folder"),
+          branch=("string", "A short name for the change, e.g. fix-login"),
+          title=("string", "The pull request's title"),
+          text=("string", "What it changes and why")),
+    _tool("github_read", "Read from GitHub's API as the person: issues, pull requests, comments, "
+          "checks. Only reading.", ["path"],
+          path=("string", "e.g. /repos/owner/name/issues/12/comments")),
 ]
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
 MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
@@ -323,10 +351,12 @@ class Assistant:
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
     window's side. browser: browser_panel.Browser or None."""
 
-    def __init__(self, approve, browser=None, auto=False, cancelled=lambda: False,
-                 unchecked=False):
+    def __init__(self, approve, browser=None, auto=False, cancelled=lambda: False, full=False):
         self.approve, self.browser, self.auto = approve, browser, auto
-        self.unchecked = unchecked  # they chose "Works on its own", also without the small AI
+        self.full = full            # they switched on full autonomy; only counts for an own AI
+        self.team, self.me = None, None      # team.Team and this AI's team.Member
+        self.under = set()          # makers of online AIs that gave it work
+        self.person = None          # a teammate's: gives the messages of the chat with the person
         self.makers = set()         # who may be behind the AI that answers: they don't oversee it
         self.decided, self.action = {}, ""     # about the tool call that runs now
         self.refusal = ""
@@ -350,7 +380,7 @@ class Assistant:
     def tools(self):
         if self.private:
             return []
-        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (machine_tools(self.thousand()) if self.machines else [])
+        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else [])
 
     def thousand(self):
         return not self.company or bool(machines.THOUSAND.search(self.model))
@@ -365,7 +395,7 @@ class Assistant:
             # the last line of defence: nothing in the app gets here with a private chat
             raise providers.ProviderError("A private chat only ever uses the AI on this PC. "
                                           "Nothing was sent.")
-        self.company = connections.company(conn)
+        self.company = connections.company(conn, model)
         self.status = lambda text: event("status", text)
         self.makers, self.event = overseers.makers(conn, model), event
         self.model, self.machines = model, not self.private and machines.there()
@@ -388,8 +418,8 @@ class Assistant:
         for _ in range(MAX_STEPS):
             sent = (system, messages)
             if self.company:
-                sent = self.guard.outgoing(system, messages, self.company, lambda *a: bool(
-                    self.approve(Request(a[0], a[1], note=a[2]))), event, self.status)
+                sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
+                                           event, self.status)
             msg = self.answer(stream, conn, model, sent, event, ctx)
             messages.append(msg)
             event("message", msg)
@@ -408,8 +438,11 @@ class Assistant:
                 if same[did] >= SAME:
                     text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
                              "Do something else, or tell the person what doesn't work.)")
+                if self.team and call is msg["calls"][-1]:
+                    text += self.team.news(self.me)
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
-                       "error": bad, **({"image": pic} if pic else {})}
+                       "error": bad, **({"image": pic} if pic else {}),
+                       **({} if self.company or call["name"] in PUBLIC else {"home": True})}
                 messages.append(res)
                 see(messages, 2 if self.company else 1)
                 event("result", res)
@@ -419,6 +452,9 @@ class Assistant:
                                                   "do differently, or pick a smarter AI below.")
         raise providers.ProviderError("That took a lot of steps, so MCOS AI stopped. Say \"go "
                                       "on\" if it should carry on.")
+
+    def ask_person(self, title, detail, note):
+        return bool(self.approve(Request(title, detail, note=note)))
 
     def answer(self, stream, conn, model, sent, event, ctx):
         """One message of the AI. If an own AI fails before its first word, it's checked (wake) and
@@ -474,9 +510,10 @@ class Assistant:
         """What the overseers decided about this action, or None when they can't."""
         if action not in self.decided:
             hide = lambda t: guard.mask(self.guard.chat, t)  # noqa: E731
-            asked = [hide(m["text"])[:1500] for m in self.messages if m["role"] == "user"][-3:]
+            asked = [hide(m["text"])[:1500] for m in (self.person or (lambda: self.messages))()
+                     if m["role"] == "user"][-3:]
             try:
-                self.decided[action] = overseers.decide(hide(action), asked, self.makers,
+                self.decided[action] = overseers.decide(hide(action), asked, self.makers | self.under,
                                                         self.status, self.cancelled)
             except overseers.NotReady:
                 self.decided[action] = None
@@ -491,19 +528,27 @@ class Assistant:
                 "Tell the person in one sentence. If they still want it, they can say so, and then "
                 "you can try again.")
 
-    def allow(self, req, care=False, person=False, free=False):
+    def autonomous(self):
+        """Full autonomy: only for an own AI, and not for work that an online AI gave it. Else that
+        one could have it do what it may not do itself."""
+        return self.auto and self.full and not self.company and not self.under
+
+    def allow(self, req, person=False, free=False, action=""):
         """Whether this may happen. When it works on its own, the overseers decide instead of the
-        person. person: needs the person's own yes too (administrator rights, paying). free:
-        nothing to decide when it works on its own. care: never without a decision."""
+        person. person: needs the person's own yes too (administrator rights, paying), unless they
+        gave it full autonomy; "always": then too. free: nothing to decide when it works on its own.
+        action: what the overseers get to see, if it isn't the tool call."""
+        if person is True and self.autonomous():
+            person = False
         if req.key is not None and req.key in self.allowed or self.auto and free or \
                 self.settled and not person:
             return True
         if self.auto and not self.settled:
-            d = self.oversee(self.action or f"{req.title}\n{req.detail}")
+            d = self.oversee(action or self.action or f"{req.title}\n{req.detail}")
             if d is not None and not d.ok:
                 self.refusal = self.refuse(d)
                 return False
-            if not person and (d is not None or self.unchecked and not care):
+            if not person and d is not None:
                 return True
             if d is None:
                 req.note = (req.note + "\n" if req.note else "") + (
@@ -512,6 +557,17 @@ class Assistant:
         if answer == "always" and req.remember:
             self.allowed.add(req.key)
         return bool(answer)
+
+    def may_send(self, what, req):
+        """Whether an online AI may get this, once per chat for the same thing. None when it's
+        fine, else what to tell it."""
+        seen = ("sent", self.company, what)
+        if seen in self.allowed:
+            return None
+        if not self.allow(req, action=f"{what}\n(What's in it is sent to {self.company}.)"):
+            return NO
+        self.allowed.add(seen)
+        return None
 
     def may_read(self, path, is_folder=False):
         """None when it's fine, else what to tell the AI."""
@@ -524,15 +580,16 @@ class Assistant:
               "The AI runs on this computer, so nothing leaves it.")
         if SECRET.search(path):
             ok = self.allow(Request("Look at something that may hold passwords or keys?",
-                                    shown(path), note=to), care=True)
+                                    shown(path), note=to))
         elif not self.company:
             return None
         elif any(k[0] in ("read", "write") and inside(folder, k[1]) for k in self.allowed):
             return None
         else:
-            ok = self.allow(Request(
-                "Look in this folder?" if is_folder else "Read this file?", shown(path),
-                f"Allow {shown(folder)} for this chat", ("read", folder), to), free=True)
+            return self.may_send(
+                f"{'list_folder' if is_folder else 'read_file'}\npath: {shown(path)}", Request(
+                    "Look in this folder?" if is_folder else "Read this file?", shown(path),
+                    f"Allow {shown(folder)} for this chat", ("read", folder), to))
         return None if ok else NO
 
     def may_write(self, path, detail):
@@ -549,7 +606,7 @@ class Assistant:
                       f"{shown(path)}\n\n{detail}",
                       "" if secret else f"Allow changes in {shown(folder)} for this chat",
                       None if secret else ("write", folder))
-        return None if self.allow(req, care=secret) else NO
+        return None if self.allow(req) else NO
 
     def may_visit(self, url):
         """The browser may hold the person's sign-ins, so each site is asked about once."""
@@ -559,7 +616,7 @@ class Assistant:
         to = f"What's on the page is sent to {self.company}. " if self.company else ""
         ok = self.allow(Request(f"Use {h} in the browser?", url, f"Allow {h} for this chat",
                                 ("site", h), to + "If you're signed in there, the AI can see "
-                                "what you see."), care=self.at_home(url),
+                                "what you see."),
                         free=not self.at_home(url) and not self.carries(url))
         self.visiting = h if ok else ""
         return None if ok else NO
@@ -570,7 +627,9 @@ class Assistant:
         if not (u.query or u.fragment or u.username or len(u.path) > 60
                 or len(u.hostname or "") > 40):
             return False
-        return not any(url in m["text"] for m in self.messages if m["role"] != "assistant")
+        # (another AI's message isn't a source: it may have made the address up as well)
+        return not any(url in m["text"] for m in self.messages if m["role"] != "assistant"
+                       and not m.get("from") and m.get("name") not in ("team_send", "team_wait"))
 
     @staticmethod
     def at_home(url):
@@ -676,7 +735,7 @@ class Assistant:
         def ok(u):
             if self.at_home(u):
                 return self.allow(Request("Open an address on your home network?", u, "", None,
-                                          "Things like your router or a home server."), care=True)
+                                          "Things like your router or a home server."))
             return not (self.auto and u == url and self.carries(u)) or self.allow(
                 Request("Open this address?", u))
         if not ok(url):
@@ -764,8 +823,7 @@ class Assistant:
         if browsers.private(p, theirs) or inside(p, own_folder()) or any(
                 inside(f, p) for f in (*theirs, own_folder(), real("~"))):
             return "That's off limits: the person's browsers or MCOS AI itself are in there.", True
-        care = bool(SECRET.search(p) or STARTS.search(p))
-        if not self.allow(Request("Move this to the trash?", shown(p)), care=care):
+        if not self.allow(Request("Move this to the trash?", shown(p))):
             return NO, True
         r = subprocess.run(["gio", "trash", p], capture_output=True, text=True, timeout=120)
         return (f"Moved to the trash: {p}", False) if r.returncode == 0 else \
@@ -787,7 +845,9 @@ class Assistant:
         req = Request("Run this command?", command,
                       "" if care else "Allow this exact command for this chat",
                       None if care else ("command", command), str(a["why"]))
-        if not self.allow(req, care=care, person=bool(admin)):
+        # (sudo could get at MCOS AI's own folder: that stays the person's choice in any case)
+        if not self.allow(req, person="always" if admin and paths.APP_ID in command
+                          else bool(admin)):
             return NO, True
         most = jobs.limit(a.get("minutes"))
         code, out = run_command(command, self.cancelled, most, self.guard, self.tell,
@@ -835,6 +895,10 @@ class Assistant:
 
     def start_safe(self):
         """None when it runs, else what to tell the AI."""
+        with _safe:                       # (all AIs of a team use the same one)
+            return self._start_safe()
+
+    def _start_safe(self):
         if vm.running() and vm.ready():
             return None
         if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
@@ -881,6 +945,68 @@ class Assistant:
             return NO, True
         vm.copy_out(p)
         return f"Copied to {p}"
+
+    # other AIs in the same chat
+
+    def may_tell(self, name, company, text):
+        """Checks a message to a teammate that runs somewhere else. None when it's fine, else why
+        not. An own AI may read anything, so this is where it stays at home."""
+        try:
+            self.guard.look({"role": "user", "text": text}, company, self.ask_person, self.status)
+        except providers.ProviderError as e:
+            return str(e)
+        if company == self.company:
+            return None
+        self.refusal = ""
+        ok = self.allow(Request(f"Send this to {company}?", text,
+                                note=f"It's a message to {name}, another AI in this chat."),
+                        action=f"team_send\nto: {name}, an AI at {company}\nmessage: {text}\n"
+                               f"(This message is sent to {company}.)")
+        why, self.refusal = self.refusal or NO, ""
+        return None if ok else why
+
+    def do_team_send(self, a):
+        return self.team.send(self.me, str(a["to"]), str(a["message"]))
+
+    def do_team_wait(self, a):
+        return self.team.wait(self.me)
+
+    # GitHub
+
+    def do_github_clone(self, a):
+        repo, p = pull_requests.name(a["repo"]), real(a["folder"])
+        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
+            return "That folder can't be used. Pick another one.", True
+        if os.path.exists(p):
+            return "That folder is already there. Pick a new name.", True
+        if not self.allow(Request(f"Copy {repo} from GitHub?", shown(p)), free=True):
+            return NO, True
+        pull_requests.clone(repo, p, self.status, self.cancelled)
+        return f"Copied {repo} to {p}. Commit your changes there, then use github_pull_request."
+
+    def do_github_pull_request(self, a):
+        p = real(a["folder"])
+        if inside(p, own_folder()) or browsers.private(p):
+            return "That folder is off limits.", True
+        work = pull_requests.prepare(p, str(a["branch"]), self.status, self.cancelled)
+        text = f"{a['title']}\n\n{a['text']}"
+        if self.guard.standin(work.changes) or guard.by_rules(work.changes, written=False):
+            return ("There's something in these commits that looks like a password or key, so nothing "
+                    "was sent. Take it out, also of the earlier commits."), True
+        if not self.allow(Request(f"Open a pull request in {work.repo}?", f"{text}\n\n{work.files}"),
+                          action=f"github_pull_request\nrepository: {work.repo}\n"
+                                 f"title and text: {text}\nchanged files:\n{work.files}"):
+            return NO, True
+        return "The pull request is open: " + pull_requests.publish(
+            work, str(a["title"]), str(a["text"]), self.status, self.cancelled)
+
+    def do_github_read(self, a):
+        path = pull_requests.reading(str(a["path"]))
+        if self.company and (no := self.may_send(f"github_read\npath: {path}", Request(
+                "Read this on GitHub?", path,
+                note=f"What the AI reads is sent to {self.company}."))):
+            return no, True
+        return self.clip(pull_requests.read(path))
 
     # machines with a desktop, on the network's computers
 
@@ -1121,6 +1247,9 @@ class Assistant:
         return self.page_now()
 
 
+_safe = threading.Lock()
+# what these say is no secret of the person's, so an online AI may see it later in the chat
+PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps")
 # what the small AI looks at before an online AI does it
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",
            "browser_type")

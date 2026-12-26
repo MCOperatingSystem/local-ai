@@ -12,6 +12,7 @@ Requires:       python3
 Requires:       python3-pyqt6
 Requires:       polkit
 Requires:       bubblewrap
+Requires:       git-core
 Requires:       glib2
 Requires:       libsecret
 Requires:       tar
