@@ -367,7 +367,8 @@ def serve(port=PORT):
         print(f"Can't listen on port {port}: {e}")
         return 1
     write_discovery(port)
-    from . import home
+    from . import home, schedule
+    threading.Thread(target=schedule.watch, daemon=True).start()
     home.Host().keep()                # other computers at home may use this one's AI, if switched on
     print(f"Local AI bridge on http://127.0.0.1:{port}", flush=True)
     httpd.serve_forever()

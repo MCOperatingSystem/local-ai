@@ -15,7 +15,7 @@ import uuid
 
 from . import connections, paths
 
-KINDS = {"app": ".html", "diagram": ".mmd", "svg": ".svg", "document": ".md", "code": ".txt"}
+KINDS = {"app": ".html", "diagram": ".mmd", "document": ".md", "code": ".txt"}
 _lock = threading.RLock()
 
 
@@ -68,8 +68,6 @@ def tidy(kind, text):
                       r"\1/lib/mermaid.js\2", text, flags=re.I)
         # a file that isn't here can't load; the check of it (integrity) would stop ours too
         text = re.sub(r"\s(?:integrity|crossorigin)=([\"']).*?\1", "", text)
-    if kind == "svg" and "<svg" not in text:
-        raise ValueError("this isn't an SVG")
     return text
 
 

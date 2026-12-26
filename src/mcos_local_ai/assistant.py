@@ -51,7 +51,8 @@ import threading
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, jobs, knowledge, machines, ollama, overseers, paths, providers, pull_requests, remote, store, vm, web
+from . import (browsers, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
+               paths, providers, pull_requests, remote, store, vm, web)
 
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
@@ -101,7 +102,8 @@ TOOLS = [
     _tool("find_files", "Find files by name in a folder and the folders inside it.",
           ["folder", "name"], folder=("string", "Where to look, e.g. ~"),
           name=("string", "Part of the name, or a pattern like *.pdf")),
-    _tool("read_file", "Read a text file or PDF on the person's computer.", ["path"],
+    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint or a "
+          "picture.", ["path"],
           path=("string", "File"), page=("integer", "Part of a long file, from 1")),
     _tool("write_file", "Create a file, or replace a whole file.", ["path", "content"],
           path=("string", "File"), content=("string", "Everything the file should hold")),
@@ -347,7 +349,7 @@ def host(url):
     return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
 
 
-class Assistant:
+class Assistant(extras.Extras):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
     window's side. browser: browser_panel.Browser or None."""
 
@@ -380,7 +382,7 @@ class Assistant:
     def tools(self):
         if self.private:
             return []
-        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else [])
+        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
 
     def thousand(self):
         return not self.company or bool(machines.THOUSAND.search(self.model))
@@ -406,7 +408,9 @@ class Assistant:
                 ollama.check_private(model)
             except ollama.OllamaError as e:
                 raise providers.ProviderError(str(e)) from e
-        self.messages = messages
+        self.messages, self.ways = messages, (stream, conn, model, ctx)
+        self._more, self.unfoldable = None, False
+        system = self.whole(system)
         remind(messages)
         try:
             self.steps(conn, model, system, messages, event, ctx, stream)
@@ -414,12 +418,25 @@ class Assistant:
             see(messages, 0)          # pictures of screens are only for the answer they were taken for
 
     def steps(self, conn, model, system, messages, event, ctx, stream):
+        if messages and messages[-1].get("research") and not self.private:
+            # they switched research on: the report's short answer is the answer
+            call = {"id": "research", "name": "deep_research", "args": {"question": messages[-1]["text"]}}
+            event("call", call)
+            try:
+                text, made = self.research(messages[-1]["text"])
+            except ValueError as e:
+                raise providers.ProviderError(f"The research didn't work: {e}.") from e
+            event("result", {"name": "deep_research", "text": "", "error": False})
+            messages.append({"role": "assistant", "text": text, "calls": [], "artifact": made})
+            return event("message", messages[-1])
         same = {}                     # what was done and came out -> how often in this answer
         for _ in range(MAX_STEPS):
             sent = (system, messages)
             if self.company:
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
+            elif ctx:
+                sent = (system, self.fold(system, messages, ctx))
             msg = self.answer(stream, conn, model, sent, event, ctx)
             messages.append(msg)
             event("message", msg)
@@ -431,6 +448,7 @@ class Assistant:
                 event("call", call)
                 text, bad = self.run(call["name"], call["args"])
                 pic, self.picture = self.picture, None
+                made, self.made_now = self.made_now, None
                 did = json.dumps([call["name"], call["args"], text, hash(pic)], sort_keys=True, default=str)
                 if did not in same and not bad:
                     same.clear()      # something new worked: it's getting on
@@ -441,7 +459,7 @@ class Assistant:
                 if self.team and call is msg["calls"][-1]:
                     text += self.team.news(self.me)
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
-                       "error": bad, **({"image": pic} if pic else {}),
+                       "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
                        **({} if self.company or call["name"] in PUBLIC else {"home": True})}
                 messages.append(res)
                 see(messages, 2 if self.company else 1)
@@ -480,7 +498,7 @@ class Assistant:
             return
         _awake[ollama.api(), model] = time.monotonic()
         try:
-            providers.warm(model, system, messages, self.tools, ctx)
+            providers.warm(model, self.whole(system), compact.view(messages), self.tools, ctx)
         except ollama.OllamaError:
             pass                      # the question itself will say what's wrong
 
@@ -553,6 +571,9 @@ class Assistant:
             if d is None:
                 req.note = (req.note + "\n" if req.note else "") + (
                     "MCOS AI asks because the small AIs that check this aren't ready.")
+        if self.unattended:
+            self.refusal = extras.AWAY
+            return False
         answer = self.approve(req)
         if answer == "always" and req.remember:
             self.allowed.add(req.key)
@@ -645,7 +666,7 @@ class Assistant:
         if spec is None:
             return f"There is no tool called {name}.", True
         missing = [k for k in spec["parameters"]["required"] if args.get(k) in (None, "")
-                   and not (name in ("write_file", "edit_file") and args.get(k) == "")]
+                   and not (name in ("write_file", "edit_file", "artifact_edit") and args.get(k) == "")]
         if missing:
             return f"Missing: {', '.join(missing)}. Nothing was done.", True
         try:
@@ -790,6 +811,9 @@ class Assistant:
             return no, True
         if os.path.isdir(p):
             return "That's a folder: use list_folder.", True
+        if os.path.exists(p) and (pic := extras.picture_of(p)):
+            self.picture = pic
+            return "This is the picture."
         return part(file_text(p), a)
 
     def do_write_file(self, a):
@@ -1249,10 +1273,10 @@ class Assistant:
 
 _safe = threading.Lock()
 # what these say is no secret of the person's, so an online AI may see it later in the chat
-PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps")
+PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research")
 # what the small AI looks at before an online AI does it
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",
-           "browser_type")
+           "browser_type", "make_document", "save_skill")
 NO = ("The person said no. Don't do it another way; ask them what they'd like. If they ask for it "
       "again, call the tool again: they get a new question.")
 
@@ -1300,6 +1324,8 @@ def file_text(path, limit=5_000_000):
         if not text.strip():
             raise ValueError("this PDF has no text in it (probably scanned pictures)")
         return text
+    if raw.startswith(b"PK") and path.lower().endswith(office.READS):
+        return office.read(path)
     if b"\0" in raw[:8000]:
         raise ValueError("this isn't a text file")
     return raw.decode("utf-8", "replace")

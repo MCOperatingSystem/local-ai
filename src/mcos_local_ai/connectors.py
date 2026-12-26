@@ -497,7 +497,7 @@ def discover(c, about=""):
             break
     if not meta or not meta.get("authorization_endpoint") or not meta.get("token_endpoint"):
         raise ConnectorError(f"{c['name']} wants a sign-in, but doesn't say how. Many services give you a key "
-                             "instead: paste that under \"I have a key\".")
+                             "instead: put it in the key box.")
     if meta.get("issuer") and meta["issuer"].rstrip("/") != issuer:
         raise ConnectorError(f"{c['name']}'s sign-in names the wrong issuer, so MCOS AI stopped.")
     if "S256" not in (meta.get("code_challenge_methods_supported") or ["S256"]):
@@ -544,8 +544,8 @@ def sign_in(c, open_browser, cancelled=lambda: False, about="", wait=600):
     try:
         redirect = f"http://127.0.0.1:{srv.server_port}/callback"
         if not meta.get("registration_endpoint"):
-            raise ConnectorError(f"{c['name']} only lets apps in that it knows. If it gives you a key, paste that "
-                                 "under \"I have a key\".")
+            raise ConnectorError(f"{c['name']} only lets apps in that it knows. If it gives you a key, put that "
+                                 "into the key box.")
         status, _, raw = _http(_safe(meta["registration_endpoint"], "sign-in"), json.dumps({
             "client_name": "MCOS AI", "redirect_uris": [redirect], "application_type": "native",
             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
