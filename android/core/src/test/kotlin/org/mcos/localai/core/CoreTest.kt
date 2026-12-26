@@ -143,6 +143,29 @@ class CoreTest {
     }
 
     @Test
+    fun `rates speed and smartness like the computers do`() {
+        // (the same table as tests/test_ratings.py)
+        val qwen = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M"
+        val big = "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:Q4_K_M"
+        val small = "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M"
+        fun specs(vram: Long, ram: Long) = mapOf("ram_total" to ram * gb,
+            "gpus" to if (vram > 0) listOf(mapOf("vram" to vram * gb, "vendor" to "nvidia", "dedicated" to true)) else emptyList())
+        fun rate(s: Map<String, Any?>, real: Map<String, Double> = emptyMap()) = Models.shown(listOf(small, big, qwen).map { Installed(it) }, s, real)
+        for ((s, want) in listOf(specs(8, 32) to listOf(1 to 4, 2 to 4, 5 to 3), specs(24, 32) to listOf(5 to 4, 5 to 4, 5 to 3),
+                specs(0, 16) to listOf(1 to 4, 1 to 4, 1 to 3)))
+            assertEquals(want, rate(s).map { it.speed to it.smart })
+        assertEquals(listOf("Smartest", "", "Fastest"), rate(specs(8, 32)).map { it.best })
+        assertEquals(small, Models.first(rate(specs(8, 32)))!!.tag)
+        assertEquals(qwen, Models.first(rate(specs(24, 32)))!!.tag)
+        // a real answer counts more than the guess
+        assertEquals(2, rate(specs(8, 32), mapOf(small to 10.0)).last().speed)
+        // nothing known about the PC: no made-up speed
+        assertEquals(listOf(0, 0, 0), rate(emptyMap()).map { it.speed })
+        val other = Models.shown(listOf(Installed("qwen3:14b", 9 * gb, "14.8B"), Installed("me/thing")), specs(24, 32), emptyMap())
+        assertEquals(listOf(3, 0), other.map { it.smart })
+    }
+
+    @Test
     fun `another certificate is refused`() {
         Pc().use { pc ->
             val f = File(tmp(), "home.json")
@@ -170,7 +193,7 @@ class CoreTest {
     fun `shows models by name and hides the helpers`() {
         val m = Models.shown(listOf("llama3.2:3b", "qwen3-vl:4b-instruct", "nomic-embed-text:latest", "my-model:latest", "hf.co/a/Cool-7B-GGUF:Q4_K_M",
             "gpt-oss:20b", "hf.co/unsloth/gemma-4-E2B-it-GGUF:Q4_K_M", "kimi:1t-cloud"))
-        assertEquals(listOf("gpt-oss 20B", "Gemma 4 E2B", "my-model", "Cool-7B"), m.map { it.name })
+        assertEquals(listOf("gpt-oss 20B", "Gemma 4 E2B", "Cool-7B", "my-model"), m.map { it.name })
     }
 
     @Test

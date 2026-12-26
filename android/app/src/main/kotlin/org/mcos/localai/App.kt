@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
@@ -22,12 +23,14 @@ import org.mcos.localai.core.Chat
 import org.mcos.localai.core.Chats
 import org.mcos.localai.core.Entry
 import org.mcos.localai.core.Home
+import org.mcos.localai.core.Json
 import org.mcos.localai.core.Model
 import org.mcos.localai.core.Models
 import org.mcos.localai.core.Msg
 import org.mcos.localai.core.Problem
 import org.mcos.localai.core.Runner
 import org.mcos.localai.core.Stopped
+import org.mcos.localai.core.asDouble
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.DateFormat
@@ -71,6 +74,8 @@ class Mcos(private val app: Application) {
     var busy by mutableStateOf(false)
     var writing by mutableStateOf("")
     var working by mutableStateOf<Call?>(null)
+    /** The AI is still being loaded on the computer. */
+    var waking by mutableStateOf(false)
     var problem by mutableStateOf("")
     private var stop: Runner.Stop? = null
 
@@ -91,7 +96,7 @@ class Mcos(private val app: Application) {
             val p = network.look()
             val h = (p as? Place.Found)?.let { f -> f.homes.firstOrNull { it.id == want } ?: f.homes.first() }
             var why = ""
-            val m = try { h?.let { Models.shown(Runner(it).installed()) } } catch (e: Problem) { why = e.message.orEmpty(); null }
+            val m = try { h?.let { Models.shown(Runner(it).there(), it.specs, speeds(it)) } } catch (e: Problem) { why = e.message.orEmpty(); null }
                 catch (e: Runner.Refused) { why = e.why; null }
             ui {
                 looking = false
@@ -100,7 +105,7 @@ class Mcos(private val app: Application) {
                 home = h
                 if (m != null) {
                     models = m
-                    model = m.firstOrNull { it.tag == prefs.getString("model", "") } ?: m.firstOrNull()
+                    model = m.firstOrNull { it.tag == prefs.getString("model", "") } ?: Models.first(m)
                     if (m.isNotEmpty() && !begun) { begun = true; prefs.edit().putBoolean("begun", true).apply() }
                 } else if (h == null) { models = null; model = null }
             }
@@ -110,6 +115,33 @@ class Mcos(private val app: Application) {
     val ready get() = home != null && model != null && trouble.isEmpty()
 
     fun use(h: Home) { prefs.edit().putString("home", h.id).apply(); models = null; model = null; home = h; look() }
+
+    /** How fast each AI answered on that computer, so its speed rating is what really happened. */
+    private fun speeds(h: Home): Map<String, Double> = try {
+        Json.obj(prefs.getString("speeds " + h.id, "{}")!!).mapValues { it.value.asDouble() }
+    } catch (e: Json.Error) { emptyMap() }
+
+    private fun measured(h: Home, tag: String, speed: Double) {
+        val all = speeds(h)
+        prefs.edit().putString("speeds " + h.id, Json.dumps(all + (tag to (all[tag]?.let { (it + speed) / 2 } ?: speed)))).apply()
+    }
+
+    private var warmed = ""
+    private var warmedAt = 0L
+
+    /** They started typing: the AI gets ready for the question. */
+    fun warm() {
+        val h = home ?: return
+        val m = model ?: return
+        if (busy || !ready) return
+        val what = "${h.id} ${m.tag} ${chat.id}"
+        val now = SystemClock.elapsedRealtime()
+        if (what == warmed && now - warmedAt < 300_000) return
+        warmed = what
+        warmedAt = now
+        val c = chat
+        background { try { Assistant(Runner(h)).warm(m.tag, c, Runner.Stop()) } catch (e: Exception) { } }  // (the question itself says what's wrong)
+    }
 
     fun use(m: Model) { model = m; prefs.edit().putString("model", m.tag).apply() }
 
@@ -207,15 +239,18 @@ class Mcos(private val app: Application) {
         busy = true
         writing = ""
         working = null
+        waking = false
         problem = ""
         val asked = chat
         fun mine() = stop === s
         background {
             val text = StringBuilder()
             var shown = 0L
+            var awake = true
             val why = try {
-                Assistant(Runner(h)).answer(m.tag, asked, s, object : Assistant.Events {
+                Assistant(Runner(h).apply { onSpeed = { tag, speed -> measured(h, tag, speed) } }).answer(m.tag, asked, s, object : Assistant.Events {
                     override fun piece(kind: String, text2: String) {
+                        if (!awake) { awake = true; ui { if (mine()) waking = false } }
                         if (kind != "text") return
                         text.append(text2)
                         val now = System.currentTimeMillis()
@@ -228,7 +263,8 @@ class Mcos(private val app: Application) {
                         text.setLength(0)
                         ui { if (mine()) { writing = ""; working = null; keep(chat.copy(messages = chat.messages + m)) } }
                     }
-                    override fun working(c: Call) = ui { if (mine()) working = c }
+                    override fun working(c: Call) = ui { if (mine()) { working = c; waking = false } }
+                    override fun waking() { awake = false; ui { if (mine()) waking = true } }
                 })
                 ""
             } catch (e: Stopped) { "" } catch (e: Problem) { e.message.orEmpty() } catch (e: Exception) { "Something went wrong: ${e.message ?: e}" }
