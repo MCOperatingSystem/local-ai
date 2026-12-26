@@ -320,7 +320,7 @@ jobs:
         if: github.event_name != 'push'
         run: python tests/e2e_ollama.py
       - run: echo "${{ needs.version.outputs.version }}" > data/version
-      - uses: Kinggregv2/MCOS-store/mac-kit@claude/project-thread-heu1pu
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
         with:
           name: MCOS AI
           slug: mcos-local-ai

@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import socket
+import socketserver
 import ssl
 import threading
 import time
@@ -257,6 +258,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):
+        # (HTTPServer asks the network for this computer's full name here: on a Mac that can take a minute)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "", self.server_address[1]
 
     def __init__(self, port, context):
         self.context = context
