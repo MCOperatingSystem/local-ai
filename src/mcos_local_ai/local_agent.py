@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import time
 
-from . import agent
+from . import agent, osdep
 
 ALLOW_FOR = 30 * 60
 MAX_READ = 20000
@@ -121,7 +121,9 @@ class LocalAgent(agent.Agent):
 
 
 def run(command, folder, timeout=600):
-    if command.startswith("sudo "):
+    if not osdep.LINUX:
+        argv = osdep.shell(command)
+    elif command.startswith("sudo "):
         argv = ["pkexec", "/bin/bash", "-c", f"cd {shlex.quote(folder)} && {command[5:]}"]
     else:
         argv = ["/bin/bash", "-c", command]

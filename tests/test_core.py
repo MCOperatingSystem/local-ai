@@ -9,6 +9,7 @@ import numpy as np
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 TMP = tempfile.mkdtemp()
@@ -307,7 +308,8 @@ class PrivateTalk(unittest.TestCase):
         self.assertEqual(data["messages"][0]["content"], "secret feeling")
         with self.assertRaises(secure.WrongPassphrase):
             secure.Vault.open("pv", "wrong horse")
-        self.assertEqual(oct(os.stat(secure.vault_path("pv")).st_mode & 0o777), "0o600")
+        if sys.platform != "win32":       # (there the person's folder is theirs alone already)
+            self.assertEqual(oct(os.stat(secure.vault_path("pv")).st_mode & 0o777), "0o600")
         secure.forget("pv")
         self.assertFalse(secure.exists("pv"))
 
@@ -406,7 +408,7 @@ class LocalCoding(unittest.TestCase):
             self.assertEqual(f.read(), "y")
 
     def test_allowed_command_runs_again_for_30_minutes(self):
-        cmd = "echo hi >> log.txt"
+        cmd = "echo hi >> log.txt" if sys.platform != "win32" else "echo hi | Out-File -Append -Encoding ascii log.txt"
         self.a.run_tool("run_command", {"command": cmd})
         self.now[0] += 29 * 60
         self.a.run_tool("run_command", {"command": cmd})
@@ -559,8 +561,14 @@ class FakeQmpServer:
         import socket
         import threading
         self.cmds, self.png = [], png
-        self.srv = socket.socket(socket.AF_UNIX)
-        self.srv.bind(path)
+        if sys.platform == "linux":
+            self.srv = socket.socket(socket.AF_UNIX)
+            self.srv.bind(path)
+        else:                                            # a port there, see vm._screen_link
+            self.srv = socket.socket()
+            self.srv.bind(("127.0.0.1", 0))
+            with open(os.path.join(os.path.dirname(path), "qmp-port"), "w") as f:
+                f.write(str(self.srv.getsockname()[1]))
         self.srv.listen(1)
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -599,6 +607,9 @@ class AiOwnComputer(unittest.TestCase):
         self.png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (1280).to_bytes(4, "big") + \
             (800).to_bytes(4, "big") + b"\x08\x02\0\0\0"
         path = os.path.join(self.dir, "qmp.socket")
+        place = mock.patch.object(vm_desktop.vm, "d", lambda *p: os.path.join(self.dir, *p))
+        place.start()
+        self.addCleanup(place.stop)
         self.qemu = FakeQmpServer(path, self.png)
         self.screen = vm_desktop.VmScreen(vm_desktop.Qmp(path))
         self.screen.shot_path = os.path.join(self.dir, "screen.png")

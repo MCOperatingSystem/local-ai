@@ -165,6 +165,11 @@ class RealComputer(unittest.TestCase):
         self.assertTrue(browsers.private(cookies))
         self.assertTrue(browsers.private(cookies, browsers.folders()))
         self.assertFalse(browsers.private(os.path.join(self.dir, "x")))
+        ai = assistant.Assistant(lambda r: "always", auto=True)
+        for tool, args in (("read_file", {"path": cookies}), ("write_file", {"path": cookies, "content": "x"}),
+                           ("list_folder", {"path": os.path.dirname(cookies)})):
+            text, bad = ai.run(tool, args)
+            self.assertTrue(bad and "SECRET" not in text and "browser" in text, (tool, text))
         if osdep.MAC:              # the real sandbox, with commands that don't say what they do
             notes = os.path.join(self.dir, "notes.txt")
             with open(notes, "w") as h:

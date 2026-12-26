@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
 from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines,  # noqa: E402
-                           ollama, overseers, paths, picker, providers, remote, store, vm, web)
+                           ollama, osdep, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
     "type": "object", "required": ["where"], "properties": {"where": {"type": "string"}}}}]
@@ -330,7 +330,8 @@ class Keys(Base):
     def test_only_this_user_can_read_them(self):
         c = connections.save({"kind": "openai", "name": "OpenAI", "key": "secret"})
         path = os.path.join(paths.root(), "connections.json")
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        if not osdep.WINDOWS:             # (there the person's folder is theirs alone already)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         self.assertEqual(connections.get(c["id"])["key"], "secret")
         connections.remove(c["id"])
         self.assertEqual(connections.saved(), [])
@@ -603,7 +604,8 @@ class Permission(Base):
         a.run("run_command", {"command": "true", "why": "x"})
         a.run("run_command", {"command": "true", "why": "x"})
         a.run("run_command", {"command": "true; true", "why": "x"})
-        self.assertEqual(len(self.asked), 4)
+        # (Windows has no sandbox: every command is asked about)
+        self.assertEqual(len(self.asked), 5 if osdep.WINDOWS else 4)
 
     def test_the_overseers_decide_instead_of_the_person(self):
         dangerous = (("run_command", {"command": "cat ~/.ssh/id_rsa", "why": "x"}),
@@ -723,7 +725,7 @@ class Permission(Base):
         a = self.make("OpenAI", auto=True)
         with mock.patch.object(assistant, "find_app", lambda n: "/x/monitor.desktop"), \
                 mock.patch.object(browsers, "is_browser", lambda a: False), \
-                mock.patch.object(assistant.subprocess, "Popen") as start:
+                mock.patch.object(*(assistant.subprocess, "Popen") if osdep.LINUX else (osdep, "open_file")) as start:
             self.assertEqual(a.run("open_on_screen", {"what": "System Monitor"}),
                              ("Opened.", False))
             start.assert_called_once()
@@ -792,6 +794,13 @@ class Permission(Base):
             self.assertTrue(bad)
             self.assertNotIn("sk-secret", text)
 
+    def test_a_file_with_windows_line_ends_can_be_changed(self):
+        with open(self.file, "wb") as f:
+            f.write(b"one\r\ntwo\r\nthree\r\n")
+        self.assertFalse(self.make().run("edit_file", {"path": self.file, "old": "one\ntwo", "new": "1\n2"})[1])
+        with open(self.file, "rb") as f:
+            self.assertEqual(f.read(), b"1\r\n2\r\nthree\r\n")
+
     def test_bad_tool_calls_do_nothing(self):
         a = self.make()
         self.assertTrue(a.run("write_file", {providers.BAD_JSON: '{"path'})[1])
@@ -804,7 +813,8 @@ class Permission(Base):
     def test_stop_ends_a_command_and_what_it_started(self):
         t = time.monotonic()
         with self.assertRaises(providers.Cancelled):
-            assistant.run_command("sleep 30 & sleep 30",
+            assistant.run_command("powershell -NoProfile -Command Start-Sleep 30" if osdep.WINDOWS else
+                                  "sleep 30 & sleep 30",
                                   lambda: time.monotonic() - t > 0.3)
         self.assertLess(time.monotonic() - t, 5)
 
@@ -817,12 +827,15 @@ class Permission(Base):
         self.assertIn("Sure? [y/N]\n\n(Stopped: for 2 seconds it printed nothing", out)
 
     def test_a_silent_build_that_works_is_not_stopped(self):
-        code, out = assistant.run_command("timeout 5 sh -c 'while :; do :; done'; echo built", quiet=2)
+        code, out = assistant.run_command(
+            "$t=Get-Date; while (((Get-Date)-$t).TotalSeconds -lt 5) {}; echo built" if osdep.WINDOWS else
+            "SECONDS=0; while [ $SECONDS -lt 5 ]; do :; done; echo built", quiet=2)
         self.assertEqual((code, out), (0, "built\n"))
 
     def test_a_command_has_an_end_even_when_it_keeps_printing(self):
         why = []
-        code, out = assistant.run_command("while :; do echo x; sleep 0.1; done", timeout=1,
+        code, out = assistant.run_command("while (1) { echo x; sleep -Milliseconds 100 }" if osdep.WINDOWS else
+                                          "while :; do echo x; sleep 0.1; done", timeout=1,
                                           stopped=why.append)
         self.assertEqual((code, why), (124, ["long"]))
         self.assertIn("minutes", out)
@@ -832,12 +845,11 @@ class Permission(Base):
                          [1800, 1800, 1800, 1800, 5400, 5400, 14400, 60])
 
     def test_output_in_pieces_keeps_its_letters(self):
-        with tempfile.TemporaryFile() as f:
+        with osdep.output_file() as f:
             got = []
             live = jobs.Live(f, got.append)
             for b in "aé€😀b".encode():
-                f.write(bytes([b]))
-                f.flush()
+                os.write(f.fileno(), bytes([b]))
                 live.look()
             self.assertEqual("".join(got), "aé€😀b")
 
@@ -924,6 +936,7 @@ def explain_failure(out): return "The disk is full." if "No space" in out else N
 '''
 
 
+@unittest.skipUnless(osdep.LINUX, "the assistant installs through the Store's packages for Linux")
 class McosStore(Base):
     """The assistant and the MCOS Store, with a small stand-in for the Store and pkexec."""
 
@@ -1107,6 +1120,7 @@ class Private(unittest.TestCase):
         self.assertRaises(ValueError, localai.named, "gpt-oss:120b-cloud")
 
 
+@unittest.skipUnless(osdep.LINUX, "Linux's browsers, apps and sandbox; the others' are in test_elsewhere.py")
 class Browsers(unittest.TestCase):
     """No AI gets at the person's own browsers, also with "Works on its own"."""
 
@@ -1307,6 +1321,7 @@ class Secrets(unittest.TestCase):
         self.assertTrue(all(r["error"] for r in res) and len(res) == 4)
         self.assertEqual((os.listdir(d), self.asked), ([], []))
 
+    @unittest.skipUnless(osdep.LINUX, "Windows and Mac ask for the password themselves")
     def test_sudo_gets_the_real_one(self):
         d = tempfile.mkdtemp()
         with open(d + "/sudo", "w") as f:        # reads the password like sudo -S

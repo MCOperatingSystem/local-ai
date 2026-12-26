@@ -816,6 +816,8 @@ class Assistant:
             return no, True
         with open(p, encoding="utf-8", newline="") as f:
             text = f.read()
+        if "\r\n" in text and "\r" not in old:            # a file made on Windows: its lines end this way
+            old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
         n = text.count(old) if old else 0
         if n != 1:
             return (f"The old text is in the file {n} times; it has to be there exactly once. "

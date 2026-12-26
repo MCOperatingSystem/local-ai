@@ -14,7 +14,8 @@ from unittest import mock
 
 from test_assistant import they_say
 
-from mcos_local_ai import assistant, chats, connections, github, guard, ollama, overseers, providers, pull_requests, remote, team
+from mcos_local_ai import (assistant, chats, connections, github, guard, ollama, osdep, overseers, providers,  # noqa: E402
+                           pull_requests, remote, team)
 
 GPT = {"id": "gpt", "kind": "chatgpt", "name": "ChatGPT plan"}
 KEY = {"id": "key", "kind": "mistral", "name": "Mistral", "key": "k"}
@@ -234,6 +235,7 @@ class Together(unittest.TestCase):
         self.assertEqual(connections.company(connections.LOCAL, "x:cloud"), "Ollama")
 
 
+@unittest.skipIf(osdep.WINDOWS, "not on Windows: it has no sandbox to run a stranger's project's git in")
 class PullRequests(unittest.TestCase):
     TOKEN = "ghp_" + "a" * 36
 

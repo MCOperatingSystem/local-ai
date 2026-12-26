@@ -97,7 +97,7 @@ class Live:
         else:
             cut = 0
         self.rest = text[len(text) - cut:]
-        self.tell(text[:len(text) - cut].decode("utf-8", "replace"))
+        self.tell(text[:len(text) - cut].decode("utf-8", "replace").replace("\r\n", "\n"))
         return True
 
 

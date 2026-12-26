@@ -312,10 +312,11 @@ class Host:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".pem") as f:     # (made readable to us only)
-            f.write(data["key"] + data["cert"])
-            f.flush()
-            context.load_cert_chain(f.name)
+        with tempfile.TemporaryDirectory() as folder:     # (made readable to us only)
+            pem = os.path.join(folder, "home.pem")
+            with open(pem, "w") as f:                     # (closed first: Windows doesn't share open files)
+                f.write(data["key"] + data["cert"])
+            context.load_cert_chain(pem)
         # the same number for both; with "any free one" (0) it can be free for only one of them
         for left in range(9 if self.port == 0 else 0, -1, -1):
             self.server = _Server(self.port, context)
