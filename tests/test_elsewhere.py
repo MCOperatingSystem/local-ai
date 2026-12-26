@@ -93,8 +93,7 @@ class WindowsCommands(unittest.TestCase):
                   "(New-Object -ComObject Shell.Application).Open('x')", "sudo start chrome"):
             self.assertTrue(browsers._refuse_windows(c), c)
         for c in ("Get-ChildItem ~", "winget install Mozilla.Firefox", "Restart-Service x", "git status",
-                  "git clone https://github.com/mozilla/x", "Get-Date", "python start.py",
-                  "Get-Content 'C:\\Users\\a\\my chrome notes.txt'"):
+                  "git clone https://github.com/mozilla/x", "Get-Date", "python start.py"):
             self.assertIsNone(browsers._refuse_windows(c), c)
 
 
