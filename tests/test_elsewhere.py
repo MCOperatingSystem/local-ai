@@ -178,6 +178,9 @@ class RealComputer(unittest.TestCase):
             self.assertNotIn("SECRET", self.run_it(f"cat '{cookies}'")[1])
             self.assertNotIn("SECRET", self.run_it(f"mv '{made}' '{self.dir}/moved'; cat '{self.dir}/moved/Unknown "
                                                    "Fork/Default/Cookies'")[1])
+            self.assertTrue(os.path.isdir(made))
+            # (other folders can still be moved)
+            self.assertEqual(self.run_it(f"mkdir '{self.dir}/m1' && mv '{self.dir}/m1' '{self.dir}/m2'")[0], 0)
             for c in ("open -a Calculator", "open https://example.com", "screencapture /tmp/x.png",
                       "osascript -e 'tell application \"Finder\" to activate'",
                       "touch ~/Library/LaunchAgents/bad.plist", "cp /usr/bin/open /tmp/op; /tmp/op -a Calculator"):

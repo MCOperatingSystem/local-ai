@@ -463,10 +463,16 @@ def _sandbox_mac():
                           _home("Library", "Messages"), _home("Library", "Mail")}
     # (also browsers that aren't there yet, or whose folder is still empty)
     hidden |= {_home("Library", "Safari"), _home("Library", "Cookies")}
+    above = set()
+    for p in hidden | {_home(p) for p in MAC_STARTS}:
+        while (p := os.path.dirname(p)) not in above and p != "/":
+            above.add(p)
     apps = set(installed()) | {exe.split(".app/")[0] + ".app" for exe, _ in running() if ".app/" in exe}
     rules = ["(version 1)", "(allow default)",
              "(deny file-read* file-write* " + " ".join(f"(subpath {q(p)})" for p in sorted(hidden)) + ")",
              "(deny file-write* " + " ".join(f"(subpath {q(_home(p))})" for p in MAC_STARTS) + ")",
+             # (the rules go by a folder's place: moved together with a folder above it, it would be open)
+             "(deny file-write-unlink " + " ".join(f"(literal {q(p)})" for p in sorted(above)) + ")",
              "(deny process-exec* " + " ".join(f"(literal {q(p)})" for p in MAC_PROGRAMS) +
              "".join(f" (subpath {q(p)})" for p in sorted(apps)) + ")",
              # the screen, the clipboard, opening apps, controlling them, and saved passwords

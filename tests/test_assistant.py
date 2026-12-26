@@ -1600,7 +1600,8 @@ class HomePc(unittest.TestCase):
         home.connect(self.code.lower().replace("-", " "), self.address)
         self.assertTrue(remote.active()["own"])
         self.assertGreater(remote.specs().ram_total, 0)
-        self.assertEqual(oct(os.stat(home.link_file()).st_mode & 0o777), "0o600")
+        if not osdep.WINDOWS:
+            self.assertEqual(oct(os.stat(home.link_file()).st_mode & 0o777), "0o600")
         self.assertNotIn(home.link()["token"], open(home.share_file()).read())
         self.runner.answers = [(200, "application/json", '{"version": "1"}'),
                                (200, "application/json", '{"done": true}')]
