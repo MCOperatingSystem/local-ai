@@ -409,7 +409,17 @@ jobs:
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" phone-screenshots
 
   release:
-    if: github.event_name == 'push'
+    # (GitHub sometimes has no Mac free for hours and gives up: the rest is released without it then)
+    if: >-
+      ${{ github.event_name == 'push' &&
+      !cancelled() &&
+      needs.mac.result != 'failure' &&
+      needs.version.result == 'success' &&
+      needs.rpm.result == 'success' &&
+      needs.arch.result == 'success' &&
+      needs.deb.result == 'success' &&
+      needs.android.result == 'success' &&
+      needs.windows.result == 'success' }}
     needs: [version, rpm, arch, deb, android, windows, mac]
     runs-on: ubuntu-latest
     steps:
