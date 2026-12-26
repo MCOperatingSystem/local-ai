@@ -18,7 +18,7 @@ import re
 import urllib.error
 import urllib.request
 
-from . import chatgpt, connections, ollama
+from . import chatgpt, connections, ollama, ratings
 
 ANTHROPIC_VERSION = "2026-10-21"
 MAX_TOKENS = 64000
@@ -696,6 +696,7 @@ def _ollama_answer(body, messages, event, cancelled):
                               "args": a if isinstance(a, dict) else args_of(a)})
             if d.get("done"):
                 done, cut = True, d.get("done_reason") == "length"
+                ratings.note(body["model"], d)
     if not done:
         raise OSError("the answer was cut off")
     return {"text": text + _cut(cut), "calls": [] if cut else calls}, \
