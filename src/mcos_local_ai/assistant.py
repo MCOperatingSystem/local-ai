@@ -153,6 +153,7 @@ SAFE_TOOLS = [
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
 ]
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
+MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
 MACHINE_ACTIONS = ("click", "double_click", "right_click", "move", "drag", "scroll", "type", "keys", "wait")
 
 
@@ -161,14 +162,16 @@ def machine_tools(thousand):
     size = "0 to 1000 across and down" if thousand else "in pixels, the screen is 1280 wide and 800 high"
     return [
         _tool("machine_new", "Get a whole computer of your own with a screen: a virtual machine with "
-              "Debian Linux and the KDE desktop. Use it to try programs with windows, "
+              "Linux (Debian, Fedora or CachyOS) and the KDE desktop. Use it to try programs with windows, "
               "like a person would, and for anything that needs a real desktop. The person can watch it "
               "live. The first one takes about 10 minutes, later ones less than a minute. If you have one "
               "already, keep using it.", ["name"],
-              name=("string", "A short name that says what it's for")),
+              name=("string", "A short name that says what it's for"),
+              system=("string", ", ".join(MACHINE_SYSTEMS) + ". debian unless the task needs another one")),
         _tool("machine_list", "The machines that are there, also from earlier chats, and whether they're on.", []),
         _tool("machine_command", "Run a bash command in a machine and get its output. sudo works there "
-              "without a password, install with `sudo apt-get install -y ...`. Commands start in "
+              "without a password, install with `sudo apt-get install -y ...` (Fedora: "
+              "sudo dnf install -y, CachyOS: sudo pacman -S --noconfirm). Commands start in "
               "~/work. To start a program with a window, set background to true, then look at "
               "the screen. " + LONG, ["command"], command=("string", "The bash command"), machine=WHICH,
               background=("boolean", "Don't wait for it to end"), minutes=MINUTES),
@@ -915,10 +918,13 @@ class Assistant:
         return text + " This is the screen now."
 
     def do_machine_new(self, a):
-        m = self.machine = machines.new(str(a["name"]), "debian")
+        system = str(a.get("system") or "debian").lower()
+        if system not in MACHINE_SYSTEMS:
+            return f"system is one of: {', '.join(MACHINE_SYSTEMS)}.", True
+        m = self.machine = machines.new(str(a["name"]), system)
         self.made.add(m.info["id"])
         self.wait_machine(m)
-        return self.show(m, f"\"{m.name}\" is ready: Debian with KDE, {m.info['cores']} processor cores, on "
+        return self.show(m, f"\"{m.name}\" is ready: {m.info['system_name']} with KDE, {m.info['cores']} processor cores, on "
                          f"{m.info['place_name']}. You're the user ai there, password ai.")
 
     def do_machine_list(self, a):
