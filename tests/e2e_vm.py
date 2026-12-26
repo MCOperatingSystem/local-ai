@@ -14,12 +14,13 @@ import threading
 
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import agent, vm  # noqa: E402
+from mcos_local_ai import agent, osdep, vm  # noqa: E402
 
 
 def show_logs():
     """What the machine and its network said, for when it doesn't work."""
-    print(subprocess.run("ip -br address; ip route", shell=True, capture_output=True, text=True).stdout)
+    if osdep.LINUX:
+        print(subprocess.run("ip -br address; ip route", shell=True, capture_output=True, text=True).stdout)
     try:
         with open(vm.d("console.log"), errors="replace") as f:
             text = f.read()
@@ -30,6 +31,8 @@ def show_logs():
 
 
 print("kvm:", vm.kvm(), "network:", vm.network_mode(), "missing:", vm.missing_tools())
+if vm.missing_tools() and vm.installable():       # (Windows and Mac: the app gets QEMU itself)
+    vm.install_tools(print)
 assert not vm.missing_tools()
 
 # a service on this computer that the VM must NOT reach
@@ -72,7 +75,7 @@ try:
         print("internet:", code, out)
         assert out.strip().endswith("200"), out
         gw = vm.run("ip route | awk '/default/ {print $3; exit}'")[1].strip()
-        code, out = vm.run(f"curl -sS -m 30 http://{gw}:{host_port}/ ; echo rc=$?")
+        code, out = vm.run(f"curl -fsS -m 30 http://{gw}:{host_port}/ ; echo rc=$?")
         print("host service through gateway:", out)
         assert "rc=0" not in out, "the VM reached this computer's own service"
     dest = tempfile.mkdtemp()

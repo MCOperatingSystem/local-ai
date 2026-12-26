@@ -2,14 +2,19 @@
 """Where Local AI keeps things. Everything except the block marker is in the home folder."""
 
 import os
+import sys
 
 APP_ID = "mcos-local-ai"
 # Name of the app in the MCOS Store (= the GitHub repository's name).
 STORE_NAME = "local-ai"
 # Written (as root) when someone asks Local AI for "AI art": the app removes itself and this
 # file stops it, the MCOS Store and the packages from installing it again.
-BLOCK_DIR = os.environ.get("MCOS_BLOCK_DIR", "/var/lib/mcos-blocked")
-SHARE = "/usr/share/mcos-local-ai"
+BLOCK_DIR = os.environ.get("MCOS_BLOCK_DIR") or (
+    os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "MC OS", "blocked")
+    if sys.platform == "win32" else
+    os.path.expanduser("~/Library/Application Support/MC OS/blocked") if sys.platform == "darwin" else
+    "/var/lib/mcos-blocked")
+SHARE = os.path.join(sys._MEIPASS, "data") if getattr(sys, "frozen", False) else "/usr/share/mcos-local-ai"
 LIB = "/usr/lib/mcos-local-ai"
 
 

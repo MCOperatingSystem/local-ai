@@ -834,7 +834,7 @@ class Permission(Base):
     def test_output_in_pieces_keeps_its_letters(self):
         with tempfile.TemporaryFile() as f:
             got = []
-            live = jobs.Live(f.fileno(), got.append)
+            live = jobs.Live(f, got.append)
             for b in "aé€😀b".encode():
                 f.write(bytes([b]))
                 f.flush()

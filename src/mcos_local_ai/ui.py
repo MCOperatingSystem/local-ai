@@ -23,7 +23,7 @@ from . import (assistant, block, browser_panel, chatgpt, chats, config, connecti
                machines, ollama, overseers, paths, providers, ratings, remote, support,
                team, vm)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
-from . import dark_mode
+from . import dark_mode, osdep
 from .connect import KeyForm, WelcomePage, load_models, sign_in
 from .widgets import (NAME, WIDTH, Page, background, box, btn, clear, lab, later, open_link, row,
                       tool)
@@ -1945,7 +1945,7 @@ def person():
     try:
         import pwd
         full = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
-    except (KeyError, ImportError):
+    except (KeyError, ImportError, AttributeError):
         full = ""
     name = (full or getpass.getuser()).split(" ")[0]
     return name[:1].upper() + name[1:]
@@ -1966,6 +1966,7 @@ def main():
     app.styleHints().colorSchemeChanged.connect(lambda _: look(app))
     w = Window()
     w.show()
+    osdep.bridge_at_login()
     code = app.exec()
     if vm.running():
         vm.stop()

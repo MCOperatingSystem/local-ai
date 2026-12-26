@@ -12,7 +12,7 @@ import tempfile
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 os.environ["MCOS_BLOCK_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import bridge, catalog, config, ollama  # noqa: E402
+from mcos_local_ai import bridge, catalog, config, ollama, osdep  # noqa: E402
 
 with open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")) as f:
     models = json.load(f)["models"]
@@ -27,7 +27,8 @@ print("ollama", ollama.running(), "on", ollama.HOST)
 lib = os.path.join(ollama.own_dir(), "lib", "ollama")
 backends = sorted(os.listdir(lib)) if os.path.isdir(lib) else []
 print("graphics backends shipped:", backends)
-assert any("cuda" in b for b in backends), "no CUDA backend in Ollama's build"
+assert osdep.MAC or osdep.WINDOWS and ollama._arch() == "arm64" or any("cuda" in b for b in backends), \
+    "no CUDA backend in Ollama's build"
 last = [0]
 
 

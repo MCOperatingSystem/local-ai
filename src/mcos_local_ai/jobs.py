@@ -11,13 +11,15 @@ import os
 import re
 import time
 
+from . import osdep
+
 QUIET = 5 * 60          # nothing moved for this long: it's stuck
 LIMIT = 30 * 60         # how long a command may take when the AI doesn't say
 LONGEST = 4 * 60 * 60   # and when it does
 LOOK = 20               # seconds between two looks at the processes
 WORK = 3.0              # seconds of processor time in QUIET that count as moving
 BYTES = 5_000_000       # the same for what was read, written or downloaded
-TICKS = os.sysconf("SC_CLK_TCK")
+TICKS = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
 def limit(minutes):
@@ -54,6 +56,8 @@ def tree(stats, first):
 
 def here(first):
     """(processor seconds, bytes) a process on this computer and what it started have used."""
+    if not osdep.LINUX:
+        return osdep.used(first)
     stats = []
     for n in os.listdir("/proc"):
         if n.isdigit():
@@ -75,12 +79,12 @@ def here(first):
 class Live:
     """Passes on what a command prints, a few times a second."""
 
-    def __init__(self, fd, tell):
-        self.fd, self.tell, self.at, self.rest = fd, tell, 0, b""
+    def __init__(self, out, tell):
+        self.out, self.tell, self.at, self.rest = out, tell, 0, b""
 
     def look(self):
         """Whether there was something new."""
-        new = os.pread(self.fd, 1 << 20, self.at)
+        new = osdep.pread(self.out, 1 << 20, self.at)
         if not new:
             return False
         self.at += len(new)
@@ -113,7 +117,7 @@ def follow(p, out, used, cancelled=lambda: False, tell=lambda text: None, most=L
     why it has to be stopped: "cancelled", "stuck" or "long". used(): (processor seconds, bytes) so
     far, or None when that can't be seen now."""
     quiet = quiet or QUIET
-    live = Live(out.fileno(), tell)
+    live = Live(out, tell)
     start = moved = looked = time.monotonic()
     base, told = None, 0.0
     while True:

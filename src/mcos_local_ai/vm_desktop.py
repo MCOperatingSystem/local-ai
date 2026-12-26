@@ -11,7 +11,7 @@ import socket
 import threading
 import time
 
-from . import vm
+from . import osdep, vm
 
 # Wayland (labwc), not X: no X server to keep in step with, and the screen QEMU shows is the
 # whole picture, pointer included (software cursor).
@@ -118,9 +118,13 @@ class Qmp:
         self.path, self.sock, self.lock = path, None, threading.Lock()
 
     def _connect(self):
-        s = socket.socket(socket.AF_UNIX)
-        s.settimeout(20)
-        s.connect(self.path)
+        if osdep.LINUX:
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(20)
+            s.connect(self.path)
+        else:
+            with open(vm.d("qmp-port")) as f:
+                s = socket.create_connection(("127.0.0.1", int(f.read())), 20)
         self.sock, self.buf = s, b""
         self._read()                       # greeting
         self._send({"execute": "qmp_capabilities"})
