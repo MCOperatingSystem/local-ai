@@ -49,4 +49,5 @@ player = voice.subprocess.run(voice._player(r["rate"]), input=pcm.tobytes(), cap
 print("speakers:", player.returncode, player.stderr.decode(errors="replace"))
 assert b"Traceback" not in player.stderr
 voice.stop()
+sys.stdout.flush()
 os._exit(0)

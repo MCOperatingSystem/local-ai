@@ -334,7 +334,9 @@ def login_time():
 
 
 def ssh_cmd(*extra):
-    return ["ssh" if osdep.LINUX else osdep.tool("ssh"), "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
+    return ["ssh" if osdep.LINUX else osdep.tool("ssh"),
+            # (a Mac's own settings hand its language on, which the AI's computer doesn't have)
+            *(["-F", os.devnull] if osdep.MAC else []), "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
             "-o", f"UserKnownHostsFile={os.devnull}", "-o", "LogLevel=ERROR",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
             "-o", f"ConnectTimeout={login_time()}", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
