@@ -147,6 +147,22 @@ class Projects(Case):
         self.assertLess(len(out), 9000)
         self.assertIn("part 1 of", a.run("project_files", {"name": "book"})[0])
 
+    def test_long_files_are_looked_into_ahead(self):
+        p = projects.new("Garden")
+        projects.add_file(p, "log.txt", "\n\n".join(f"Day {i}: watered bed {i}." for i in range(600))
+                          + "\n\nThe greenhouse code word is BLUEBERRY.")
+        a, msgs = self.brain(project=p["id"]), [user("What's the greenhouse code word?")]
+        sent = self.answer(a, LOCAL, ["hi"], msgs)
+        self.assertIn("BLUEBERRY", providers.user_text(sent[0][1][-1]))
+        self.assertLess(len(msgs[0]["note"]), 3500)
+        self.assertEqual(msgs[0]["text"], "What's the greenhouse code word?")
+        # getting ready while they type reads the same as the question then sends
+        with mock.patch.object(assistant.ollama, "running", return_value=True), mock.patch.object(
+                assistant.ollama, "has", return_value=True), mock.patch.object(providers, "warm") as warm:
+            a.warm("m", "rules", msgs, 16384)
+        self.assertEqual(warm.call_args[0][1], sent[0][0])
+        self.assertEqual([t["name"] for t in warm.call_args[0][3]], sent[0][2])
+
     def test_gone_project(self):
         p = projects.new("x")
         a = self.brain(project=p["id"])

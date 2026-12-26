@@ -412,6 +412,7 @@ class Assistant(extras.Extras):
         self._more, self.unfoldable = None, False
         system = self.whole(system)
         remind(messages)
+        self.look_ahead(messages)
         try:
             self.steps(conn, model, system, messages, event, ctx, stream)
         finally:

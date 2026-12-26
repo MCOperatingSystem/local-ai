@@ -113,12 +113,13 @@ from mcos_local_ai import providers  # noqa: E402
 ollama.call("/api/generate", {"model": CHATS, "keep_alive": 0})
 system = assistant.system_prompt(False)
 helper.warm(CHATS, system, [], 8192)
+system = helper.whole(system)         # (what a question sends)
 r = ollama.call("/api/chat", {**providers._ollama_body(CHATS, system, [
     {"role": "user", "files": [], "text": "Say hello."}], helper.tools, 8192),
     "stream": False}, timeout=600)
 print("after getting ready: loading", r["load_duration"] / 1e9, "s, reading",
       r["prompt_eval_duration"] / 1e9, "s of", r["prompt_eval_count"], "tokens")
-helper.warm(CHATS, system, [], 8192)
+helper.warm(CHATS, assistant.system_prompt(False), [], 8192)
 cold = ollama.call("/api/chat", {**providers._ollama_body(CHATS, "Today is odd. " + system, [
     {"role": "user", "files": [], "text": "Say hello."}], helper.tools, 8192),
     "stream": False}, timeout=600)

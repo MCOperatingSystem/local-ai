@@ -1937,6 +1937,7 @@ class Window(QMainWindow):
             return
         self.warmed = what, time.monotonic()
         brain = assistant.Assistant(lambda req: None, self.browser)
+        brain.guard = guard.Guard(chat)       # (its project and tools are read along)
         args = (model, assistant.renewed(chat["system"], browser_panel.AVAILABLE),
                 list(chat["messages"]), chat.get("ctx") or connections.model_context(model))
         background(lambda w: brain.warm(*args), failed=lambda e: None)

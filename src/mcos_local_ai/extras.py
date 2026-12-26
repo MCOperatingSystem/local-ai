@@ -127,6 +127,20 @@ class Extras:
                 guard.add(self.chat(), v, kind)
         return system + more
 
+    def look_ahead(self, messages):
+        """What the project's long files say about a new question, right under it: small AIs often look
+        on the web instead. It stays there, so what was sent never changes."""
+        new = messages[-1] if messages else {}
+        if self.private or self.person is not None or new.get("role") != "user" or "looked" in new:
+            return
+        p = self.project()
+        if p and projects.has_long_files(p):
+            new["looked"] = True
+            if found := projects.best([(f["name"], f["data"]) for f in p["files"]], new["text"], 3000):
+                new["note"] = (new.get("note") or "") + (
+                    "\n(From the project's files, found by the words in this message. It may not be about it, and "
+                    "project_files finds more:\n" + "\n\n".join(f"{n}: {t}" for n, t in found) + ")")
+
     def tell_ai(self, system, text, how="quick"):
         """One question to the AI that answers, beside the chat."""
         stream, conn, model, ctx = self.ways
