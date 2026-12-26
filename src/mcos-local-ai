@@ -6,7 +6,8 @@
 #   mcos-local-ai --bridge   the local API games use (what the mcos-local-ai-bridge service runs)
 #   mcos-local-ai --start-runner   starts this computer's own AI runner (installs it the first time)
 #   mcos-local-ai --specs    this computer's hardware as JSON
-# Server Link uses the last two when this computer is a connected AI for the others.
+#   mcos-local-ai --task JSON   does one scheduled task (the service starts these)
+# Server Link uses the two before that one when this computer is a connected AI for the others.
 
 import os
 import sys
@@ -38,6 +39,13 @@ def main():
         from mcos_local_ai import home
         print(json.dumps(home._specs()))
         return 0
+    if len(args) == 2 and args[0] == "--task":
+        import json
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"      # (making PDFs needs Qt, but there's no window)
+        from PyQt6.QtGui import QGuiApplication
+        app = QGuiApplication(sys.argv[:1])              # noqa: F841
+        from mcos_local_ai import schedule
+        return 0 if schedule.run(json.loads(args[1])) else 1
     if args and args[0] in ("-h", "--help"):
         print("usage: mcos-local-ai [--bridge | --start-runner | --specs]")
         return 0

@@ -19,4 +19,6 @@ ln -sf ../mcos-local-ai-bridge.service \
 install -Dm644 "$src/data/mcos-local-ai.desktop" "$dest/usr/share/applications/mcos-local-ai.desktop"
 install -Dm644 "$src/data/catalog.json" "$dest/usr/share/mcos-local-ai/catalog.json"
 install -Dm644 "$src/data/countries.json" "$dest/usr/share/mcos-local-ai/countries.json"
+install -dm755 "$dest/usr/share/mcos-local-ai/lib"
+install -m644 "$src"/data/lib/* "$dest/usr/share/mcos-local-ai/lib/"
 echo "$version" > "$dest/usr/share/mcos-local-ai/version"

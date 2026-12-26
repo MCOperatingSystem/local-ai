@@ -15,10 +15,11 @@ package and the companies' SDKs aren't packaged for all three."""
 import http.client
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
 
-from . import chatgpt, connections, ollama, ratings
+from . import chatgpt, config, connections, ollama, ratings
 
 ANTHROPIC_VERSION = "2026-10-21"
 MAX_TOKENS = 64000
@@ -44,6 +45,32 @@ class ProviderError(Exception):
 
 class Cancelled(Exception):
     pass
+
+
+# --- how long an AI thinks before it answers ------------------------------------------------------
+
+LEVELS = ("quick", "normal", "thorough")
+_level = threading.local()
+
+
+def level():
+    now = getattr(_level, "now", None) or config.load().get("thinking")
+    return now if now in LEVELS else "normal"
+
+
+class thinking:  # noqa: N801
+    """with thinking("quick"): for everything asked in this thread meanwhile."""
+
+    def __init__(self, how):
+        self.how = how
+
+    def __enter__(self):
+        self.old = getattr(_level, "now", None)
+        _level.now = self.how
+
+    def __exit__(self, *a):
+        _level.now = self.old
+        return False
 
 
 # --- HTTP ------------------------------------------------------------------------------------
@@ -352,7 +379,7 @@ def _anthropic(conn, model, system, messages, tools, event, cancelled, key, ctx)
         betas.append("thinking-binding-controls-2026-08-01")
         body["thinking"] = {"type": "adaptive", "display": "summarized",
                             "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
-        body["output_config"] = {"effort": "medium"}
+        body["output_config"] = {"effort": {"quick": "low", "thorough": "high"}.get(level(), "medium")}
     if FALLBACK.match(model):
         betas.append("server-side-fallback-2026-07-01")
         body["fallbacks"] = "default"
@@ -435,6 +462,8 @@ def _responses(conn, model, system, messages, tools, event, cancelled, key, ctx)
                        "arguments": json.dumps(c["args"])} for c in m.get("calls") or []]
     body = {"model": model, "instructions": system, "input": items, "store": False,
             "stream": True, "include": ["reasoning.encrypted_content"]}
+    if level() != "normal" and re.match(r"gpt-[5-9]|o\d", model):
+        body["reasoning"] = {"effort": "low" if level() == "quick" else "high"}
     if tools:
         body["tools"] = [{"type": "function", "strict": False, **t} for t in tools]
     url = connections.base(conn) + "/responses"
@@ -563,6 +592,18 @@ def _merge_call(calls, index, tc):
             cur[k] = v
 
 
+def letters(m):
+    """About how much room a message takes."""
+    return len(user_text(m) if m["role"] == "user" else m.get("text") or "") + \
+        len(json.dumps(m.get("calls") or "")) + 3000 * (len(_images(m)) + bool(m.get("image")))
+
+
+def room(system, tools, ctx):
+    """How many letters of a chat fit into an own AI's memory. About 3 letters are one token; a third
+    stays free for thinking and the answer."""
+    return max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or [])))
+
+
 def fitted(messages, room):
     """The chat with older tool results shortened, so that it fits into room letters. Otherwise the
     runner drops the oldest messages, and with them what the person asked for. Several are
@@ -570,7 +611,7 @@ def fitted(messages, room):
     out, total = [], 0
     for m in messages:
         out.append(m)
-        total += len(m.get("text") or "") + len(json.dumps(m.get("calls") or "")) + 3000 * len(_images(m))
+        total += letters(m)
         if total <= room:
             continue
         for i, old in enumerate(out[:-1]):
@@ -583,7 +624,7 @@ def fitted(messages, room):
     return out
 
 
-SCREEN = "(The screen, from the tool.)"
+SCREEN = "(The picture from the tool.)"
 
 
 def pictures_after(messages):
@@ -603,9 +644,7 @@ def pictures_after(messages):
 
 def _ollama_body(model, system, messages, tools, ctx):
     msgs = [{"role": "system", "content": system}]
-    # about 3 letters are one token; a third stays free for thinking and the answer
-    messages = fitted(pictures_after(messages),
-                      max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or []))))
+    messages = fitted(pictures_after(messages), room(system, tools, ctx))
     for m in messages:
         if m["role"] == "user":
             u = {"role": "user", "content": user_text(m)}
@@ -623,6 +662,11 @@ def _ollama_body(model, system, messages, tools, ctx):
     # shift: with it a model that thinks in circles forgets the question and goes on for hours
     body = {"model": model, "messages": msgs, "stream": True, "shift": False,
             "options": {"num_ctx": ctx or 8192}}
+    if level() != "normal":
+        if "gpt-oss" in model:            # this one always thinks, but not always as long
+            body["think"] = "low" if level() == "quick" else "high"
+        elif level() == "quick":
+            body["think"] = False
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
     return body
@@ -639,7 +683,13 @@ def warm(model, system, messages, tools, ctx):
 
 def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
     body = _ollama_body(model, system, messages, tools, ctx)
-    msg, lost = _ollama_answer(body, messages, event, cancelled)
+    try:
+        msg, lost = _ollama_answer(body, messages, event, cancelled)
+    except ollama.OllamaError as e:
+        if "think" not in body or "think" not in str(e).lower():
+            raise
+        del body["think"]             # this one doesn't think at all, or can't leave it
+        msg, lost = _ollama_answer(body, messages, event, cancelled)
     if lost:                          # it thought until its memory was full: once more without
         try:
             msg, lost = _ollama_answer({**body, "think": False}, messages, event, cancelled)
@@ -666,7 +716,7 @@ def _ollama_answer(body, messages, event, cancelled):
             for m in body["messages"]:
                 if m["content"] == SCREEN:
                     m.pop("images", None)
-                    m["content"] = ("(You can't see pictures, so you can't see the screen. Use commands instead. If it "
+                    m["content"] = ("(You can't see pictures, so you can't see this one. Use commands instead. If it "
                                     "can't be done without seeing, tell the person to pick an AI that sees pictures.)")
             return _ollama_answer(body, messages, event, cancelled)
         elif "image" in why.lower() or "vision" in why.lower():

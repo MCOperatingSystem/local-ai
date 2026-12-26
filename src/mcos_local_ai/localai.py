@@ -4,9 +4,10 @@ downloads it, without questions. It gets two: a quick one and the smartest one t
 
 import re
 
-from . import catalog, config, hardware, ollama, paths, picker, remote
+from . import catalog, config, fit, hardware, ollama, paths, picker, ratings, remote
 
 CTX = 16384
+MORE = 32768                  # how much of a chat it remembers when the graphics card has room for it
 
 
 def find(use="chat", ctx=CTX, prefer="smart"):
@@ -58,6 +59,30 @@ def named(name):
     return picker.Choice({"id": "custom:" + name, "name": name, "ollama": name}, None, 0)
 
 
+def roomy(model, size, specs, ctx=CTX):
+    """A bigger memory for long chats, projects and files, when the AI still runs fully on the graphics
+    card with it and there's room left for a small one that oversees it."""
+    if ctx >= MORE or not specs or not specs.gpu:
+        return ctx
+    f = fit.check(model, size, specs, MORE)
+    return MORE if f.ok and f.where == "gpu" and f.need_vram + 2.5 * hardware.GB <= specs.vram else ctx
+
+
+def widen():
+    """The same for AIs that were set up before there was this."""
+    if remote.active() or config.load().get("widened"):
+        return
+    specs, now = hardware.detect(paths.root(), local=True), config.load().get("active")
+    for p in config.visible():
+        entry = ratings._entry(p.get("ollama_name") or "", catalog.load(refresh=False))
+        if entry and p.get("use") == "chat" and p.get("ctx") == CTX and not p.get("home"):
+            ctx = roomy(entry, catalog.estimated_size(entry), specs)
+            if ctx != CTX:
+                config.save_profile({"ctx": ctx}, p["id"])
+                config.set_active(now)
+    config.update(widened=True)
+
+
 def get(choice, use="chat", prefer=None, ctx=CTX, specs=None, progress=lambda text, part: None,
         cancelled=lambda: False):
     """Downloads the model and remembers it. Returns its profile, or None when cancelled."""
@@ -75,6 +100,8 @@ def get(choice, use="chat", prefer=None, ctx=CTX, specs=None, progress=lambda te
     config.remember_model(name)
     config.touch_model(name)
     away = bool(remote.active())
+    if use == "chat" and choice.model.get("params_b"):
+        ctx = roomy(choice.model, choice.size, specs, ctx)
     old = next((p for p in config.visible() if p.get("ollama_name") == name
                 and p.get("home", away) == away and p.get("use") == use), None)
     return config.save_profile({"use": use, "prefer": prefer, "ctx": ctx, "home": away,
