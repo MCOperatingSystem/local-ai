@@ -118,7 +118,7 @@ Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. Fast
 ## Machines with a screen
 
 With [Server Link](https://github.com/MCOperatingSystem/Server-Link) installed, agents can get whole computers
-of their own: virtual machines with Debian and the KDE desktop, on whichever of your PCs chips in with compute.
+of their own: virtual machines with Debian, Fedora or CachyOS and the KDE desktop, on whichever of your PCs chips in with compute.
 They use the mouse and keyboard there, run commands and move files in and out. *Watch live* in the chat (or
 Server Link's Network tab) opens the machine's screen, where you can also take over. A machine reaches the
 internet, but nothing in your home.
