@@ -469,6 +469,10 @@ def mistakes(path):
     return "\n".join((out or "").strip().splitlines()[-6:])[:1500]
 
 
+def exists(path):
+    return _quick(f"cd {WORK} && test -e {_q(inside(path))} && echo yes") == "yes\n"
+
+
 def copy_in(path):
     """Copies a file or folder of this computer into the work folder, without what a build makes again."""
     skip = ("node_modules", "__pycache__", ".gradle", ".venv", "venv")

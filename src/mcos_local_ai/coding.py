@@ -56,7 +56,8 @@ def rules(safe):
 - Build and run things in your safe computer. It has compilers for C and C++, Python, Node.js, git, cmake \
 and ripgrep; install others with `{vm.INSTALL} ...`. Make files there with safe_write and change them with \
 safe_edit, never with echo or cat. A project that's on the person's computer goes in with safe_computer_put, \
-and what's finished comes out with safe_computer_copy.""" if safe else ""
+and what's finished comes out with safe_computer_copy. The safe computer and the person's computer don't see \
+each other's files: what you made with a safe_ tool is only there for safe_ tools.""" if safe else ""
     return f"""
 
 This chat is about programming. Work like a careful programmer:{where}
@@ -180,7 +181,29 @@ def clip(text, most):
 
 # --- not stopping halfway --------------------------------------------------------------------------------
 
-LATER = re.compile(r"\b(i'll|i will|i'm going to|let me|let's|next,? i|now i)\b[^.!?\n]{0,160}[.:…]?\s*$", re.I)
+LATER = re.compile(r"\b(i'll|i will|i'm going to|let me|let's|next,? i|now i)\b(?:[^.!?\n]|\.(?=\S)){0,200}[.:…]?\s*$", re.I)
+ELSEWHERE = ("(This ran in the home folder on the person's computer. If you meant your work in the safe computer, use "
+             "safe_computer: neither one sees the other's files.)")
+
+
+def in_safe(messages):
+    """Whether the AI works in its safe computer."""
+    return any(c["name"].startswith("safe_") for m in messages for c in m.get("calls") or [])
+
+
+def unbuilt(messages):
+    """Whether it changed a program after it last built or ran something, in this answer."""
+    done = {m["id"]: not m.get("error") for m in messages if m["role"] == "tool"}
+    for m in reversed(messages):
+        if m["role"] == "user":
+            return False
+        for c in reversed(m.get("calls") or []):
+            if c["name"] in BUILDS and done.get(c["id"]):
+                return False
+            if c["name"] in ("safe_write", "safe_edit", "write_file", "edit_file") and done.get(c["id"]) and \
+                    FILES.search(str(c["args"].get("path") or "")):
+                return True
+    return False
 
 
 def unfinished(messages):
@@ -195,4 +218,7 @@ def unfinished(messages):
     if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
         return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "
                 "with your tools. If it really can't be done here, say plainly what doesn't work and why.)")
+    if unbuilt(messages[:-1]):
+        return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
+                "tools, and look at what it really prints. Then answer.)")
     return None

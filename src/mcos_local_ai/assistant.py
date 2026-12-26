@@ -341,7 +341,8 @@ class Request:
 
 
 def real(path):
-    return os.path.realpath(os.path.expanduser(str(path or "").strip() or "~"))
+    # (a path without a folder is in the home folder, where commands start too)
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), os.path.expanduser(str(path or "").strip() or "~")))
 
 
 def inside(path, folder):
@@ -872,7 +873,7 @@ class Assistant(extras.Extras):
         return f"Changed {p}"
 
     def do_move_to_trash(self, a):
-        given = os.path.abspath(os.path.expanduser(str(a["path"]).strip()))
+        given = os.path.normpath(os.path.join(os.path.expanduser("~"), os.path.expanduser(str(a["path"]).strip())))
         p = os.path.join(real(os.path.dirname(given)), os.path.basename(given))   # a link itself
         if not os.path.lexists(p):
             return "There's no such file or folder.", True
@@ -910,7 +911,8 @@ class Assistant(extras.Extras):
         code, out = run_command(command, self.cancelled, most, self.guard, self.tell,
                                 lambda why: self.event("stuck", jobs.note(why, most)),
                                 status=self.status)
-        return f"exit code {code}\n{self.clip(out)}{store.doubt(command, out)}", code != 0
+        lost = "\n" + coding.ELSEWHERE if code and self.coding and coding.in_safe(self.messages) else ""
+        return f"exit code {code}\n{self.clip(out)}{store.doubt(command, out)}{lost}", code != 0
 
     def do_open_on_screen(self, a):
         what = str(a["what"]).strip()
@@ -1079,6 +1081,10 @@ class Assistant(extras.Extras):
             return no, True
         if no := self.start_safe():
             return no, True
+        name = os.path.basename(p)
+        if vm.exists(name):
+            return (f"{vm.WORK}/{name} is already in the safe computer, so nothing was copied: that would undo what "
+                    "was changed there. Go on with that one, or rename or delete it there first to start over."), True
         self.status("Copying it into the safe computer…")
         vm.copy_in(p)
         return f"{shown(p)} is now {vm.WORK}/{os.path.basename(p)} in the safe computer."

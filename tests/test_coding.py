@@ -130,7 +130,30 @@ class Steps(unittest.TestCase):
     def test_does_what_it_says_but_not_forever(self):
         _, saw = self.go(*["Now I will compile the program."] * (1 + coding.NUDGES))
         self.assertIn("Do it now", saw[1])
+        _, saw = self.go("Let me create the primes.c file with the right code:\n\n", "Done.")
+        self.assertIn("Do it now", saw[1])
         self.go("Which compiler do you want? I can also let me pick one?")
+
+    def test_runs_what_it_changed(self):
+        with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
+            _, saw = self.go(("safe_write", {"path": "a.c", "content": "x"}), "It works.",
+                             ("safe_computer", {"command": "make"}), "It works.")
+            self.assertIn("after you last ran it", saw[2])
+            self.go(("safe_write", {"path": "notes.md", "content": "x"}), "Written.")
+
+    def test_paths_start_at_home_like_commands(self):
+        home = os.path.realpath(os.path.expanduser("~"))
+        self.assertEqual(assistant.real("a/b.c"), home + "/a/b.c")
+        self.assertEqual(assistant.real("/etc"), "/etc")
+        self.assertEqual(assistant.real(""), home)
+
+    def test_a_project_goes_in_once(self):
+        a, d = assistant.Assistant(lambda r: "once"), tempfile.mkdtemp()
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "copy_in") as put:
+            for there, bad in ((False, False), (True, True)):
+                with mock.patch.object(vm, "exists", lambda p, t=there: t):
+                    self.assertEqual(a.run("safe_computer_put", {"path": d})[1], bad)
+            put.assert_called_once()
 
     def test_missing_programs_are_installed(self):
         a = assistant.Assistant(lambda r: "once")

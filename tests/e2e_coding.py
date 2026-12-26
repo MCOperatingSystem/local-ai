@@ -50,9 +50,12 @@ def ask(text):
 def primes():
     ask("Write a C program that prints the first 10 prime numbers, one on each line. Save it as primes.c, compile "
         "it to a program called primes and run it.")
-    code, out = vm.run("./primes || $(find . -name primes -type f | head -1)")
-    print("  really prints:", out.split(), flush=True)
-    return out.split()[-10:] == "2 3 5 7 11 13 17 19 23 29".split()
+    look = "cd {}; $(find . -maxdepth 3 -name primes -type f | head -1)"
+    out = vm.run(look.format("~/work"))[1] if vm.running() else ""
+    home = os.path.expanduser("~")       # (or here, when it didn't use its own)
+    here = subprocess.run(look.format(home), shell=True, capture_output=True, text=True).stdout
+    print("  really prints:", out.split(), here.split(), flush=True)
+    return "2 3 5 7 11 13 17 19 23 29".split() in (out.split()[-10:], here.split()[-10:])
 
 
 def repair():
