@@ -6,6 +6,14 @@ what it may do (see Security), and it only asks you before it uses administrator
 something or types your password into a website. "Asks first" under the message box makes it ask
 every time.
 
+**Full autonomy** (in the same menu, off by default) is for an AI on this PC or your own home server: it
+then doesn't ask about those either. The small AIs still watch it and can stop it. If they aren't there,
+it asks you. The system's own password window still comes up for administrator rights. An online AI never gets full
+autonomy, and the small AIs also check each file and folder it wants to read, because what it reads is
+sent to its company. If a chat moves from your own AI to an online one, that one doesn't get to see what your
+own AI found with its tools. "Someone else's PC" can be ticked for a connected PC in Settings: its AI is then treated like
+an online one.
+
 You pick who answers, and can switch in the middle of a chat:
 
 - **An AI on this computer**: free and private (see below).
@@ -43,6 +51,21 @@ browser with its own cookies. [`browsers.py`](src/mcos_local_ai/browsers.py) fin
 Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs
 and folders, the screen and the message bus. `sudo` commands can't be sandboxed: they're checked by
 their text and always need your yes and password.
+
+## A team of AIs
+
+**Team** under the message box takes more AIs into a chat: your ChatGPT plan, any AI with an API key, one on this PC, one
+on the home PC and one that another PC shares through Server Link. You talk with one of them. They write to
+each other and work at the same time, and the chat shows what they say and do. Each has the same rules as when it works alone. What an
+own AI writes to an online one is checked first, and an own AI doesn't have full autonomy for work
+that an online one gave it. All of them work on the files of the PC you're sitting at, or in the safe
+computer and the machines with a screen. See [`team.py`](src/mcos_local_ai/team.py).
+
+## GitHub
+
+Sign in under Settings → GitHub, and the AIs can copy your repositories, read issues and open pull requests.
+They never see the sign-in: MCOS AI sends their commits itself, always to a new `mcos-ai/…` branch, after the small AIs
+allowed it and no key or password was found in them. See [`pull_requests.py`](src/mcos_local_ai/pull_requests.py).
 
 ## An AI on this computer
 

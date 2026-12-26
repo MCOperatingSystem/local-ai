@@ -83,6 +83,16 @@ jobs:
       - run: pip install -q numpy
       - run: python3 tests/e2e_store.py
 
+  team:
+    # two real small models write to each other and do a job together
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy
+      - run: python3 tests/e2e_team.py
+
   overseers:
     # the real small AIs that decide what the assistant may do, at each security level
     if: github.event_name != 'push'
@@ -174,7 +184,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-cryptography python3-numpy mesa-libEGL libxkbcommon bubblewrap
+        run: dnf -y install rpm-build rpmdevtools desktop-file-utils systemd-rpm-macros python3 python3-pyqt6 python3-cryptography python3-numpy mesa-libEGL libxkbcommon bubblewrap git-core
       - name: Test
         run: |
           bash -n packaging/install.sh packaging/debian/build-deb.sh

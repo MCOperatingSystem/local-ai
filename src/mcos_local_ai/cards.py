@@ -9,10 +9,10 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDi
                              QMenu, QMessageBox, QProgressBar, QRadioButton, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import (brain, browsers, cleanup, config, home, localai, mc_team, ollama, overseers, ratings,
+from . import (brain, browsers, cleanup, config, github, home, localai, mc_team, ollama, overseers, ratings,
                remote, secure)
 from .hardware import GB
-from .widgets import NAME, Page, background, box, btn, clear, lab, row, tool
+from .widgets import NAME, Page, background, box, btn, clear, lab, open_link, row, tool
 
 
 def place():
@@ -367,6 +367,13 @@ class HomeCard(QFrame):
                                    "your other computers at home. They can only talk to the AI, "
                                    "not to your files.", "soft"))
             self.lay.addLayout(row(btn("Use another PC's AI here", self.win.open_home, "line")))
+        for r in remote.places():
+            theirs = QCheckBox(f"{r.get('name') or 'That PC'} is someone else's")
+            theirs.setToolTip("Its AI is then watched like an online one, and passwords don't go there: "
+                              "whoever owns that PC could see what the AI reads.")
+            theirs.setChecked(remote.foreign(r))
+            theirs.toggled.connect(lambda on, r=r: (remote.set_foreign(r, on), self.win.refresh()))
+            self.lay.addWidget(theirs)
         if not home.shared():
             self.lay.addLayout(row(btn("Share this PC's AI", self.share, "line")))
             return
@@ -422,7 +429,9 @@ class SecurityCard(QFrame):
         lay.addWidget(lab("Small AIs on this PC decide whether MCOS AI may do something, so you aren't "
                           "asked. They're never by the maker of the AI they watch. Administrator "
                           "commands, buying, and typing your password into a website still need "
-                          "your yes.", "soft"))
+                          "your yes, unless you pick \"Full autonomy\" under the message box. That "
+                          "only counts for your own AIs. For online ones, these also check every "
+                          "file they want to read.", "soft"))
         self.levels = {}
         for key, (name, about) in self.TEXTS.items():
             b = self.levels[key] = QRadioButton(name)
@@ -457,6 +466,56 @@ class SecurityCard(QFrame):
         else:
             self.state.setText(f"{names}: {sum(o.gb for o in todo):.0f} GB to download. Until "
                                "they're here, MCOS AI asks you.")
+
+
+class GitHubCard(QFrame):
+    """Settings: lets the AIs open pull requests as the person."""
+
+    def __init__(self, settings):
+        super().__init__()
+        self.setObjectName("card")
+        self.settings = settings
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(14, 14, 14, 14)
+        self.lay.setSpacing(8)
+        self.fill()
+
+    def fill(self):
+        clear(self.lay)
+        self.lay.addWidget(lab("GitHub", "sub"))
+        self.lay.addWidget(lab("AIs can copy your projects and open pull requests. They never see the "
+                               "sign-in, and never change a project directly.", "soft"))
+        if github.token():
+            self.lay.addLayout(row(lab(f"✓ Signed in as {github.user()}", wrap=False), btn(
+                "Sign out", lambda: (github.sign_out(), self.fill()), "line"), stretch=0))
+            return
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token.setPlaceholderText("Paste the token from GitHub here")
+        self.token.returnPressed.connect(lambda: self.sign_in(self.token.text()))
+        self.lay.addLayout(row(btn("1. Make a token on GitHub", lambda: open_link(github.NEW_TOKEN_URL),
+                                   "line")))
+        self.lay.addLayout(row(self.token, btn("2. Sign in", lambda: self.sign_in(self.token.text()),
+                                               "main"), stretch=0))
+
+    def sign_in(self, token):
+        if not token.strip():
+            return self.settings.say("Paste the token first.", True)
+        self.settings.say("Signing in…")
+
+        def done(login):
+            try:
+                self.fill()
+                self.settings.say(f"Signed in to GitHub as {login}.")
+            except RuntimeError:
+                pass                      # Settings was closed meanwhile
+
+        def failed(why):
+            try:
+                self.settings.say(why, True)
+            except RuntimeError:
+                pass
+        background(lambda w: github.save(token.strip()), done, failed)
 
 
 class BrowsersCard(QFrame):

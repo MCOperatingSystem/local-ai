@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Signing in to GitHub (for the task list): with a token. The app opens GitHub's "new token"
+"""Signing in to GitHub, for pull_requests.py: with a token. The app opens GitHub's "new token"
 page with the right boxes ticked, or takes the token of the gh command line if it's signed in.
-The token stays on this computer (file only the person can read) and is handed to the AI's own
-computer so it can clone, push and open pull requests."""
+The token stays on this computer, in a file that only the person can read and no AI can open."""
 
 import json
 import os
@@ -61,7 +60,7 @@ def sign_out():
 
 # a classic token with these boxes already ticked: the person only presses "Generate"
 NEW_TOKEN_URL = ("https://github.com/settings/tokens/new?scopes=repo,workflow"
-                 "&description=Local%20AI%20tasks")
+                 "&description=MCOS%20AI")
 
 
 def from_gh_cli():
@@ -78,6 +77,16 @@ def from_gh_cli():
     return tok if r.returncode == 0 and tok else None
 
 
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith(API + "/"):
+            raise GitHubError("GitHub keeps that on another server, so it can't be read here.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)      # with the token
+
+
+_opener = urllib.request.build_opener(_Redirect)
+
+
 def api(path, tok=None, method="GET", body=None):
     tok = tok or token()
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "mcos-local-ai",
@@ -87,12 +96,20 @@ def api(path, tok=None, method="GET", body=None):
     req = urllib.request.Request(API + path, method=method, headers=headers,
                                  data=json.dumps(body).encode() if body is not None else None)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        with _opener.open(req, timeout=30) as r:
+            text = r.read(5_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raise GitHubError(f"GitHub said {e.code} for {path}.") from e
+        try:
+            why = json.loads(e.read(20_000)).get("message") or ""
+        except (OSError, ValueError, AttributeError):
+            why = ""
+        raise GitHubError(f"GitHub said {e.code} for {path}. {why}".strip()) from e
     except OSError as e:
         raise GitHubError(f"Couldn't reach GitHub: {e}") from e
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
 
 
 def parse_issue(text):

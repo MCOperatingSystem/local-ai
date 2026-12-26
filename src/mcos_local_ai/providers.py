@@ -199,7 +199,7 @@ def _wrap(conn, fn):
         who = connections.company(conn)
         raise ProviderError(f"Lost the connection to {who}. Check the internet and try again."
                             if who else "The AI on this computer stopped answering. Try again.",
-                            detail=str(e), away=bool(who)) from e
+                            detail=str(e), away=conn["kind"] != "local") from e
 
 
 # --- the models a connection offers -------------------------------------------------------------

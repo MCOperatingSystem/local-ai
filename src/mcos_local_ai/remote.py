@@ -19,7 +19,7 @@ def _path():
     return os.path.join(base, "server-link", "local-ai.json")
 
 
-_here = contextvars.ContextVar("here", default=False)
+_here = contextvars.ContextVar("here", default=None)     # True: this computer. Or a place's record
 
 
 @contextlib.contextmanager
@@ -33,9 +33,23 @@ def here():
         _here.reset(token)
 
 
+@contextlib.contextmanager
+def at(record):
+    """Inside this, for this thread, the own models run there (one of places()), or on this computer
+    for None. So the AIs of a team can run in different places at once."""
+    token = _here.set(record or True)
+    try:
+        yield
+    finally:
+        _here.reset(token)
+
+
 def active():
     """The home PC's record, or None when the models run on this computer."""
-    return None if _here.get() or config.load().get("ai_where") == "here" else linked()
+    now = _here.get()
+    if now:
+        return None if now is True else now
+    return None if config.load().get("ai_where") == "here" else linked()
 
 
 def switch(home):
@@ -44,11 +58,39 @@ def switch(home):
 
 def linked():
     """The home PC's record, whether it's in use now or not."""
+    return next(iter(places()), None)
+
+
+def places():
+    """Every other computer whose AI can be used here: the home PC and Server Link's connected AI."""
     if os.environ.get("MCOS_OLLAMA_HOST"):
-        return None  # (set by hand: that wins)
+        return []    # (set by hand: that wins)
     from . import home
-    if d := home.link():
-        return {**d, "host": d["url"].split("//")[1], "own": True}
+    d = home.link()
+    mine = d and {**d, "host": d["url"].split("//")[1], "own": True}
+    return [r for r in (mine, _server_link()) if r]
+
+
+def key(record):
+    """What tells one place from the others, also after its address changed."""
+    from . import home
+    return "home:" + home.cert_id(record["cert"]) if record.get("own") else \
+        f"link:{record.get('server') or record['host']}"
+
+
+def foreign(record):
+    """Whether the person said that this is someone else's computer. An AI there is watched like
+    one at a company: its owner could see what it reads and change what it answers."""
+    others = config.load().get("others_pcs")
+    return bool(others) and key(record) in others
+
+
+def set_foreign(record, on):
+    rest = [k for k in config.load().get("others_pcs") or [] if k != key(record)]
+    config.update(others_pcs=rest + [key(record)] * on)
+
+
+def _server_link():
     try:
         with open(_path()) as f:
             data = json.load(f)

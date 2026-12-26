@@ -118,7 +118,10 @@ class Site(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
                 slow.wait(20)
             return
-        if "library" in users[-1]:
+        if "Together" in users[-1]:
+            out = [call("team_send", to="This PC", message="Say hi to Matt"), call("team_wait"),
+                   say("The other one says hi.")][len(done)]
+        elif "library" in users[-1]:
             n = len(done) - len([m for m in done if m["tool_call_id"] in ("c1",)])
             out = (call("browser_open", url=WEB + "/") if n == 0 else
                    call("browser_type", number=1, text="Hobbit", send=True) if n == 1 else
@@ -406,6 +409,36 @@ w.new_chat()
 write(w, "hello")
 until(lambda: w.worker is None)
 assert w.chat["messages"][-1]["text"] == "Hi from rabbit:1b" and FakeOllama.asked[-1]["tools"]
+
+# full autonomy: only for an own AI, off until it's switched on
+modes = w.composer.mode.menu()
+modes.aboutToShow.emit()
+assert w.composer.mode.text().startswith("Asks first") and w.composer.full.isEnabled()
+w.composer.full.trigger()
+assert w.composer.mode.text().startswith("Full autonomy") and config.load()["full_autonomy"] is True
+shot(w, "11-full-autonomy")
+w.pick_model(conn["id"], "smart-1")
+modes.aboutToShow.emit()
+assert w.composer.mode.text().startswith("Works on its own") and not w.composer.full.isEnabled()
+
+# a team: an online AI and one on this PC write to each other
+w.new_chat()
+w.composer.mates.aboutToShow.emit()
+mate = next(a for a in w.composer.mates.actions() if a.text() == "Rabbit (this PC)")
+mate.trigger()
+assert w.composer.team.text().startswith("Team of 2") and w.chat["team"] == [["local", "rabbit:1b", "here"]]
+until(lambda: w.setup.job is None)
+write(w, "Together, please")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "The other one says hi.", w.chat["messages"]
+assert "Say hi to Matt" in json.dumps(FakeOllama.asked[-1]) and "Hi from rabbit" in json.dumps(requests[-1])
+said = [x.text() for x in w.talk.findChildren(QLabel)]
+assert "💬 Test AI → This PC: Say hi to Matt" in said and any("This PC → Test AI" in x for x in said), said
+shot(w, "12-team")
+w.pick_mate(None)
+assert w.composer.team.text().startswith("Team ▾")
+w.composer.set_mode(False)
+w.pick_model("local", "rabbit:1b")
 
 # a private chat: encrypted, not in the list, no tools, locked by Esc
 listed = len(chats.listing())

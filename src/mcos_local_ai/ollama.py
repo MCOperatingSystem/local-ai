@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -163,6 +164,9 @@ def install(progress=lambda s: None, amd=False, only_rocm=False):
     return binary()
 
 
+_starting = threading.RLock()
+
+
 def start(progress=lambda s: None, amd=False, local=False):
     """Makes sure Ollama answers, installing it first if needed. local: this computer's own,
     also when this computer uses a home PC's."""
@@ -177,6 +181,12 @@ def start(progress=lambda s: None, amd=False, local=False):
             return call("/api/version", timeout=900)
         raise OllamaError(f"{remote.name()} isn't answering. Check that it's on and sharing its "
                           "AI, or switch to \"This PC\" at the top left.")
+    with _starting:                       # (several AIs may want it at once)
+        if not up(API):
+            _start_here(progress, amd)
+
+
+def _start_here(progress, amd):
     exe = binary()
     if not exe:
         exe = install(progress, amd)
