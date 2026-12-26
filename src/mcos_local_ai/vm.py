@@ -134,6 +134,8 @@ def download_image(progress=lambda s: None):
     return base
 
 
+# (time-wait-sync: without a network of its own it would wait for a time server forever, and the
+# last part of the first start, runcmd, waits for that)
 USER_DATA = """#cloud-config
 hostname: ai-computer
 users:
@@ -149,6 +151,7 @@ bootcmd:
   - mkdir -p /etc/systemd/resolved.conf.d
   - printf '[Resolve]\\nFallbackDNS={dns}\\n' > /etc/systemd/resolved.conf.d/local-ai.conf
   - systemctl try-restart systemd-resolved || true
+  - systemctl mask --now --no-block systemd-time-wait-sync.service || true
 runcmd:
   - [mkdir, -p, {work}]
   - [chown, "{user}:{user}", {work}]

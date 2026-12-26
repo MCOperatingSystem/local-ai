@@ -21,6 +21,10 @@ def show_logs():
     """What the machine and its network said, for when it doesn't work."""
     if osdep.LINUX:
         print(subprocess.run("ip -br address; ip route", shell=True, capture_output=True, text=True).stdout)
+    if vm.port():
+        r = subprocess.run(vm.ssh_cmd() + ["ls -ld " + vm.WORK + "; systemctl list-jobs --no-pager"],
+                           capture_output=True, text=True, timeout=200)
+        print("login:", r.returncode, r.stdout, r.stderr)
     try:
         with open(vm.d("console.log"), errors="replace") as f:
             text = f.read()
