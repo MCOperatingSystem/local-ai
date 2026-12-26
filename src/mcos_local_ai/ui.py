@@ -14,13 +14,13 @@ import time
 from PyQt6.QtCore import (QBuffer, QEvent, QIODevice, QSize, Qt, QThread, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QFont, QFontDatabase, QIcon, QImage, QKeySequence,
                          QShortcut, QTextBlockFormat, QTextCursor, QTextDocument, QTextOption)
-from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout,
-                             QInputDialog, QLineEdit, QListWidget, QListWidgetItem,
-                             QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QSplitter, QStackedWidget, QTextBrowser,
-                             QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                             QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
+                             QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSplitter,
+                             QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import (assistant, block, browser_panel, chatgpt, chats, config, connections, guard, hardware, home,
-               ollama, overseers, paths, providers, ratings, remote, support, vm)
+               machines, ollama, overseers, paths, providers, ratings, remote, support, vm)
 from .cards import BrowsersCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -70,6 +70,7 @@ QToolButton#send:hover {{ background: {accent2}; }}
 QToolButton#send:disabled {{ background: {line}; color: {soft}; }}
 QToolButton#small {{ color: {soft}; font-size: 10pt; padding: 4px 8px; }}
 QFrame#composer {{ background: {card}; border: 1px solid {line}; border-radius: 18px; }}
+QScrollArea#queue, QWidget#waiting {{ background: transparent; }}
 QFrame#card, QFrame#ask {{ background: {card}; border: 1px solid {line}; border-radius: 12px; }}
 QFrame#ask {{ border: 1px solid {accent}; }}
 QFrame#problem {{ background: {warn}; border: 1px solid {line}; border-radius: 12px; }}
@@ -267,7 +268,15 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "browser_click": ("Click in the browser", ""),
          "browser_type": ("Type in the browser", "text"),
          "safe_computer": ("Use its safe computer", "command"),
-         "safe_computer_copy": ("Copy its work to your files", "folder")}
+         "safe_computer_copy": ("Copy its work to your files", "folder"),
+         "machine_new": ("Get a machine to work in", "name"),
+         "machine_list": ("Look which machines there are", ""),
+         "machine_command": ("Run in its machine", "command"),
+         "machine_look": ("Look at its machine's screen", ""),
+         "machine_use": ("Use its machine", "action"),
+         "machine_put": ("Copy into its machine", "path"),
+         "machine_get": ("Copy out of its machine", "folder"),
+         "machine_off": ("Switch its machine off", "")}
 
 
 def clock(seconds):
@@ -493,6 +502,13 @@ class Composer(QFrame):
         self.win, self.files = win, []
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 12, 10)
+        self.queue = QScrollArea()        # what was sent while the AI was still busy
+        self.queue.setObjectName("queue")
+        self.queue.setWidgetResizable(True)
+        self.queue.setFrameShape(QFrame.Shape.NoFrame)
+        self.queue.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.queue.hide()
+        lay.addWidget(self.queue)
         self.chips = QHBoxLayout()
         self.chips.setSpacing(6)
         lay.addLayout(self.chips)
@@ -524,9 +540,12 @@ class Composer(QFrame):
         self.models.aboutToShow.connect(self.fill)
         self.model.setMenu(self.models)
         line.addWidget(self.model)
-        self.go = tool("↑", self.press, "send", "Send")
-        self.go.setFixedSize(36, 36)
-        line.addWidget(self.go)
+        self.halt = tool("■", self.win.stop, "send", "Stop")
+        self.go = tool("↑", self.send, "send", "Send")
+        for b in (self.halt, self.go):
+            b.setFixedSize(36, 36)
+            b.setAccessibleName(b.toolTip())
+            line.addWidget(b)
         lay.addLayout(line)
         self.refresh()
 
@@ -573,10 +592,11 @@ class Composer(QFrame):
 
     def refresh(self):
         busy = self.win.worker is not None
-        self.go.setText("■" if busy else "↑")
-        self.go.setToolTip("Stop" if busy else "Send")
-        self.go.setAccessibleName("Stop" if busy else "Send")
-        self.go.setEnabled(busy or bool(self.box.toPlainText().strip() or self.files))
+        some = bool(self.box.toPlainText().strip() or self.files)
+        self.halt.setVisible(busy)
+        self.go.setVisible(some or not busy)
+        self.go.setEnabled(some)
+        self.go.setToolTip("Send when it's done with this" if busy else "Send")
         self.mode.setText("Works on its own ▾" if self.win.auto else "Asks first ▾")
         for w in (self.plus, self.mode, self.model):
             w.setVisible(not self.win.private())      # a private chat only talks
@@ -619,12 +639,50 @@ class Composer(QFrame):
         self.files = [x for x in self.files if x is not f]
         self.show_files()
 
-    def press(self):
-        self.win.stop() if self.win.worker else self.send()
+    def show_queue(self):
+        inside = QWidget()
+        inside.setObjectName("waiting")
+        lay = QVBoxLayout(inside)
+        lay.setContentsMargins(0, 0, 0, 4)
+        lay.setSpacing(2)
+        for m in self.win.waiting:
+            text = " ".join(m["text"].split()) or ", ".join(f["name"] for f in m["files"])
+            # (an "&" would underline the letter after it)
+            words = tool(self.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideRight, max(100, self.width() - 230)).replace("&", "&&"),
+                lambda m=m: self.change(m), "small", "Waiting. Click to change it")
+            if m["files"]:
+                words.setText("📎 " + words.text())
+            r = row(tool("Send now", lambda m=m: self.win.send_now(m), "small",
+                         "Stops what it's doing and sends this one"),
+                    tool("✕", lambda m=m: self.win.take_out(m), "small", "Don't send it"),
+                    stretch=-1)
+            r.insertStretch(0, 1)
+            r.insertWidget(0, words)
+            lay.addLayout(r)
+        old = self.queue.takeWidget()     # (one of its buttons may be what was just clicked)
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self.queue.setWidget(inside)
+        self.queue.setFixedHeight(min(150, inside.sizeHint().height()))
+        self.queue.setVisible(bool(self.win.waiting))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.win.waiting and e.size().width() != e.oldSize().width():
+            self.show_queue()
+
+    def change(self, m):
+        """A waiting message goes back into the box, before what's already there."""
+        self.win.take_out(m)
+        self.begin("\n".join(x for x in (m["text"], self.box.toPlainText()) if x))
+        self.files = m["files"] + self.files
+        self.show_files()
 
     def send(self):
         text = self.box.toPlainText().strip()
-        if self.win.worker or not (text or self.files):
+        if not (text or self.files):
             return
         if self.win.send(text, self.files):
             self.box.clear()
@@ -963,6 +1021,7 @@ class Window(QMainWindow):
         self.host = home.Host()
         self.host.keep()                  # shares this PC's AI at home, if that's switched on
         self.allowed, self.pending = set(), ""
+        self.waiting = []                 # messages for this chat, sent while the AI was busy
         self.system = assistant.system_prompt(browser_panel.AVAILABLE)
         self.browser = browser_panel.Browser(self.show_browser) if browser_panel.AVAILABLE \
             else None
@@ -1342,6 +1401,7 @@ class Window(QMainWindow):
             return
         if self.worker:
             self.stop()
+        self.drop_waiting()
         self.save_chat()
         self.chat["vault"].lock()
         self.chat = None
@@ -1433,15 +1493,19 @@ class Window(QMainWindow):
     warmed = None, 0                      # what the own AI got ready for, and when
 
     def leave_chat(self):
-        """False when the AI is still working and the person wants it to finish. A private chat
-        is locked at once, without asking."""
+        """False when the AI is still working, or messages still wait, and the person wants to
+        stay. A private chat is locked at once, without asking."""
         self.lock()
-        if self.worker is None:
+        if self.worker is None and not self.waiting:
             return True
-        if QMessageBox.question(self, NAME, "MCOS AI is still working in this chat. Stop it?") != \
-                QMessageBox.StandardButton.Yes:
+        ask = "MCOS AI is still working in this chat. Stop it?" if self.worker else \
+            "Leave this chat?"
+        if self.waiting:
+            ask += " Your waiting messages won't be sent."
+        if QMessageBox.question(self, NAME, ask) != QMessageBox.StandardButton.Yes:
             return False
         self.stop()
+        self.drop_waiting()
         return True
 
     def new_chat(self):
@@ -1451,6 +1515,7 @@ class Window(QMainWindow):
 
     def start_chat(self, chat):
         self.chat, self.allowed = chat, set()
+        self.drop_waiting()
         if self.panel:
             self.close_browser()
         hour = time.localtime().tm_hour
@@ -1470,6 +1535,11 @@ class Window(QMainWindow):
             background(lambda w: guard.recall(chat), recalled)
 
     def send(self, text, files):
+        """Sends it, or lets it wait its turn while the AI is busy."""
+        if self.worker:
+            self.waiting.append({"text": text, "files": list(files)})
+            self.composer.show_queue()
+            return True
         if self.choice is None and not self.private():
             self._page(WelcomePage(self))
             return False
@@ -1482,6 +1552,23 @@ class Window(QMainWindow):
         self.talk.add_user(m)
         self.work()
         return True
+
+    def send_now(self, m):
+        self.stop()
+        if self.send(m["text"], m["files"]):
+            self.take_out(m)
+
+    def send_next(self):
+        if self.waiting:
+            self.send_now(self.waiting[0])
+
+    def take_out(self, m):
+        self.waiting = [x for x in self.waiting if x is not m]
+        self.composer.show_queue()
+
+    def drop_waiting(self):
+        self.waiting = []
+        self.composer.show_queue()
 
     def warm(self):
         """They started typing: the own AI gets ready for the question."""
@@ -1527,6 +1614,7 @@ class Window(QMainWindow):
         self.worker.asked.connect(self.on_ask)
         self.worker.ended.connect(self.on_end)
         self.live = self.step = None
+        self.shown_machines = set()
         self.pending = ""
         self.start_thinking()
         self.worker.start()
@@ -1591,6 +1679,11 @@ class Window(QMainWindow):
             self.talk.add(lab(f"⏱ {data}", "soft"))
             if not self.isActiveWindow():
                 QApplication.alert(self)
+        elif kind == "machine":           # once for each: a button to see it live
+            if data not in self.shown_machines:
+                self.shown_machines.add(data)
+                self.talk.add(btn(f"🖥  Watch \"{data[2]}\" live", lambda: machines.open_window(data), "line",
+                                  "Click or type in it to take over"))
         elif kind == "declined":
             who, why = data
             self.talk.add(lab(f"✋ {who} said no: {why}", "soft"))
@@ -1644,10 +1737,13 @@ class Window(QMainWindow):
             QApplication.alert(self)
 
     ask_card = None
+    shown_machines = frozenset()
 
     def on_end(self, err):
         if self.sender() is self.worker:
             self.finish(err)
+            if err is None:               # (after a problem or a stop they wait for the person)
+                self.send_next()
 
     def finish(self, err):
         self.painter.stop()
@@ -1705,7 +1801,7 @@ class Window(QMainWindow):
         super().changeEvent(e)
 
     def closeEvent(self, e):
-        if self.worker and not self.leave_chat():
+        if (self.worker or self.waiting) and not self.leave_chat():
             return e.ignore()
         self.signing = False
         if self.setup.job:

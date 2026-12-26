@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -259,6 +260,13 @@ private fun Composer(m: Mcos, box: TextFieldValue, change: (TextFieldValue) -> U
     val shape = RoundedCornerShape(24.dp)
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
         Column(Modifier.fillMaxWidth().clip(shape).background(c.card).border(1.dp, c.line, shape).padding(8.dp)) {
+            Waiting(m) { at ->
+                val w = m.waiting.removeAt(at)
+                val text = listOf(w.text, box.text).filter { it.isNotEmpty() }.joinToString("\n")
+                m.adding.addAll(0, w.files)
+                change(TextFieldValue(text, TextRange(text.length)))
+                focus.requestFocus()
+            }
             if (m.adding.isNotEmpty()) Box(Modifier.padding(start = 6.dp, top = 6.dp)) { Files(m.adding) { m.adding.remove(it) } }
             BasicTextField(box, change, Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 160.dp).padding(horizontal = 10.dp, vertical = 8.dp).focusRequester(focus),
                 textStyle = TextStyle(color = c.text, fontSize = 16.sp, lineHeight = 24.sp), cursorBrush = SolidColor(c.accent),
@@ -267,17 +275,36 @@ private fun Composer(m: Mcos, box: TextFieldValue, change: (TextFieldValue) -> U
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Default.Add, "Add pictures or text files", tint = c.soft) }
                 Spacer(Modifier.weight(1f))
-                val can = m.busy || (m.ready && (box.text.isNotBlank() || m.adding.isNotEmpty()))
-                Box(Modifier.size(40.dp).clip(CircleShape).background(if (can) c.accent else c.bubble).clickable(can) {
-                    if (m.busy) m.stop() else { m.send(box.text); change(TextFieldValue("")) }
+                val some = box.text.isNotBlank() || m.adding.isNotEmpty()
+                val can = some && (m.busy || m.ready)
+                if (m.busy) Box(Modifier.size(40.dp).clip(CircleShape).background(c.accent).clickable { m.stop() }, Alignment.Center) {
+                    Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(c.on).semantics { contentDescription = "Stop" })
+                }
+                if (some || !m.busy) Box(Modifier.padding(start = 8.dp).size(40.dp).clip(CircleShape).background(if (can) c.accent else c.bubble).clickable(can) {
+                    m.send(box.text); change(TextFieldValue(""))
                 }, Alignment.Center) {
-                    if (m.busy) Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(c.on).semantics { contentDescription = "Stop" })
-                    else Icon(Icons.AutoMirrored.Filled.ArrowForward, "Send", Modifier.size(22.dp).rotate(-90f), tint = if (can) c.on else c.soft)
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, "Send", Modifier.size(22.dp).rotate(-90f), tint = if (can) c.on else c.soft)
                 }
             }
         }
         Text(m.home?.let { "Runs on ${it.name}. AI can make mistakes." } ?: "AI can make mistakes.",
             Modifier.fillMaxWidth().padding(vertical = 6.dp), color = c.soft, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center)
+    }
+}
+
+/** What was sent while the AI was still busy. A tap on one takes it back to change it. */
+@Composable
+private fun Waiting(m: Mcos, change: (Int) -> Unit) {
+    if (m.waiting.isEmpty()) return
+    Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
+        m.waiting.forEachIndexed { at, w ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(w.text.ifEmpty { w.files.joinToString { it.name } }, Modifier.weight(1f).clickable(onClickLabel = "Change it") { change(at) }
+                    .padding(horizontal = 10.dp, vertical = 12.dp), color = c.soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = { m.sendNow(at) }, enabled = m.ready) { Text("Send now", fontSize = 14.sp) }
+                IconButton(onClick = { m.waiting.removeAt(at) }) { Icon(Icons.Default.Close, "Don't send it", Modifier.size(18.dp), tint = c.soft) }
+            }
+        }
     }
 }
 
