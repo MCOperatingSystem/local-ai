@@ -24,7 +24,8 @@ What goes to an online AI passes guard.py first: passwords and keys are swapped 
 a small AI on this computer reads what the person wrote.
 
 The safe computer (vm.py) is a virtual machine that can't reach the person's files, so nothing
-the AI does in there is asked about, only making it and copying something out of it."""
+the AI does in there is asked about, only making it and copying something out of it. The same goes for
+machines with a desktop on the network's computers that chip in with compute (machines.py)."""
 
 import datetime
 import fnmatch
@@ -40,7 +41,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import browsers, config, connections, guard, hardware, jobs, knowledge, ollama, overseers, paths, providers, remote, store, vm, web
+from . import browsers, config, connections, guard, hardware, jobs, knowledge, machines, ollama, overseers, paths, providers, remote, store, vm, web
 
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
@@ -151,6 +152,45 @@ SAFE_TOOLS = [
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
 ]
+WHICH = ("string", "The machine's name. Leave it out for the one you used last")
+MACHINE_ACTIONS = ("click", "double_click", "right_click", "move", "drag", "scroll", "type", "keys", "wait")
+
+
+def machine_tools(thousand):
+    """thousand: this AI says where things are from 0 to 1000, not in pixels."""
+    size = "0 to 1000 across and down" if thousand else "in pixels, the screen is 1280 wide and 800 high"
+    return [
+        _tool("machine_new", "Get a whole computer of your own with a screen: a virtual machine with "
+              "Debian Linux and the KDE desktop. Use it to try programs with windows, "
+              "like a person would, and for anything that needs a real desktop. The person can watch it "
+              "live. The first one takes about 10 minutes, later ones less than a minute. If you have one "
+              "already, keep using it.", ["name"],
+              name=("string", "A short name that says what it's for")),
+        _tool("machine_list", "The machines that are there, also from earlier chats, and whether they're on.", []),
+        _tool("machine_command", "Run a bash command in a machine and get its output. sudo works there "
+              "without a password, install with `sudo apt-get install -y ...`. Commands start in "
+              "~/work. To start a program with a window, set background to true, then look at "
+              "the screen. " + LONG, ["command"], command=("string", "The bash command"), machine=WHICH,
+              background=("boolean", "Don't wait for it to end"), minutes=MINUTES),
+        _tool("machine_look", "See a machine's screen now, as a picture.", [], machine=WHICH),
+        _tool("machine_use", "Use a machine's mouse or keyboard once, and see its screen after it. "
+              f"Where: {size}. Click into a box before you type.", ["action"],
+              action=("string", ", ".join(MACHINE_ACTIONS)), machine=WHICH,
+              x=("number", "Where, across"), y=("number", "Where, down"),
+              to_x=("number", "Only for drag: where to"), to_y=("number", "Only for drag: where to"),
+              text=("string", "Only for type: the text"),
+              keys=("string", "Only for keys: like Enter or ctrl+s"),
+              amount=("integer", "Only for scroll: steps, less than 0 is down. For wait: seconds")),
+        _tool("machine_put", "Copy a file or folder from the person's computer into a machine.", ["path"],
+              path=("string", "The file or folder here"), to=("string", "Folder in the machine, normally ~/work"),
+              machine=WHICH),
+        _tool("machine_get", "Copy a file or folder out of a machine to a new folder on the person's "
+              "computer, when they want to keep it.", ["path", "folder"], path=("string", "In the machine, e.g. ~/work/game"),
+              folder=("string", "A folder that doesn't exist yet, e.g. ~/My game"), machine=WHICH),
+        _tool("machine_off", "Switch a machine off when you're done with it: that frees the computer it "
+              "runs on. What's in it stays.", [], machine=WHICH,
+              delete=("boolean", "Delete it with everything in it. Only one you made in this chat")),
+    ]
 
 
 def system_prompt(browser, today=None):
@@ -295,6 +335,10 @@ class Assistant:
         self.guard = guard.Guard()  # the window gives it the chat
         self.messages, self.settled = [], False
         self.safe = not vm.missing_tools()
+        self.machines, self.machine = False, None     # some computer chips in; the one used last
+        self.made = set()           # machines made in this chat
+        self.picture = None         # what the tool that runs now shows the AI
+        self.model = ""
         self.store = store.here()
         self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
@@ -303,7 +347,10 @@ class Assistant:
     def tools(self):
         if self.private:
             return []
-        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else [])
+        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (machine_tools(self.thousand()) if self.machines else [])
+
+    def thousand(self):
+        return not self.company or bool(machines.THOUSAND.search(self.model))
 
     # --- the conversation -------------------------------------------------------------------
 
@@ -318,6 +365,7 @@ class Assistant:
         self.company = connections.company(conn)
         self.status = lambda text: event("status", text)
         self.makers, self.event = overseers.makers(conn, model), event
+        self.model, self.machines = model, not self.private and machines.there()
         if conn["kind"] == "local":
             self.wake(model)
         if self.private:
@@ -327,6 +375,12 @@ class Assistant:
                 raise providers.ProviderError(str(e)) from e
         self.messages = messages
         remind(messages)
+        try:
+            self.steps(conn, model, system, messages, event, ctx, stream)
+        finally:
+            see(messages, 0)          # pictures of screens are only for the answer they were taken for
+
+    def steps(self, conn, model, system, messages, event, ctx, stream):
         same = {}                     # what was done and came out -> how often in this answer
         for _ in range(MAX_STEPS):
             sent = (system, messages)
@@ -343,7 +397,8 @@ class Assistant:
                     raise providers.Cancelled()
                 event("call", call)
                 text, bad = self.run(call["name"], call["args"])
-                did = json.dumps([call["name"], call["args"], text], sort_keys=True, default=str)
+                pic, self.picture = self.picture, None
+                did = json.dumps([call["name"], call["args"], text, hash(pic)], sort_keys=True, default=str)
                 if did not in same and not bad:
                     same.clear()      # something new worked: it's getting on
                 same[did] = same.get(did, 0) + 1
@@ -351,8 +406,9 @@ class Assistant:
                     text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
                              "Do something else, or tell the person what doesn't work.)")
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
-                       "error": bad}
+                       "error": bad, **({"image": pic} if pic else {})}
                 messages.append(res)
+                see(messages, 2 if self.company else 1)
                 event("result", res)
                 if same[did] >= 2 * SAME:
                     raise providers.ProviderError("The AI kept doing the same thing without getting "
@@ -823,6 +879,161 @@ class Assistant:
         vm.copy_out(p)
         return f"Copied to {p}"
 
+    # machines with a desktop, on the network's computers
+
+    def which(self, a, on=True):
+        """The machine the AI means, switched on if it's off."""
+        want = str(a.get("machine") or "").strip().lower()
+        if self.machine is None or want and want not in (self.machine.name.lower(), self.machine.info["id"]):
+            all_ = machines.all_machines()
+            hit = [m for m in all_ if want in (m.name.lower(), m.info["id"])] if want else \
+                [m for m in all_ if m.info["state"] == "on"][-1:]
+            if not hit:
+                raise machines.MachineError("There's no machine called that. machine_list shows them." if want else
+                                            "There's no machine yet. Make one with machine_new.")
+            self.machine = hit[-1]
+        m = self.machine
+        try:
+            state = m.refresh()["state"]
+        except machines.MachineError:
+            self.machine = None
+            raise
+        if on and state != "on":
+            if state == "off":
+                m.do("on")
+            self.wait_machine(m)
+        self.event("machine", (m.info["place"], m.info["id"], m.name))
+        return m
+
+    def wait_machine(self, m):
+        self.event("machine", (m.info["place"], m.info["id"], m.name))
+        if not m.wait_on(self.status, self.cancelled):
+            raise providers.Cancelled()
+
+    def show(self, m, text):
+        self.picture = m.picture()
+        return text + " This is the screen now."
+
+    def do_machine_new(self, a):
+        m = self.machine = machines.new(str(a["name"]), "debian")
+        self.made.add(m.info["id"])
+        self.wait_machine(m)
+        return self.show(m, f"\"{m.name}\" is ready: Debian with KDE, {m.info['cores']} processor cores, on "
+                         f"{m.info['place_name']}. You're the user ai there, password ai.")
+
+    def do_machine_list(self, a):
+        return "\n".join(f"{m.name}: {m.info['system_name']}, on {m.info['place_name']}, {m.info['state']}"
+                         for m in machines.all_machines()) or "None yet."
+
+    def do_machine_command(self, a):
+        command = str(a["command"])
+        if knowledge.loads_wikipedia(command):
+            return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
+        m, most = self.which(a), jobs.limit(a.get("minutes"))
+        code, out, reason = m.run(command, most, self.cancelled, self.tell, a.get("background") is True)
+        if reason == "cancelled":
+            raise providers.Cancelled()
+        if reason:
+            self.event("stuck", jobs.note(reason, most))
+            out += jobs.why(reason, most)
+        if code is None:
+            return f"It's running in the background.\n{self.clip(out)}"
+        return f"exit code {code}\n{self.clip(out)}", code != 0
+
+    def do_machine_look(self, a):
+        return self.show(self.which(a), "")
+
+    def do_machine_use(self, a):
+        act = str(a["action"])
+        if act not in MACHINE_ACTIONS:
+            return f"action is one of: {', '.join(MACHINE_ACTIONS)}.", True
+        m = self.which(a)
+
+        def at(key, size):
+            if a.get(key) is None:
+                raise ValueError(f"{act} needs {key}")
+            v = float(a[key])
+            return min(size - 1, max(0, v * size / 1000)) if self.thousand() else v
+        w, h = m.info.get("width") or 1280, m.info.get("height") or 800
+        amount = int(a.get("amount") or 0)
+        if act == "wait":
+            for _ in range(10 * max(1, min(30, amount))):
+                if self.cancelled():
+                    raise providers.Cancelled()
+                time.sleep(0.1)
+            return self.show(m, "Waited.")
+        if act == "type":
+            what = {"do": "type", "text": str(a.get("text") or "")}
+        elif act == "keys":
+            keys = str(a.get("keys") or a.get("text") or "")
+            plus = keys.strip().endswith("+")            # "ctrl++" is ctrl and the plus key
+            what = {"do": "keys", "keys": [k.strip() for k in keys.split("+") if k.strip()] + ["+"] * plus}
+        else:
+            what = {"do": act if act in ("move", "drag", "scroll") else "click", "x": at("x", w), "y": at("y", h)}
+            if act == "drag":
+                what.update(to_x=at("to_x", w), to_y=at("to_y", h))
+            elif act == "scroll":
+                what["steps"] = amount or -5
+            elif act == "double_click":
+                what["count"] = 2
+            elif act == "right_click":
+                what["button"] = "right"
+        for _ in range(120):
+            try:
+                m.do("use", what)
+                break
+            except machines.MachineError as e:
+                if "person is using" not in str(e):
+                    raise
+                self.status("Waiting: you have this machine's mouse and keyboard")
+                for _ in range(20):
+                    if self.cancelled():
+                        raise providers.Cancelled() from None
+                    time.sleep(0.1)
+                if not m.refresh().get("hands"):
+                    return self.show(m, "Nothing was done: the person used the machine themselves just now, so the "
+                                     "screen may have changed.")
+        else:
+            return "The person is still using this machine. Nothing was done.", True
+        time.sleep(0.8)               # (windows need a moment)
+        return self.show(m, "Done.")
+
+    def do_machine_put(self, a):
+        p = real(a["path"])
+        if not os.path.exists(p):
+            return "There's no such file or folder.", True
+        theirs = browsers.folders()
+        if any(inside(f, p) for f in (*theirs, own_folder())):
+            return "The person's browsers or MCOS AI itself are in there. Copy a smaller folder.", True
+        if no := self.may_read(p, is_folder=os.path.isdir(p)):
+            return no, True
+        m = self.which(a)
+        m.put(p, str(a.get("to") or "~/work"))
+        return f"Copied {shown(p)} to {a.get('to') or '~/work'} in {m.name}."
+
+    def do_machine_get(self, a):
+        p = real(a["folder"])
+        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
+            return "That folder can't be used. Pick another one.", True
+        if os.path.exists(p):
+            return "That folder is already there. Pick a new name.", True
+        m = self.which(a)
+        if not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
+            return NO, True
+        m.get(str(a["path"]), p)
+        return f"Copied to {p}"
+
+    def do_machine_off(self, a):
+        m = self.which(a, on=False)
+        if a.get("delete") is True:
+            if m.info["id"] not in self.made:
+                return "Only machines made in this chat can be deleted. The person can delete others in Server Link.", True
+            m.do("delete")
+            self.machine = None
+            return f"{m.name} is deleted."
+        m.do("off")
+        return f"{m.name} is switching off. What's in it stays."
+
     # the browser beside the chat
 
     def page_now(self, a=None):
@@ -909,6 +1120,13 @@ CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_s
            "browser_type")
 NO = ("The person said no. Don't do it another way; ask them what they'd like. If they ask for it "
       "again, call the tool again: they get a new question.")
+
+
+def see(messages, keep):
+    """Only the newest pictures of a screen stay in the conversation."""
+    pics = [m for m in messages if m.get("image")]
+    for m in pics[:len(pics) - keep]:
+        del m["image"]
 
 
 def clip(text, n=MAX_TEXT):
