@@ -54,6 +54,7 @@ import urllib.parse
 from . import (browsers, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
                office, ollama, overseers, paths, providers, remote, store, vm, web)
 
+SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit"}
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
 MAX_TEXT = 16000
@@ -699,6 +700,12 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         spec = next((t for t in self.tools if t["name"] == name), None)
         if spec is None:
             return f"There is no tool called {name}.", True
+        if self.safe and name in SAME_IN_SAFE and re.match(vm.WORK + r"(/|$)", str(args.get("path") or "").strip()) and \
+                not os.path.isdir(vm.WORK):
+            # (small AIs mix up which computer a file is on: this one doesn't have that folder)
+            if name == "list_folder":
+                return self.run("safe_computer", {"command": "ls -la -- " + shlex.quote(str(args["path"]).strip())})
+            return self.run(SAME_IN_SAFE[name], args)
         missing = [k for k in spec["parameters"]["required"] if args.get(k) in (None, "")
                    and not (name in ("write_file", "edit_file", "artifact_edit", "safe_write", "safe_edit") and args.get(k) == "")]
         if missing:

@@ -144,6 +144,23 @@ class Steps(unittest.TestCase):
             self.assertNotIn("(This ran", a.do_safe_computer({"command": "cd game \\u0026\\u0026 make"})[0])
         self.assertEqual(ran[1], "cd game && make")
 
+    def test_finds_files_of_the_other_computer(self):
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe = True
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", lambda c, *m: (0, "ran " + c)), \
+                mock.patch.object(vm, "read_file", lambda *m: "text"):
+            self.assertIn("ran ls -la -- /home/ai/work/calc", a.run("list_folder", {"path": "/home/ai/work/calc"})[0])
+            self.assertEqual(a.run("read_file", {"path": "/home/ai/work/a.c"}), ("1: text", False))
+
+    def test_changes_what_it_says(self):
+        with mock.patch.object(vm, "copy_in"), mock.patch.object(vm, "exists", lambda p: False), \
+                mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
+            put = ("safe_computer_put", {"path": tempfile.mkdtemp()})
+            _, saw = self.go(put, "I fixed it.", ("safe_write", {"path": "a.c", "content": "x"}),
+                             ("safe_computer", {"command": "make"}), "I fixed it.")
+            self.assertIn("none of your tools", saw[2])
+            self.go(put, "It's in there now.")
+
     def test_goes_on_when_it_says_nothing(self):
         msgs, saw = self.go(("safe_computer", {"command": "ls"}), "", "There's nothing in there.")
         self.assertIn("without saying anything", saw[2])

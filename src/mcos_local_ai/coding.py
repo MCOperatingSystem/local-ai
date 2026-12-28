@@ -228,6 +228,19 @@ def owes(messages):
             "You changed files already. Check them once more, then call ") + send[0]
 
 
+FIXED = re.compile(r"\b(fixed|corrected|repaired|changed|replaced|added)\b", re.I)
+CHANGES = re.compile(r"\b(sed|patch|tee|perl|python3?|git|mv|cp)\b|>")
+
+
+def only_says(messages):
+    """Whether it says it changed something in this answer, although no tool did."""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    calls = [c for m in messages[at:] for c in m.get("calls") or []]
+    return bool(FIXED.search(messages[-1].get("text") or "")) and any(c["name"] == "safe_computer_put" for c in calls) and not any(
+        c["name"] in ("safe_write", "safe_edit", "write_file", "edit_file") or
+        c["name"] in BUILDS and CHANGES.search(re.sub(r"\bcp -\w+ \S+ \S+", "", str(c["args"].get("command")))) for c in calls)
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
@@ -246,6 +259,9 @@ def unfinished(messages):
     if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
         return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "
                 "with your tools. If it really can't be done here, say plainly what doesn't work and why.)")
+    if only_says(messages):
+        return ("(Note from MCOS AI: you say something was changed, but none of your tools changed a file. Change it now with "
+                "safe_edit, run it, and copy it again if the person wanted a copy.)")
     if unbuilt(messages[:-1]):
         return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
                 "tools, and look at what it really prints. Then answer.)")

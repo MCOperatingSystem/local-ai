@@ -81,6 +81,8 @@ try:
     for case in (primes, repair):
         for _ in range(2):              # (it's a very small model)
             try:
+                if vm.running():        # every try starts with an empty one
+                    vm.run("rm -rf ~/work/*")
                 if case():
                     break
             except Exception as e:  # noqa: BLE001
