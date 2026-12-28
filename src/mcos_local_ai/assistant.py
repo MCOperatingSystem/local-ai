@@ -494,6 +494,7 @@ class Assistant(extras.Extras):
                     seen.pop()        # a small AI that sees its own announcement only repeats it
                 sent = (system, seen + nudge)
             msg = self.answer(stream, conn, model, sent, event, ctx)
+            broken = msg.pop("broken", False)
             if not msg["calls"] and self.team and self.team.unfinished(self.me):
                 # its answer would end the work of the others
                 msg = {**{k: v for k, v in msg.items() if k != "raw"},
@@ -501,8 +502,8 @@ class Assistant(extras.Extras):
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
-                more = self.coding and not self.company and ctx and nudges < coding.NUDGES and \
-                    coding.unfinished(messages)
+                more = not self.company and ctx and nudges < coding.NUDGES and (
+                    coding.unreadable(messages) if broken else self.coding and coding.unfinished(messages))
                 if not more:
                     return
                 nudge, nudges = [{"role": "user", "text": more, "files": []}], nudges + 1
@@ -751,7 +752,9 @@ class Assistant(extras.Extras):
             raise providers.Cancelled() from None
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
-            return f"That didn't work: {why or e.__class__.__name__}", True
+            lost = self.safe and not name.startswith("safe_") and any(
+                str(args.get(k) or "").startswith(vm.WORK) and not os.path.exists(args[k]) for k in ("path", "folder"))
+            return f"That didn't work: {why or e.__class__.__name__}" + (coding.THERE if lost else ""), True
         finally:
             self.settled, self.action, self.decided = False, "", {}
             refusal, self.refusal = self.refusal, ""

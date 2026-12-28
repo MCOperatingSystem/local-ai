@@ -186,6 +186,9 @@ ELSEWHERE = ("(This ran in the home folder on the person's computer. If you mean
              "safe_computer: neither one sees the other's files.)")
 
 
+THERE = "\n(That path is in your safe computer. Only the safe_ tools see it, like safe_read, safe_edit or safe_computer with ls.)"
+
+
 def in_safe(messages):
     """Whether the AI works in its safe computer."""
     return any(c["name"].startswith("safe_") for m in messages for c in m.get("calls") or [])
@@ -204,6 +207,14 @@ def unbuilt(messages):
                     FILES.search(str(c["args"].get("path") or "")):
                 return True
     return False
+
+
+def unreadable(messages):
+    """What to tell an own AI whose tool call got lost."""
+    said = (messages[-1].get("text") or "").strip()
+    return ("(Note from MCOS AI: " + (f"after this you wrote a tool call:\n{said[-600:]}\nBut it" if said else "you wrote a tool call, but it") +
+            " couldn't be read, so nothing was done. Do it again now. Use only the tools you have, with exactly their names, "
+            "and write valid JSON: in a text, a new line is \\n and a quotation mark is \\\".)")
 
 
 def unfinished(messages):

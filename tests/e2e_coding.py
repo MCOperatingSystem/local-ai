@@ -41,6 +41,8 @@ def ask(text):
             print("  ->", data["name"], str(data["args"])[:300].replace("\n", "\\n"), flush=True)
         elif kind == "result":
             print("  <-", data["text"][-300:].replace("\n", "\\n"), flush=True)
+        elif kind == "message" and not data["calls"]:
+            print("  says:", data["text"][-200:].strip().replace("\n", "\\n"), flush=True)
     print("\n>", text, flush=True)
     a.ask(connections.LOCAL, MODEL, assistant.system_prompt(False), msgs, show, ctx=16384)
     print(f"  {time.monotonic() - began:.0f} s: {msgs[-1]['text'][:500]}", flush=True)

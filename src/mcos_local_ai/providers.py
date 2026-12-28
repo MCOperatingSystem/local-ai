@@ -733,6 +733,7 @@ def _ollama_answer(body, messages, event, cancelled):
         else:
             raise ollama.OllamaError(why) from e
     text, calls, done, cut = "", [], False, False
+    thought = wrote = 0
     with resp as r:
         for line in r:
             if cancelled():
@@ -742,6 +743,7 @@ def _ollama_answer(body, messages, event, cancelled):
                 raise ollama.OllamaError(d["error"])
             m = d.get("message") or {}
             if m.get("thinking"):
+                thought += len(m["thinking"].encode())
                 event("thinking", m["thinking"])
             if m.get("content"):
                 text += m["content"]
@@ -753,9 +755,12 @@ def _ollama_answer(body, messages, event, cancelled):
                               "name": fn.get("name") or "",
                               "args": a if isinstance(a, dict) else args_of(a)})
             if d.get("done"):
-                done, cut = True, d.get("done_reason") == "length"
+                done, cut, wrote = True, d.get("done_reason") == "length", d.get("eval_count") or 0
                 ratings.note(body["model"], d)
     if not done:
         raise OSError("the answer was cut off")
-    return {"text": text + _cut(cut), "calls": [] if cut else calls}, \
+    # Ollama says nothing about a tool call it can't read (a mistake in its JSON, a tool that isn't there) and
+    # leaves it out. It only shows in how much more was written than arrived.
+    broken = "tools" in body and not calls and not cut and wrote > 20 + (thought + len(text.encode())) / 2
+    return {"text": text + _cut(cut), "calls": [] if cut else calls, **({"broken": True} if broken else {})}, \
         cut and not text.strip() and not calls
