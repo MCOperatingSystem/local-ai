@@ -70,6 +70,9 @@ their text and always need your yes and password.
 - **Scheduled tasks**: "Every morning at 8, …" in any chat. They run while the computer is on, and can't do what needs your yes.
 - **Talking**: dictate, have answers read aloud, or talk back and forth. Speech is turned into text and back on this PC, after
   one download.
+- **Export** (under the answer, or right-click a chat): one file with every step the AI took and the text of every page it
+  opened, to send to someone when something goes wrong. Passwords and keys that are found are taken out; private chats can't be
+  exported. See [`export.py`](src/mcos_local_ai/export.py).
 - Change an earlier message, pin chats, save them as a file, and pick how long the AI thinks.
 
 Long chats with your own AI are summed up by it, so they can go on; the chat you see keeps everything. A private chat has

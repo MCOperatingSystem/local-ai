@@ -60,7 +60,7 @@ class Member:
         self.name, self.conn, self.model, self.brain = name, conn, model, brain
         self.place, self.away = place, away       # away: `place` says where, not the person's switch
         self.inbox, self.asked_by, self.state = [], [], "idle"
-        self.messages = []
+        self.messages, self.doing = [], None      # doing: the tool call it's at
 
     def makers(self):
         """Who may be behind it. Never empty, so that an unknown one counts too."""
@@ -276,6 +276,11 @@ class Team:
         elif kind in ("stuck", "machine"):
             self.event(kind, data)
         elif kind in ("call", "status", "result"):
+            if kind == "call":
+                me.doing = data
+            elif kind == "result" and me.doing:
+                self.lead.brain.log(what="step", who=me.name, name=me.doing["name"], args=me.doing["args"],
+                                    text=data["text"], error=data["error"])
             self.event("team", (me.name, kind, data))
 
 

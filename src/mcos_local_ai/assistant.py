@@ -427,6 +427,9 @@ class Assistant(extras.Extras):
         self.company = connections.company(conn, model)
         self.status = lambda text: event("status", text)
         self.makers, self.event = overseers.makers(conn, model), event
+        if self.person is None:
+            self.log(what="ai", text=f"{model} answers, " + (f"at {self.company}" if self.company else
+                                                             "an own AI") + (", works on its own" if self.auto else ", asks first"))
         self.model, self.machines = model, not self.private and machines.there()
         if conn["kind"] == "local":
             self.wake(model)
@@ -496,7 +499,8 @@ class Assistant(extras.Extras):
                     text += self.team.news(self.me)
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
                        "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
-                       **({} if self.company or call["name"] in PUBLIC else {"home": True})}
+                       **({} if self.company or call["name"] in PUBLIC else {"home": True}),
+                       **({"window": True} if web.through and call["name"] == "open_page" else {})}
                 messages.append(res)
                 see(messages, 2 if self.company else 1)
                 event("result", res)

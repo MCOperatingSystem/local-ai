@@ -174,7 +174,8 @@ def for_disk(chat):
     if not chat.get("secrets"):
         return chat
     return {**chat, "title": shown(chat, mask(chat, chat.get("title") or "", False)),
-            "messages": [_message(m, lambda t: mask(chat, t, False)) for m in chat["messages"]]}
+            "messages": [_message(m, lambda t: mask(chat, t, False)) for m in chat["messages"]],
+            **({"log": _deep(chat["log"], lambda t: mask(chat, t, False))} if chat.get("log") else {})}
 
 
 def restore(chat):
