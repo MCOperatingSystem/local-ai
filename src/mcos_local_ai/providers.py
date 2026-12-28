@@ -18,6 +18,7 @@ import re
 import threading
 import urllib.error
 import urllib.request
+import uuid
 
 from . import chatgpt, config, connections, ollama, ratings
 
@@ -566,7 +567,7 @@ def _chat(conn, model, system, messages, tools, event, cancelled, key, ctx):
     if finish == "length":
         return {"text": text + _cut(True), "calls": []}
     for i, tc in enumerate(calls):
-        tc["id"] = tc.get("id") or f"call_{len(messages)}_{i}"
+        tc["id"] = tc.get("id") or "call_" + uuid.uuid4().hex[:12]
         tc.setdefault("type", "function")
     out = [{"id": tc["id"], "name": tc["function"]["name"],
             "args": args_of(tc["function"]["arguments"])} for tc in calls]
@@ -755,7 +756,7 @@ def _ollama_answer(body, messages, event, cancelled):
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 a = fn.get("arguments")
-                calls.append({"id": f"local_{len(messages)}_{len(calls)}",
+                calls.append({"id": "local_" + uuid.uuid4().hex[:12],
                               "name": fn.get("name") or "",
                               "args": a if isinstance(a, dict) else args_of(a)})
             if d.get("done"):

@@ -522,6 +522,12 @@ class Rest(Case):
         with ai_looks:
             return export.make(chat)
 
+    def test_export_keeps_results_with_their_steps(self):
+        step = lambda x: [{"role": "assistant", "text": "", "calls": [{"id": "local_3_0", "name": "machine_new", "args": {"name": x}}]},  # noqa: E731
+                          {"role": "tool", "id": "local_3_0", "name": "machine_new", "text": f"result {x}"}]
+        text = export.write({"messages": [*step("one"), *step("two")]}, "x")
+        self.assertEqual((text.count("result one"), text.count("result two")), (1, 1))
+
     def test_export_has_every_step_and_page(self):
         c = chats.new("s")
         c.update(title="Tea: which?", messages=[

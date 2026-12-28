@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1867,11 +1868,12 @@ class OwnAi(unittest.TestCase):
 
 
 class ServerLink:
-    """Server Link's service on this computer, with one machine that's made of nothing."""
+    """Server Link's service on this computer, with machines that are made of nothing."""
 
     def __init__(self, folder):
-        self.did, self.m, fake = [], None, self
+        self.did, self.ms, fake = [], {}, self
         self.hands = 0
+        self.code, self.out, self.stays = 0, "one\ntwo\n", False     # how commands end; it never gets ready
 
         class H(http.server.BaseHTTPRequestHandler):
             def answer(self):
@@ -1883,16 +1885,20 @@ class ServerLink:
                 elif path == "/places":
                     out = {"places": [{"device": "pc"}]}
                 elif path == "/machines" and self.command == "POST":
-                    fake.m = {"id": "ab", "place": "pc", "place_name": "Big PC", "name": json.loads(body)["name"], "cores": 4,
+                    mid = "ab" + "xyz"[len(fake.ms) - 1] * bool(fake.ms)
+                    fake.ms[mid] = {"id": mid, "system": json.loads(body)["system"], "made": len(fake.ms), "place": "pc", "place_name": "Big PC", "name": json.loads(body)["name"], "cores": 4,
                               "system_name": json.loads(body)["system"].title(), "state": "making", "note": "Installing", "width": 1280, "height": 800}
+                    fake.at = mid
                     out = fake.m
                 elif path == "/machines":
-                    out = {"machines": [fake.m] if fake.m else []}
-                elif path == "/on/pc/compute/ab":
-                    fake.m["state"] = {"making": "on"}.get(fake.m["state"], fake.m["state"])
+                    out = {"machines": sorted(fake.ms.values(), key=lambda m: m["id"], reverse=True)}
+                elif path.count("/") == 4:
+                    fake.at = path.split("/")[4]
+                    if fake.m["state"] == "making" and not fake.stays:
+                        fake.m["state"] = "on"
                     out = {**fake.m, "hands": False}
                 else:
-                    what = path.rsplit("/", 1)[1]
+                    fake.at, what = path.split("/")[4:6]
                     fake.did.append((what, json.loads(body) if self.command == "POST" else body))
                     if what == "picture":
                         out = b"\x89PNG" + bytes([len(fake.did)])
@@ -1901,12 +1907,14 @@ class ServerLink:
                     elif what == "run":
                         out = {"job": "j", "running": True, "code": None, "out": "one\n", "used": 0}
                     elif what == "job":
-                        out = {"job": "j", "running": False, "code": 0, "out": "one\ntwo\n", "used": 1}
+                        out = {"job": "j", "running": False, "code": fake.code, "out": fake.out, "used": 1}
                     elif what == "use" and fake.hands:
                         fake.hands -= 1
                         status, out = 409, {"error": "A person is using this machine's mouse and keyboard"}
                     elif what in ("on", "off"):
                         fake.m["state"] = {"on": "making"}.get(what, what)
+                    elif what == "delete":
+                        del fake.ms[fake.at]
                 out = out if isinstance(out, bytes) else json.dumps(out).encode()
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(out)))
@@ -1921,6 +1929,10 @@ class ServerLink:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         with open(os.path.join(folder, "compute.json"), "w") as f:
             json.dump({"host": f"127.0.0.1:{self.srv.server_port}", "token": "secret"}, f)
+
+    @property
+    def m(self):
+        return self.ms[self.at]
 
 
 class Machines(Base):
@@ -1943,7 +1955,7 @@ class Machines(Base):
         link = ServerLink(self.folder)
         self.assertTrue(machines.there())
         a.machines = True
-        self.assertEqual(len(self.names(a)), 8)
+        self.assertEqual(len(self.names(a)), 9)
         a.private = True
         self.assertEqual(a.tools, [])
         link.srv.shutdown()
@@ -1997,6 +2009,97 @@ class Machines(Base):
         self.assertIn("Only machines made", other.run("machine_off", {"delete": True})[0])
         self.assertIn("deleted", a.run("machine_off", {"delete": True})[0])
         link.srv.shutdown()
+
+    def chat(self, *messages):
+        a = assistant.Assistant(lambda r: "once")
+        a.machines, a.messages = True, list(messages)
+        return a
+
+    def test_two_with_one_name_arent_mixed_up(self):
+        link = ServerLink(self.folder)
+        for system in ("debian", "cachyos"):            # (from before names were kept apart)
+            machines.new("FirefoxVM", system).refresh()
+        said = [{"role": "user", "text": "x"}, {"role": "tool", "id": "1", "name": "machine_new", "text": "", "machine": "ab", "made": True}]
+        for want in ({}, {"machine": "firefoxvm"}):
+            self.assertEqual(self.chat(*said).which(want).info["system"], "debian")
+            self.assertEqual(self.chat().which({"machine": "firefoxvm"}).info["system"], "cachyos")
+        # the same again is the one that's there; another system gets another name
+        a = self.chat(*said)
+        text = a.run("machine_new", {"name": "firefoxvm", "system": "debian"})[0]
+        self.assertIn("already", text)
+        self.assertEqual(len(link.ms), 2)
+        a.run("machine_new", {"name": "FirefoxVM", "system": "fedora"})
+        self.assertEqual(sorted(m["name"] for m in link.ms.values()), ["FirefoxVM", "FirefoxVM", "FirefoxVM 2"])
+        a.machine = None
+        self.assertEqual(a.which({"machine": "FirefoxVM"}).name, "FirefoxVM 2")
+        # it may delete what it made, also after another question
+        self.assertIn("deleted", self.chat(*said).run("machine_off", {"machine": "ab", "delete": True})[0])
+        self.assertNotIn("ab", link.ms)
+        link.srv.shutdown()
+
+    def test_stopping_doesnt_leave_a_half_made_one(self):
+        link = ServerLink(self.folder)
+        link.stays, stop = True, []
+        a = assistant.Assistant(lambda r: "once", cancelled=lambda: bool(stop))
+        a.machines, a.status = True, stop.append
+        with self.assertRaises(providers.Cancelled):
+            a.run("machine_new", {"name": "x"})
+        self.assertEqual((link.ms, a.machine), ({}, None))
+        link.srv.shutdown()
+
+    def test_what_a_machine_is_said_with_it(self):
+        link = ServerLink(self.folder)
+        a = self.chat()
+        text = a.run("machine_new", {"name": "x", "system": "cachyos"})[0]
+        self.assertIn("Firefox", text)
+        self.assertIn("pacman -S", text)
+        link.code, link.out = 127, "/home/ai/.jobs/1.sh: line 3: wget: command not found"
+        self.assertIn("wget isn't installed on x, which runs Cachyos", a.run("machine_command", {"command": "wget x.org"})[0])
+        link.out = "sudo: apt: command not found"
+        self.assertIn("install programs there with `sudo pacman", a.run("machine_command", {"command": "sudo apt install wget -y"})[0])
+        text = a.run("machine_command", {"command": "wget https://ftp.mozilla.org/firefox-latest.tar.bz2"})[0]
+        self.assertIn("Firefox is already installed", text)
+        link.code, link.out = machines.NOT_THERE, "Programs that are there: Kate"
+        text, bad = a.run("machine_open", {"program": "gimp"})
+        self.assertTrue(bad and "pacman -Ss" in text and "Kate" in text, text)
+        link.code, link.out = 0, "Firefox is open."
+        with mock.patch.object(assistant.time, "sleep"):
+            text, bad = a.run("machine_open", {"program": "firefox"})
+        self.assertTrue(not bad and text.startswith("Firefox is open."), text)
+        self.assertTrue(a.picture)
+        self.assertEqual(machines.tip("x", "debian", "Debian", "i", "make", "error: no"), "")
+        link.srv.shutdown()
+
+    def test_opening_a_program_by_its_name(self):
+        home = tempfile.mkdtemp()
+        apps = os.path.join(home, ".local/share/applications")
+        os.makedirs(apps)
+        os.makedirs(home + "/.jobs")
+        show = os.path.join(home, "show")
+        with open(show, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s|' \"$@\" > {home}/said\nsleep 3\n")
+        os.chmod(show, 0o755)
+        for name, text in {"firefox-esr": f"Name=Firefox ESR\nGenericName=Web Browser\nExec={show} fox %u",
+                           "org.kde.zork": f"Name=Zork\nExec={show} \"a b\" %F --end",
+                           "bad": "Name=Bad Zork\nExec=false"}.items():
+            with open(os.path.join(apps, name + ".desktop"), "w") as f:
+                f.write(f"[Desktop Entry]\nType=Application\n{text}\n")
+
+        def opens(*a):
+            r = subprocess.run(["bash", "-c", machines.opening(*a)], env={**os.environ, "HOME": home}, capture_output=True, text=True)
+            said = None
+            if os.path.exists(home + "/said"):
+                with open(home + "/said") as f:
+                    said = f.read()
+                os.remove(home + "/said")
+            return r.returncode, r.stdout.strip(), said
+        self.assertEqual(opens("Firefox"), (0, "Firefox ESR is open.", "fox|"))
+        self.assertEqual(opens("web browser", "https://x.org"), (0, "Firefox ESR is open.", "fox|https://x.org|"))
+        self.assertEqual(opens("zork", "/a c"), (0, "Zork is open.", "a b|/a c|--end|"))
+        self.assertEqual(opens("bad zork")[0], 1)
+        code, text, _ = opens("no-such-thing")
+        self.assertEqual(code, machines.NOT_THERE)
+        self.assertIn("Zork", text)
 
     def test_pictures_reach_every_kind_of_ai(self):
         call = {"id": "c1", "name": "machine_look", "args": {}}

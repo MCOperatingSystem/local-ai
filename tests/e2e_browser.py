@@ -15,7 +15,7 @@ import urllib.parse
 
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-from mcos_local_ai import mcbrowser, own_browser, web  # noqa: E402
+from mcos_local_ai import assistant, mcbrowser, own_browser, web  # noqa: E402
 
 TOR = os.path.join(tempfile.mkdtemp(), "tor")
 with open(TOR, "w") as f:
@@ -56,6 +56,10 @@ class Site(http.server.BaseHTTPRequestHandler):
             kind, body = "application/zip", "PK"
         elif path == "/engine":
             body = "".join(f"<a href='https://books{i}.example/'>Book shop {i} for {q}</a>" for i in range(3))
+        elif path == "/get":
+            body = "<title>Get</title><a href=/file.zip>Get it</a> <a href='#'>Nothing</a>"
+        elif path == "/file.zip":
+            kind, body, head["Content-Disposition"] = "application/zip", "PK", "attachment"
         elif path == "/ask":
             body = "<title>Ask</title>hi<button onclick='alert(1)'>Ask me</button>"
         else:
@@ -121,6 +125,21 @@ w.close_tab(b.tab)                                    # the person closes it
 assert b.read()["title"] == "Library" and b.tab == first
 b.click(number(b.read(), "Later"))
 assert "page /later" in b.read()["text"]
+
+# a click that downloads something says so, and one that does nothing too
+goes = tempfile.mkdtemp()
+own_browser.downloads = lambda: goes
+w.link.ask("browser.setDownloadBehavior", userContexts=["default"],
+           downloadBehavior={"type": "allowed", "destinationFolder": goes})
+ai = assistant.Assistant(lambda r: "once", b)
+b.open(AT + "/get")
+p = b.read()
+text = ai.run("browser_click", {"number": number(p, "Get it")})[0]
+assert text.startswith("Downloaded: ") and "file.zip" in text and os.listdir(goes) == ["file.zip"], (text, os.listdir(goes))
+b.open(AT + "/later")
+b.open(AT + "/get")
+text = ai.run("browser_click", {"number": number(b.read(), "Get it")})[0]
+assert "Downloaded: " in text, text
 
 # reading: in a tab of its own, without the sign-ins
 web.through = own_browser.fetch

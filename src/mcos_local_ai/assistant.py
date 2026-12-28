@@ -53,7 +53,7 @@ import urllib.parse
 import uuid
 
 from . import (browsers, builds, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               office, ollama, overseers, paths, providers, pull_requests, remote, store, vm, web)
+               office, ollama, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -189,23 +189,31 @@ MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
 MACHINE_ACTIONS = ("click", "double_click", "right_click", "move", "drag", "scroll", "type", "keys", "wait")
 
 
+# what's on every machine from the start (Server Link's vm/worker.py)
+ON_IT = "Firefox, Dolphin (files), Kate (text editor) and Konsole (terminal)"
+INSTALLS = {"debian": "sudo apt-get install -y", "fedora": "sudo dnf install -y", "cachyos": "sudo pacman -S --noconfirm --needed"}
+
+
 def machine_tools(thousand):
     """thousand: this AI says where things are from 0 to 1000, not in pixels."""
     size = "0 to 1000 across and down" if thousand else "in pixels, the screen is 1280 wide and 800 high"
     return [
         _tool("machine_new", "Get a whole computer of your own with a screen: a virtual machine with "
-              "Linux (Debian, Fedora or CachyOS) and the KDE desktop. Use it to try programs with windows, "
-              "like a person would, and for anything that needs a real desktop. The person can watch it "
-              "live. The first one takes about 10 minutes, later ones less than a minute. If you have one "
+              "Linux (Debian, Fedora or CachyOS) and the KDE desktop. Use it when the person asks for a PC, computer, "
+              "machine or VM, to try programs with windows like a person would, and for anything that needs a real "
+              f"desktop. {ON_IT} are already on it. The person can watch it live. The first one takes about 10 minutes, later ones less than a minute. If you have one "
               "already, keep using it.", ["name"],
               name=("string", "A short name that says what it's for"),
               system=("string", ", ".join(MACHINE_SYSTEMS) + ". debian unless the task needs another one")),
         _tool("machine_list", "The machines that are there, also from earlier chats, and whether they're on.", []),
+        _tool("machine_open", "Open a program with a window on a machine's screen, and see the screen. If it isn't "
+              "installed you're told how to get it.", ["program"],
+              program=("string", "Its name, e.g. Firefox"), machine=WHICH,
+              what=("string", "Only to open something in it: a web address, or a file in the machine")),
         _tool("machine_command", "Run a bash command in a machine and get its output. sudo works there "
               "without a password, install with `sudo apt-get install -y ...` (Fedora: "
               "sudo dnf install -y, CachyOS: sudo pacman -S --noconfirm). Commands start in "
-              "~/work. To start a program with a window, set background to true, then look at "
-              "the screen. " + LONG, ["command"], command=("string", "The bash command"), machine=WHICH,
+              "~/work. For programs with a window use machine_open. " + LONG, ["command"], command=("string", "The bash command"), machine=WHICH,
               background=("boolean", "Don't wait for it to end"), minutes=MINUTES),
         _tool("machine_look", "See a machine's screen now, as a picture.", [], machine=WHICH),
         _tool("machine_use", "Use a machine's mouse or keyboard once, and see its screen after it. "
@@ -318,7 +326,8 @@ def remind(messages):
         args = json.dumps(bad["args"], ensure_ascii=False)
         new["note"] = (f"(Note from MCOS AI: {bad['name']} {args[:300]} didn't work earlier, but it may "
                        "work now. If this message asks to do that or to try again, your reply has "
-                       f"to be a new {bad['name']} call, not text. Only then say how it went.)")
+                       f"to be a new {bad['name']} call, not text. Only then say how it went. If it says something "
+                       "else, go by what it says now and don't repeat that call.)")
 
 
 CHECK_AGAIN = 600             # seconds a runner that had the model counts as still having it
@@ -493,7 +502,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             event("message", msg)
             if not msg["calls"]:
                 more = not self.company and ctx and nudges < coding.NUDGES and (
-                    coding.unreadable(messages) if broken else self.coding and coding.unfinished(messages))
+                    coding.unreadable(messages) if broken else
+                    (self.coding or coding.in_machine(messages)) and coding.unfinished(messages))
                 if not more:
                     return
                 if not (msg.get("text") or "").strip():
@@ -523,6 +533,10 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                        "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
                        **({} if self.company or call["name"] in PUBLIC else {"home": True}),
                        **({"window": True} if web.through and call["name"] == "open_page" else {})}
+                if call["name"].startswith("machine_") and self.machine and call["name"] != "machine_list":
+                    res["machine"] = self.machine.info["id"]
+                    if call["name"] == "machine_new" and self.machine.info["id"] in self.made:
+                        res["made"] = True
                 messages.append(res)
                 see(messages, 2 if self.company else 1)
                 event("result", res)
@@ -1230,17 +1244,27 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
 
     # machines with a desktop, on the network's computers
 
+    def used(self):
+        """The ids of the machines this chat worked in, the newest one last. (Every question gets a new
+        Assistant, so that's in the messages.)"""
+        ids = [m["machine"] for m in self.messages if m["role"] == "tool" and m.get("machine")]
+        return list(reversed(dict.fromkeys(reversed(ids)))) + [i for i in self.made if i not in ids]
+
     def which(self, a, on=True):
         """The machine the AI means, switched on if it's off."""
         want = str(a.get("machine") or "").strip().lower()
         if self.machine is None or want and want not in (self.machine.name.lower(), self.machine.info["id"]):
-            all_ = machines.all_machines()
-            hit = [m for m in all_ if want in (m.name.lower(), m.info["id"])] if want else \
-                [m for m in all_ if m.info["state"] == "on"][-1:]
+            all_, used = machines.all_machines(), self.used()
+            # (machine_new may have put a number behind the name the AI gave it)
+            hit = [m for m in all_ if want in (m.name.lower(), m.info["id"]) or m.info["id"] in used and
+                   re.fullmatch(re.escape(want) + r" \d+", m.name.lower())] if want else \
+                [m for m in all_ if m.info["state"] == "on" or m.info["id"] in used]
             if not hit:
                 raise machines.MachineError("There's no machine called that. machine_list shows them." if want else
                                             "There's no machine yet. Make one with machine_new.")
-            self.machine = hit[-1]
+            # several can have one name: this chat's own first, then one that's on, then the newest
+            self.machine = max(hit, key=lambda m: (used.index(m.info["id"]) if m.info["id"] in used else -1,
+                                                   m.info["state"] == "on", m.info.get("made") or 0))
         m = self.machine
         try:
             state = m.refresh()["state"]
@@ -1267,15 +1291,70 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         system = str(a.get("system") or "debian").lower()
         if system not in MACHINE_SYSTEMS:
             return f"system is one of: {', '.join(MACHINE_SYSTEMS)}.", True
-        m = self.machine = machines.new(str(a["name"]), system)
+        name = " ".join(str(a["name"]).split())[:50] or "Machine"
+        try:
+            all_ = machines.all_machines()
+        except machines.MachineError:
+            all_ = []                 # (making one says what's wrong)
+        there = [m for m in all_ if m.name.lower() == name.lower()]
+        used = self.used()            # (not what's in other chats' machines)
+        mine = [m for m in there if m.info["id"] in used and m.info.get("system") == system]
+        if mine:
+            m = self.which({"machine": mine[-1].info["id"]})
+            return self.show(m, f"You have \"{m.name}\" already, so no new one was made. {self.about(m)}")
+        names, n, plain = {m.name.lower() for m in all_}, 2, name
+        while name.lower() in names:  # two with one name can't be told apart
+            name, n = f"{plain} {n}", n + 1
+        m = self.machine = machines.new(name, system)
         self.made.add(m.info["id"])
-        self.wait_machine(m)
-        return self.show(m, f"\"{m.name}\" is ready: {m.info['system_name']} with KDE, {m.info['cores']} processor cores, on "
-                         f"{m.info['place_name']}. You're the user ai there, password ai.")
+        try:
+            self.wait_machine(m)
+        except (providers.Cancelled, machines.MachineError):   # it would go on using the computer, with nothing in it
+            self.made.discard(m.info["id"])
+            self.machine = None
+            try:
+                m.do("delete", timeout=20)
+            except machines.MachineError:
+                pass
+            raise
+        return self.show(m, f"\"{m.name}\" is ready, on {m.info['place_name']}, with {m.info['cores']} processor cores. "
+                         f"You're the user ai there, password ai. {self.about(m)}")
+
+    @staticmethod
+    def about(m):
+        return (f"It runs {m.info['system_name']} with KDE. {ON_IT} are already installed; open them with machine_open. "
+                f"Install other programs with `{Assistant.install(m)} ...`.")
+
+    @staticmethod
+    def install(m):
+        return m.info.get("install") or INSTALLS.get(m.info.get("system"), INSTALLS["debian"])
 
     def do_machine_list(self, a):
         return "\n".join(f"{m.name}: {m.info['system_name']}, on {m.info['place_name']}, {m.info['state']}"
                          for m in machines.all_machines()) or "None yet."
+
+    def do_machine_open(self, a):
+        program = str(a["program"]).strip()
+        if not program:
+            return "Which program?", True
+        m = self.which(a)
+        before = m.picture()
+        code, out, reason = m.run(machines.opening(program, str(a.get("what") or "")), 60, self.cancelled, self.tell)
+        if reason == "cancelled":
+            raise providers.Cancelled()
+        if code == machines.NOT_THERE:
+            return (f"{program} isn't installed on {m.name}. Install it with `{self.install(m)} ...`, then open it. "
+                    f"{machines.SEARCH.get(m.info.get('system'), '')}\n{self.clip(out)}"), True
+        if code or reason:
+            return f"{program} didn't open.\n{self.clip(out)}", True
+        for i in range(30):           # its window takes a moment
+            if self.cancelled():
+                raise providers.Cancelled()
+            time.sleep(0.5)
+            if i > 2 and abs(len(m.picture()) - len(before)) > len(before) / 50:
+                time.sleep(1)
+                return self.show(m, out.strip())
+        return self.show(m, out.strip() + " If you don't see its window yet, use machine_look in a moment.")
 
     def do_machine_command(self, a):
         command = str(a["command"])
@@ -1290,7 +1369,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             out += jobs.why(reason, most)
         if code is None:
             return f"It's running in the background.\n{self.clip(out)}"
-        return f"exit code {code}\n{self.clip(out)}", code != 0
+        tip = machines.tip(m.name, m.info.get("system"), m.info["system_name"], self.install(m), command, out) if code else ""
+        return f"exit code {code}\n{self.clip(out)}{tip}", code != 0
 
     def do_machine_look(self, a):
         return self.show(self.which(a), "")
@@ -1378,7 +1458,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def do_machine_off(self, a):
         m = self.which(a, on=False)
         if a.get("delete") is True:
-            if m.info["id"] not in self.made:
+            if m.info["id"] not in self.made and not any(
+                    x.get("made") and x.get("machine") == m.info["id"] for x in self.messages):
                 return "Only machines made in this chat can be deleted. The person can delete others in Server Link.", True
             m.do("delete")
             self.machine = None
@@ -1436,8 +1517,24 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 f"Click \"{text[:80]}\"?", item["url"],
                 note="This buys or pays for something." if pays else ""), person=pays):
             return NO, True
-        self.browser.click(item["n"])
+        had = self.browser.read(keep=True)
+        got = self.browser.click(item["n"])
+        if got:
+            # (the page stays as it was, and small AIs then click again)
+            return " ".join(self.downloaded(d) for d in got)
+        now = self.browser.read()
+        if all(had[k] == now[k] for k in ("url", "title", "text", "items")):
+            return (f"Clicked \"{text[:80]}\", but nothing changed on the page. Don't click it again: try something "
+                    "else. The numbers are still the same.")
         return self.page_now()
+
+    @staticmethod
+    def downloaded(d):
+        if d["status"] == "canceled":
+            return f"The download of {d['name']} was stopped or didn't work."
+        return ((f"Downloaded: {shown(d['path'])}." if d["path"] else f"The download of {d['name']} began. It goes to "
+                 f"{shown(own_browser.downloads())} and may take a while.") +
+                " That's on the person's computer, not in a machine or the safe computer: copy it there if you need it there.")
 
     def do_browser_type(self, a):
         item, no = self._item(a["number"])

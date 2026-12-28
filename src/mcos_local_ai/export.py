@@ -104,7 +104,7 @@ def _all(x):
 
 def write(chat, title):
     pages, body = [], []
-    rows, results = list(chat.get("log") or []), {m["id"]: m for m in chat["messages"] if m["role"] == "tool"}
+    rows = list(chat.get("log") or [])
 
     def extras(before):
         while rows and rows[0]["at"] <= before:
@@ -118,6 +118,7 @@ def write(chat, title):
         elif m["role"] == "assistant":
             if (m.get("text") or "").strip():
                 body.append(f"## MCOS AI\n\n{m['text'].strip()}")
+            results = _results(chat["messages"], i)
             for c in m.get("calls") or []:
                 body.append(_step(c["name"], c["args"], results.get(c["id"]), pages))
     extras(float("inf"))
@@ -127,6 +128,17 @@ def write(chat, title):
         f"Exported from MCOS AI {paths.version() or '(not installed)'} on {datetime.datetime.now():%Y-%m-%d %H:%M}, with "
         "everything the AI did. Passwords and keys that were found are taken out.",
         f"## Pages it opened\n\n{seen}", *body]) + "\n"
+
+
+def _results(messages, i):
+    """What came out of the tools message i used. Only what's right after it: in older
+    chats, calls further on can have the same id."""
+    out = {}
+    for m in messages[i + 1:]:
+        if m["role"] != "tool":
+            break
+        out.setdefault(m["id"], m)
+    return out
 
 
 def _step(name, args, result, pages, who=""):

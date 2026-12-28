@@ -192,6 +192,33 @@ jobs:
           pip install -q numpy
       - run: python3 tests/e2e_coding.py
 
+  machines:
+    # a real small model is asked for a PC with Firefox open, and gets it from the newest Server Link:
+    # a real Debian machine with KDE
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools, Server Link and KVM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R MCOperatingSystem/Server-Link -p 'server-link_*_all.deb' -D /tmp
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq /tmp/server-link_*_all.deb bubblewrap > /dev/null
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          pip install -q numpy
+      - run: python3 -u tests/e2e_machines.py shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: machine-pictures
+          path: shots
+
   github:
     # reads the real GitHub; a real small model fixes an issue and a failed check from its real safe computer
     if: github.event_name != 'push'

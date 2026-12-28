@@ -288,6 +288,7 @@ STEPS = {"web_search": ("Search the web in the browser", "query"), "open_page": 
          "machine_new": ("Get a machine to work in", "name"),
          "machine_list": ("Look which machines there are", ""),
          "machine_command": ("Run in its machine", "command"),
+         "machine_open": ("Open in its machine", "program"),
          "machine_look": ("Look at its machine's screen", ""),
          "machine_use": ("Use its machine", "action"),
          "machine_put": ("Copy into its machine", "path"),
