@@ -70,7 +70,12 @@ def _keep(what):
 def save(tok):
     """Checks the token with GitHub and keeps it. Returns the account name."""
     answer = {}
-    me = api("/user", tok=tok, headers=answer)
+    try:
+        me = api("/user", tok=tok, headers=answer)
+    except GitHubError as e:
+        if e.code == 401:
+            raise GitHubError("GitHub didn't accept that token. Copy all of it, or make a new one.") from e
+        raise
     login = me.get("login") if isinstance(me, dict) else None
     if not login:
         raise GitHubError("GitHub didn't accept that token.")

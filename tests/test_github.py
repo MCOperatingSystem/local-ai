@@ -79,7 +79,7 @@ class Base(unittest.TestCase):
         with open(os.path.join(folder, name), "w") as f:
             f.write(text)
         self.git("-C", folder, "add", "-A")
-        self.git("-C", folder, "commit", "-qm", "change " + name)
+        self.git("-C", folder, "commit", "-q", "--allow-empty", "-m", "change " + name)
 
     def api(self, path, tok=None, method="GET", body=None, accept="", headers=None, raw=None):
         if method != "GET":
