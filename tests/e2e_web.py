@@ -27,4 +27,7 @@ assert "docs.python.org" in out, out
 page = web.run("open_page", {"url": "https://docs.python.org/3/library/json.html"})
 print(page[:600])
 assert "json.dumps" in page and "<div" not in page, page[:600]
+found = web.search("number of refugees worldwide", un=True)
+print(found)
+assert web.is_un(found[0][1]) and any("un.org" in u for _, u, _ in found), found
 print("web ok")

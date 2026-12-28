@@ -17,7 +17,7 @@ os.environ["MCOS_AI_SKILLS"] = os.path.join(HOME, "skills")
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcos_local_ai import (artifacts, assistant, chats, connections, guard, memory, office, ollama, overseers,  # noqa: E402
-                           projects, schedule, skills, voice)
+                           projects, schedule, skills, voice, web)
 
 MODEL = "hf.co/unsloth/gemma-4-E2B-it-GGUF:Q4_K_M"
 bad = []
@@ -89,5 +89,22 @@ case("schedule", "Every morning at 8, give me a summary of the news about space.
 case("research", "Which countries have the most heat pumps per person, and why?",
      lambda t: "source" in t and any(a["kind"] == "document" and "## Sources" in artifacts.read(a) for a in artifacts.every()),
      research=True)
+# UN documents only when they fit the question
+un, search = [], web.search
+web.search = lambda q, **k: (un.append(bool(k.get("un"))), search(q, **k))[1]
+
+
+def uses_un(text, want):
+    un.clear()
+    ask(text)
+    return bool(un) and any(un) == want
+
+
+for text, want in (("Search the web: how many refugees are there in the world right now?", True),
+                   ("Search the web: how do I get candle wax out of a tablecloth?", False)):
+    if not (uses_un(text, want) or uses_un(text, want)):
+        print("  wrong about UN documents:", text, un)
+        bad.append("un")
+web.search = search
 print("\ndidn't work:", bad or "none")
-assert len(bad) <= 2, bad
+assert len(bad) <= 2 and "un" not in bad, bad

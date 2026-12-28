@@ -85,7 +85,9 @@ MINUTES = ("integer", f"Only for long builds: how long it may take, up to {jobs.
 TOOLS = [
     _tool("web_search", "Search the web in your browser. Returns titles, links and short texts. Use it for "
           "anything that may have changed or that you aren't sure about.", ["query"],
-          query=("string", "What to search for")),
+          query=("string", "What to search for"),
+          un=("boolean", "Also look for United Nations documents. Only for what the UN works on: countries and their "
+              "people, human rights, refugees, health, climate, food, poverty, peace, international law")),
     _tool("open_page", "Read a web page as plain text (a search result or any http(s) link). It "
           "opens in your browser, in a tab without the person's sign-ins.",
           ["url"], url=("string", "The address"),
@@ -262,6 +264,8 @@ question needs no tool, just answer it.
 How to talk: many people here know nothing about computers. Use everyday words and short \
 answers, and say what you did and what they'll see. Keep commands and technical details out of \
 the answer unless they ask or clearly know them. When facts come from the web, link the pages. \
+When a document by the United Nations or its agencies answers the question, use it before other \
+websites; for everything else the UN doesn't matter. \
 Never load anything from wikipedia.org: AI traffic is a burden for Wikipedia. For facts about \
 countries use country_facts.
 
@@ -783,7 +787,7 @@ class Assistant(extras.Extras):
                                        str(a["query"]), re.I):
             return ("The MCOS Store isn't a website, it's an app on this computer. Get an app from it "
                     "with mcos_store_install.\n" + store.listing())
-        res = web.search(str(a["query"]))
+        res = web.search(str(a["query"]), **({"un": True} if a.get("un") is True else {}))
         return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
 
     def do_wikipedia(self, a):

@@ -167,7 +167,38 @@ def any_links(markup, limit=8):
     return out
 
 
-def search(q, get=None):
+# The United Nations and its agencies: their documents come first where they turn up.
+UN = ("un.org", "who.int", "unhcr.org", "unicef.org", "unesco.org", "fao.org", "ilo.org", "undp.org", "unep.org",
+      "wfp.org", "ohchr.org", "unctad.org", "unodc.org", "unwomen.org", "unfpa.org", "unaids.org", "unece.org",
+      "unicri.org", "unhabitat.org", "unfccc.int", "ipcc.ch", "wmo.int", "itu.int", "icj-cij.org", "ifad.org",
+      "iom.int", "reliefweb.int")
+
+
+def is_un(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in UN)
+
+
+def search(q, get=None, un=False):
+    """[(title, url, snippet)]. UN documents among the results come first; un: also looks for some at un.org,
+    for questions they fit."""
+    try:
+        found = _search(q, get)
+    except RuntimeError:
+        if not un:
+            raise
+        found = []
+    if un:
+        try:
+            found = [r for r in _search(q + " site:un.org", get) if is_un(r[1])][:4] + found
+        except RuntimeError:
+            if not found:
+                raise
+    found = list({r[1]: r for r in reversed(found)}.values())[::-1]
+    return sorted(found, key=lambda r: not is_un(r[1]))
+
+
+def _search(q, get=None):
     get = get or _get
     errors = []
     for url, key, post in ENGINES:

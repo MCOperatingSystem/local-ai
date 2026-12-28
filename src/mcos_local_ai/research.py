@@ -62,7 +62,9 @@ class Research:
         todo = _lines(self.tell(
             "You plan web research. Split the question into what has to be found out, and write one web search for "
             f"each: up to {PARTS}, short, different from each other, with the names and years that matter. "
-            "Answer only with a JSON list of the searches.", about), PARTS) or [self.question[:150]]
+            "If the question is about something the United Nations works on (countries and their people, human rights, "
+            "refugees, health, climate, food, poverty, peace, international law), start one or two of them with \"UN: \" to "
+            "look in UN documents; otherwise none. Answer only with a JSON list of the searches.", about), PARTS) or [self.question[:150]]
         for turn in range(ROUNDS):
             self.gather(todo)
             if turn == ROUNDS - 1 or not self.notes:
@@ -85,7 +87,8 @@ class Research:
             self.seen.add(words.lower())
             self.status(f"Research: {words[:70]} ({len(self.sources)} sources so far)")
             try:
-                found = self.search(words)
+                plain = re.sub(r"^UN:\s*", "", words)
+                found = self.search(plain, un=True) if plain != words else self.search(words)
             except Exception:  # noqa: BLE001 — the next search may work
                 continue
             pages, hosts = [], set()
