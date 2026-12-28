@@ -914,6 +914,7 @@ class Worker(QThread):
         if picks and not self.team:
             t = team.Team(self.brain, conn, model, picks, self.mate, self.tell, lambda: self.stopped, self.memory)
             self.team = self.brain.team = t if len(t.members) > 1 else None
+            system += t.about(t.lead) if self.team else ""
         try:
             self.brain.ask(conn, model, system, self.messages, self.event.emit,
                            self.chat.get("ctx") or (
