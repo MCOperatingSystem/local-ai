@@ -37,6 +37,7 @@ class Site(http.server.BaseHTTPRequestHandler):
                     "<input name=q></label></form><a href=/new target=_blank>New books</a>"
                     "<a href=/later onclick='setTimeout(()=>location=\"/later\",100);return false'>Later</a>")
         elif path == "/find":
+            time.sleep(3)                               # (the old page is still there until then)
             body = f"<title>Found</title>You looked for {urllib.parse.parse_qs(q)['q'][0]}. We have it."
         elif path == "/new":
             body = "<title>New</title>Three new books. <a href=/>Back</a>"

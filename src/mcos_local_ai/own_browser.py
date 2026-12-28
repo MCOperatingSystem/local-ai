@@ -104,6 +104,12 @@ TYPE_JS = GLOW + r"""(function(id, text, send) {
   return true; })(%d, %s, %s)"""
 
 
+# a page that's about to be left still says it's complete until the next one answers
+LEAVES_JS = "addEventListener('beforeunload', function() { window.__mcosLeaves = true; }, {once: true}); true"
+LEAVING = 8                   # seconds a website gets to answer after a click
+READY_JS = "document.readyState == 'complete' && (window.__mcosLeaves ? 'leaving' : 'ready')"
+
+
 # --- talking with the browser ----------------------------------------------------------------------------
 
 class Closed(RuntimeError):
@@ -530,9 +536,11 @@ class Browser:
         """Waits until the page stopped loading."""
         time.sleep(least)
         end = time.monotonic() + most
+        leave = time.monotonic() + LEAVING
         while time.monotonic() < end:
             try:
-                if self._js("document.readyState") == "complete":
+                state = self._js(READY_JS)
+                if state == "ready" or state == "leaving" and time.monotonic() > leave:      # (a download doesn't leave)
                     break
             except (Closed, TimeoutError):
                 raise
@@ -566,6 +574,7 @@ class Browser:
         w.show(tab)
         with w.lock:
             before = set(w.tabs)
+        self._js(LEAVES_JS)
         if not self._js(code):
             raise RuntimeError(problem)
         self._settle(least)

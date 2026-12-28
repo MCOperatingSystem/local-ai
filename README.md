@@ -189,6 +189,14 @@ Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. The 
 and MCOS AI installs what's missing. Fast with KVM. Compilers are installed in it the first time it's used.
 What makes the AI good at programming is in `coding.py`.
 
+## Compiling on your other computers
+
+With Server Link installed, the AI and all agents of a team compile on the computers that chip in with compute
+(`build_project`, [`builds.py`](src/mcos_local_ai/builds.py)): Minecraft mods, Android, Windows, Linux packages, web, games,
+microcontrollers and more, many builds at once. Only what changed is compiled again. Apps for Mac and iPhone are built only when
+you ask for them: on a Mac that chips in, otherwise on GitHub's Macs with your GitHub sign-in (it asks first; the branch it
+uses is deleted afterwards). Nobody has tested the Mac part on a real Mac, and iPhone apps come out unsigned.
+
 ## Machines with a screen
 
 With [Server Link](https://github.com/MCOperatingSystem/Server-Link) installed, agents can get whole computers

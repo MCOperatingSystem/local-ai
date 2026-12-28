@@ -21,8 +21,8 @@ ABOUT = re.compile(
     re.I | re.S)
 FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go|rb|php|lua|sh|swift|gradle|toml|"
                    r"html|css|sql|gd|glsl)$", re.I)
-BUILDS = ("safe_computer", "machine_command", "run_command")
-TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command",
+BUILDS = ("safe_computer", "build_project", "machine_command", "run_command")
+TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command", "build_project",
          "github_clone", "github_pull_request")
 GITHUB = r"git|\bpr\b|pull|issue|merg|review|comment|releas|repo|check|\bci\b|branch|draft|label"
 # An own AI's memory is small, and the description of every tool takes a part of it. These stay out of a

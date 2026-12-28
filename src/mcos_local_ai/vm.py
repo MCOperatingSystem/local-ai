@@ -476,12 +476,12 @@ def exists(path):
 MADE = ("node_modules", "__pycache__", ".gradle", ".venv", "venv")
 
 
-def copy_in(path, skip=MADE):
-    """Copies a file or folder of this computer into the work folder, without what a build makes again."""
+def copy_in(path, skip=MADE, into="."):
+    """Copies a file or folder of this computer into the work folder (or a folder in it), without what a build makes again."""
     ssh = " ".join(_q(a) for a in ssh_cmd())
     r = subprocess.run(["bash", "-c", "set -o pipefail; tar " + " ".join(f"--exclude={s}" for s in skip)
                         + f" -C {_q(os.path.dirname(path))} -cf - -- {_q(os.path.basename(path))} | "
-                        f"{ssh} {_q(f'tar -C {WORK} -xf - --no-same-owner')}"],
+                        f"{ssh} {_q(f'tar -C {WORK}/{into} -xf - --no-same-owner')}"],
                        capture_output=True, text=True, timeout=1800)
     if r.returncode:
         raise VmError("Copying failed: " + r.stderr.strip()[-500:])
@@ -499,7 +499,7 @@ def _q(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def copy_out(dest, path="."):
+def copy_out(dest, path=".", skip=()):
     """Copies the AI's work folder, or a file or folder in it, to the folder dest on this computer."""
     path = inside(path)
     if path != ".":
@@ -512,7 +512,7 @@ def copy_out(dest, path="."):
         source, what = WORK, "."
     os.makedirs(dest, exist_ok=True)
     ssh = " ".join(_q(a) for a in ssh_cmd()[:-1])
-    r = subprocess.run(["bash", "-c", f"set -o pipefail; {ssh} {USER}@127.0.0.1 {_q(f'cd {WORK} && tar -C {_q(source)} -cf - -- {_q(what)}')} | "
+    r = subprocess.run(["bash", "-c", f"set -o pipefail; {ssh} {USER}@127.0.0.1 {_q(f'cd {WORK} && tar {' '.join('--exclude=' + _q(s) for s in skip)} -C {_q(source)} -cf - -- {_q(what)}')} | "
                         f"tar -C {_q(dest)} -xf - --no-same-owner"],
                        capture_output=True, text=True, timeout=600)
     if r.returncode:

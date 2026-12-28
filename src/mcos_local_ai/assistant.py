@@ -52,8 +52,8 @@ import time
 import urllib.parse
 import uuid
 
-from . import (browsers, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               office, ollama, overseers, paths, providers, remote, store, vm, web)
+from . import (browsers, builds, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
+               office, ollama, overseers, paths, providers, pull_requests, remote, store, vm, web)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -183,6 +183,7 @@ SAFE_TOOLS = [
                   "bring it up to date after more changes"),
           path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
 ]
+BUILD_TOOL = builds.tool(_tool)
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
 MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
 MACHINE_ACTIONS = ("click", "double_click", "right_click", "move", "drag", "scroll", "type", "keys", "wait")
@@ -364,7 +365,7 @@ def host(url):
     return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
 
 
-class Assistant(extras.Extras, github_tools.GitHubTools):
+class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
     window's side. browser: own_browser.Browser or None."""
 
@@ -387,6 +388,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         self.messages, self.settled = [], False
         self.safe = vm.possible()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
+        self.builds = ""            # who compiles: "network", or only GitHub's Macs ("github")
         self.copied = {}            # folders it copied out of the safe computer: what was in them then
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
@@ -403,7 +405,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
     def tools(self):
         if self.private:
             return []
-        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
         if self.team:
             tools = self.team.only(self.me, tools)
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
@@ -437,6 +439,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
             self.log(what="ai", text=f"{model} answers, " + (f"at {self.company}" if self.company else
                                                              "an own AI") + (", works on its own" if self.auto else ", asks first"))
         self.model, self.machines = model, not self.private and machines.there()
+        self.builds = "" if self.private else "network" if builds.ready() else "github" if pull_requests.ready() else ""
         if conn["kind"] == "local":
             self.wake(model)
         if self.private:
