@@ -253,14 +253,18 @@ PATH = re.compile(r"(?<![\w/.:])[~/][^\s\"'`,;:!?*)]+")
 PUT = re.compile(r"\b(copied|saved|created|written|placed|put)\b", re.I)
 
 
+WANTED = re.compile(r"\b(?:copy|save|put|write|export)\b[^.\n]*?\b(?:to|in|into|as|at)\s+[`\"']?$", re.I)
+
+
 def not_there(messages):
-    """A place the person named and it says it put something, although nothing is there."""
+    """A place where the person wanted something, or where it says it put something, although nothing is there."""
     said = messages[-1].get("text") or ""
     asked = next((m.get("text") or "" for m in reversed(messages) if m["role"] == "user"), "")
-    if PUT.search(said):
-        for p in dict.fromkeys(p.rstrip("./") for p in PATH.findall(asked)):
-            if p.count("/") > 1 and p in said and not os.path.exists(os.path.expanduser(p)):
-                return p
+    for m in PATH.finditer(asked):
+        p = m[0].rstrip("./")
+        if p.count("/") > 1 and not os.path.exists(os.path.expanduser(p)) and (
+                WANTED.search(asked[:m.start()]) or p in said and PUT.search(said)):
+            return p
     return None
 
 

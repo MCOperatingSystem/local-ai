@@ -179,6 +179,8 @@ class Steps(unittest.TestCase):
         d = tempfile.mkdtemp()
         chat = [said(f"Fix {d}, then copy it to {d}/new."), {"role": "assistant", "text": f"I copied it to `{d}/new`.", "calls": []}]
         self.assertIn(f"nothing at {d}/new.", coding.unfinished(chat))
+        self.assertIn(f"nothing at {d}/new.", coding.unfinished([chat[0], {**chat[1], "text": "It's done."}]))
+        self.assertIsNone(coding.unfinished([said(f"What was in {d}/new?"), {**chat[1], "text": "I don't know."}]))
         os.mkdir(d + "/new")
         self.assertIsNone(coding.unfinished(chat))
 
