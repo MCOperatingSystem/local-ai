@@ -522,10 +522,16 @@ class Rest(Case):
         title, text, checked = self.exported(chats.load(c["id"]))
         self.assertTrue(checked)
         for x in ("Green tea ``` is", "````", "1. https://tea.org/?token=(hidden) (in the background",
-                  "2. https://shop.org/ (in the browser beside", "3. https://leaf.org (for research", "Dried leaves",
+                  "2. https://shop.org/ (in the visible browser", "3. https://leaf.org (for research", "Dried leaves",
                   "Buy it", "number: 4", "E42", "## MCOS AI\n\nGreen."):
             self.assertIn(x, text)
         self.assertNotIn("abc123xyz", text)
+        for m in c["messages"] + c["log"]:         # (since the AI has its own window for this)
+            m["window"] = True
+        chats.save(c)
+        text = self.exported(chats.load(c["id"]))[1]
+        self.assertIn("(in the AI's browser window", text)
+        self.assertNotIn("in the background", text)
         self.assertEqual(export.file_name(title), "MCOS AI - Tea which.md")
         export.forget_after(c, 5)
         self.assertEqual([r["what"] for r in c["log"]], ["page"])

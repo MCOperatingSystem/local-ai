@@ -19,6 +19,9 @@ Requires:       tar
 Requires:       zstd
 Requires:       python3-cryptography
 Requires:       python3-numpy
+# the AI's own MC-Browser, which it copies or downloads
+Requires:       gtk3
+Requires:       alsa-lib
 Recommends:     python3-pyqt6-webengine
 Recommends:     poppler-utils
 # talking, and saying that a scheduled task is done
