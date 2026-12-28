@@ -14,6 +14,7 @@ import shlex
 import shutil
 import tempfile
 import textwrap
+import threading
 import time
 
 from . import github, github_view, machines, pull_requests, vm
@@ -21,6 +22,7 @@ from . import github, github_view, machines, pull_requests, vm
 BY = "MCOS AI"
 TARGETS = ("linux", "windows", "android", "web", "linux-arm64", "device", "mac", "ios")
 APPLE = ("mac", "ios")
+PUTTING = threading.Lock()     # agents of a team may build the same project at the same time
 OLD = ("Server Link on this computer is too old for this. The person can update it in the MCOS Store. Until then build in "
        "the safe computer.")
 RULE = """
@@ -303,8 +305,9 @@ class BuildTools:
         with tempfile.TemporaryDirectory() as tmp:
             to = os.path.join(tmp, name)
             shutil.copytree(out, to, symlinks=True)
-            vm.run(f"mkdir -p {vm.WORK}/built && rm -rf -- {vm.WORK}/built/{shlex.quote(name)}", 60)
-            vm.copy_in(to, skip=(), into="built")
+            with PUTTING:
+                vm.run(f"mkdir -p {vm.WORK}/built && rm -rf -- {vm.WORK}/built/{shlex.quote(name)}", 60)
+                vm.copy_in(to, skip=(), into="built")
         return f"{text} The files are in {vm.WORK}/built/{name} in the safe computer:\n{listed}"
 
     def build_on_github(self, folder, here, target, command, safe):

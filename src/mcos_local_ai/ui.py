@@ -19,9 +19,9 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, chatgpt, chats, coding, config, connections, export, github_page, guard,
-               hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, projects, providers, ratings,
-               remote, schedule, support, team, vm, voice, web)
+from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, coding, config, connections, crew, export,
+               github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
+               projects, providers, ratings, remote, schedule, strengths, support, team, vm, voice, web)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -278,6 +278,8 @@ STEPS = {"web_search": ("Search the web in the browser", "query"), "open_page": 
          "build_project": ("Compile on the network's computers", "path"),
          "team_send": ("Write to its teammate", "to"),
          "team_wait": ("Wait for its teammates", ""),
+         "agents_start": ("Start agents", "task"),
+         "share_out": ("Share out the work", "shared"),
          "github_clone": ("Copy a project from GitHub", "repo"),
          "github_pull_request": ("Open a pull request on GitHub", "title"),
          "github_read": ("Read on GitHub", "what"),
@@ -607,8 +609,25 @@ class Composer(QFrame):
 
     def fill_team(self):
         self.mates.clear()
+        self.mates.setToolTipsVisible(True)
+        chat = self.win.chat
+        a = self.mates.addAction("A manager that hands out the work", lambda: self.win.set_manager(not chat.get("manager")))
+        a.setToolTip("One AI splits what you ask into tasks and starts as many agents as it takes, each with the AI that's "
+                     "best at it. They work together on this PC and on every PC that shares its AI")
+        a.setCheckable(True)
+        a.setChecked(bool(chat.get("manager")))
+        self.mates.addSeparator()
+        if chat.get("manager"):
+            online = connections.saved()
+            if online:
+                self.mates.addAction("It may also use").setEnabled(False)
+            for c in online:
+                a = self.mates.addAction(c.get("name") or "Online AI", lambda c=c["id"]: self.win.flip_online(c))
+                a.setCheckable(True)
+                a.setChecked(c["id"] not in (chat.get("without") or []))
+            return
         self.mates.addAction("Work together on this chat").setEnabled(False)
-        have, menus = self.win.chat.get("team") or [], {}
+        have, menus = chat.get("team") or [], {}
         for pick, group, name in team.options():
             if self.win.choice and pick[:2] == list(self.win.choice) and pick[2] in (
                     "", "here" if not remote.active() else None):
@@ -706,7 +725,7 @@ class Composer(QFrame):
         self.mode.setText("Asks first ▾" if not self.win.auto else "Full autonomy ▾"
                           if team.full() and self.win.own_ai() else "On its own ▾" if self.width() < 520 else "Works on its own ▾")
         n = len((self.win.chat or {}).get("team") or [])
-        self.team.setText(f"Team of {n + 1} ▾" if n else "Team ▾")
+        self.team.setText("Manager ▾" if (self.win.chat or {}).get("manager") else f"Team of {n + 1} ▾" if n else "Team ▾")
         self.mic.setText("■ Done" if self.win.talking.state == "listening" and not self.win.talking.free else "🎙")
         for w in (self.plus, self.mode, self.team, self.model):
             w.setVisible(not self.win.private())      # a private chat only talks
@@ -887,16 +906,22 @@ class Worker(QThread):
     def ask(self, conn, model):
         local = conn["kind"] == "local"
         picks = [] if self.brain.private else self.chat.get("team") or []
-        self.team, system = None, self.chat["system"]
-        self.brain.team = None
-        if picks:
+        self.team = self.brain.team = None
+        system, stream = self.chat["system"], providers.stream
+        if self.chat.get("manager") and not self.brain.private:
+            t = crew.Crew(self.brain, conn, model, self.chat, self.mate, self.tell, lambda: self.stopped)
+            self.team = t
+            system, stream = system + t.about(t.lead), t.stream(t.lead)
+        else:
+            ollama.stop_crew()            # (its memory is needed again)
+        if picks and not self.team:
             t = team.Team(self.brain, conn, model, picks, self.mate, self.tell, lambda: self.stopped, self.memory)
             self.team = self.brain.team = t if len(t.members) > 1 else None
             system += t.about(t.lead) if self.team else ""
         try:
             self.brain.ask(conn, model, system, self.messages, self.event.emit,
                            self.chat.get("ctx") or (
-                               connections.model_context(model) if local else None))
+                               connections.model_context(model) if local else None), stream)
         finally:
             if self.team:
                 self.team.close()
@@ -1640,7 +1665,8 @@ class Window(QMainWindow):
             if self.choice[0] != "local":
                 out += [overseers.makers(connections.LOCAL, m)
                         for m, _, _ in connections.local_models()[:1]]
-        out += team.watched((self.chat or {}).get("team") or [])
+        chat = self.chat or {}
+        out += team.watched(crew.pool(chat) if chat.get("manager") else chat.get("team") or [])
         return out
 
     def keep_overseers(self):
@@ -1722,6 +1748,33 @@ class Window(QMainWindow):
         if self.chat["messages"] and not self.worker:
             self.save_chat()
         self.refresh()
+        self.keep_ready()
+
+    def set_manager(self, on):
+        """Has an AI manage agents in this chat and in new ones. In general that's Gemma; they can pick
+        another one below."""
+        self.chat["manager"] = on
+        config.update(manager=on)
+        self.choose_manager()
+        if self.chat["messages"] and not self.worker:
+            self.save_chat()
+        self.refresh()
+        self.keep_ready()
+
+    def choose_manager(self):
+        """Gemma answers in a chat with a manager, and in the others who answered before."""
+        if self.managed:
+            self.choice, self.managed = self.managed, None
+        gemma = crew.manager() if self.chat.get("manager") and self.choice else None
+        if gemma and not (self.choice[0] == "local" and "Google" in overseers.makers(connections.LOCAL, self.choice[1])):
+            self.managed, self.choice = self.choice, ("local", gemma)
+
+    managed = None                        # which AI answered before there was a manager
+
+    def flip_online(self, cid):
+        """Whether the manager may use this company's AIs in this chat."""
+        without = self.chat.get("without") or []
+        self.chat["without"] = [c for c in without if c != cid] if cid in without else without + [cid]
         self.keep_ready()
 
     def private(self):
@@ -1907,6 +1960,9 @@ class Window(QMainWindow):
 
     def start_chat(self, chat):
         self.chat, self.allowed, self.memory = chat, set(), {}
+        if "manager" not in chat and not chat["messages"] and not chat.get("vault"):
+            chat["manager"] = config.load().get("manager") is True
+        self.choose_manager()
         self.drop_waiting()
         self.talking.end()
         self.said = ""
@@ -2029,43 +2085,76 @@ class Window(QMainWindow):
         self.worker.start()
         self.refresh()
         self.fill_chats()
+        if self.chat.get("manager"):
+            self.gemma_tip()
         self.coder_tip()
 
+    def gemma_tip(self):
+        """There's a manager but no Gemma: one that runs well can be downloaded for it."""
+        chat = self.chat
+        if self.setup.job or crew.manager() or self.offered is chat or config.load().get("no_gemma"):
+            return
+        self.offered = chat
+
+        def find(w):
+            specs = hardware.detect(paths.root())
+            models = [m for m in catalog.load() if m.get("maker") == "Google"]
+            return specs, picker.recommend(models, specs, "chat", "smart", localai.CTX, want=1)[0]
+
+        def show(found):
+            if found[1] and self.chat is chat:
+                c = found[1][0]
+                self.offer(f"Gemma is the best manager for this. One that runs well on {place()} is there to download.",
+                           f"Download it ({c.size / hardware.GB:.0f} GB)", lambda: self.setup.start(c, then=lambda p: (
+                               self.model_ready(p), self.pick_model("local", p["ollama_name"]))),
+                           lambda: config.update(no_gemma=True))
+        background(find, show, failed=lambda e: None)
+
+    offered = None
+
+    def offer(self, text, yes, do, no):
+        """A card in the chat with one suggestion."""
+        f, lay = box("card")
+        lay.addWidget(lab(text))
+
+        def close(then):
+            f.hide()
+            f.deleteLater()
+            then()
+        lay.addLayout(row(btn(yes, lambda: close(do), "main"), btn("No thanks", lambda: close(no), "line")))
+        self.talk.add(f)
+
     def coder_tip(self):
-        """In a chat about code: one line when an own AI that's clearly better at it would run well."""
+        """In a chat about code: one line when an own AI that's clearly better at it would run well. The chat
+        stays with the AI they talk to, which has the other one write the code."""
         chat = self.chat
         if self.private() or self.choice[0] != "local" or self.setup.job or self.tipped is chat or \
                 not coding.about(chat["messages"]):
             return
-        self.tipped, model = chat, self.choice[1]
+        self.tipped, model, boss = chat, self.choice[1], bool(chat.get("manager"))
+        if boss:                          # (it isn't the manager who writes the code)
+            model = max((n for n, _, _ in connections.local_models()), key=lambda n: strengths.own(n, "code"), default=model)
 
         def show(found):
-            if not found or self.chat is not chat or self.choice != ("local", model) or \
+            if not found or self.chat is not chat or not boss and self.choice != ("local", model) or \
                     found[1].model["id"] in (config.load().get("no_coder") or []):
                 return
             specs, c = found
             name = c.model.get("ollama") or c.resolved.ollama_name
             here = any(n == name for n, _, _ in connections.local_models())
-            f, lay = box("card")
-            lay.addWidget(lab(f"{'You have' if here else 'There is'} an AI that's better at code and runs well on "
-                              f"{place()}."))
-
-            def close():
-                f.hide()
-                f.deleteLater()
 
             def get():
-                close()
+                def ready(p=None):
+                    if p:
+                        self.model_ready(p)
+                    if self.chat is chat and not chat.get("manager"):
+                        self.set_manager(True)
                 if here:
-                    return self.pick_model("local", name)
-                self.setup.start(c, then=lambda p: (self.model_ready(p), self.pick_model("local", p["ollama_name"])))
-
-            def no():
-                close()
-                config.update(no_coder=[*(config.load().get("no_coder") or []), c.model["id"]])
-            lay.addLayout(row(btn("Use it" if here else f"Download it ({c.size / hardware.GB:.0f} GB)", get, "main"),
-                              btn("No thanks", no, "line")))
-            self.talk.add(f)
+                    return ready()
+                self.setup.start(c, then=ready)
+            self.offer(f"{'You have' if here else 'There is'} an AI that's better at code and runs well on {place()}. "
+                       "The one you talk to can have it write the code.", "Do that" if here else f"Download it ({c.size / hardware.GB:.0f} GB)", get, lambda: config.update(
+                           no_coder=[*(config.load().get("no_coder") or []), c.model["id"]]))
         background(lambda w: coding.better(model), show, failed=lambda e: None)
 
     tipped = None
@@ -2135,6 +2224,8 @@ class Window(QMainWindow):
                                   "Click or type in it to take over"))
         elif kind == "team":
             self.on_team(*data)
+        elif kind == "crew":
+            self.on_crew(*data)
         elif kind == "artifact":
             self.show_artifact(data)
             self.talk.add_made(data)
@@ -2203,6 +2294,42 @@ class Window(QMainWindow):
             ok, text = data
             step.finish(ok, guard.shown(self.chat, text))
             del self.mates[name]
+
+    def on_crew(self, group, what, data):
+        """What a manager's agents do: one line for each group, with everything inside."""
+        key = ("crew", group)
+        step = self.mates.get(key)
+        if what == "start":
+            name, ai, task = data
+            step = self.mates[key] = self.talk.add(Step(name, " ".join(task.split())[:70], f"{ai}\n\n{task}\n"))
+            step.plain, step.parts, step.ready = step.title, 0, 0
+            return
+        if step is None:
+            return
+        hide = lambda t: guard.shown(self.chat, t)  # noqa: E731
+        if what == "parts":
+            step.parts += data[0]
+            step.add("\n\nShared out:\n" + "\n".join(f"{i}. {hide(p)}" for i, p in enumerate(data[1], 1)))
+        elif what == "part":
+            who, ok, text = data
+            step.ready += 1
+            step.add(f"\n\n{'✓' if ok else '✕'} {who}: {hide(text)}")
+        elif what == "note":
+            step.add(f"\n\n{hide(data)}")
+        elif what == "call":
+            who, call = data
+            title, arg = STEPS.get(call["name"], (call["name"], ""))
+            about = " ".join(str(call["args"].get(arg, "")).split())[:100] if arg else ""
+            step.add(hide(f"\n• {who}: {title}{': ' + about if about else ''}"))
+        elif what == "done":
+            ok, text = data
+            step.finish(ok, hide(text))
+            del self.mates[key]
+            return
+        step.details = step.details[-60000:]      # (hundreds of agents write a lot)
+        if step.parts:
+            step.title = f"{step.plain} · {step.ready} of {step.parts} parts done"
+        step._label()
 
     def on_ask(self, req):
         w = self.worker

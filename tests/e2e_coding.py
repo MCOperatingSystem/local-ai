@@ -41,6 +41,8 @@ def ask(text):
             print("  ->", data["name"], str(data["args"])[:300].replace("\n", "\\n"), flush=True)
         elif kind == "result":
             print("  <-", data["text"][-300:].replace("\n", "\\n"), flush=True)
+        elif kind == "message" and not data["calls"]:
+            print("  says:", data["text"][-200:].strip().replace("\n", "\\n"), flush=True)
     print("\n>", text, flush=True)
     a.ask(connections.LOCAL, MODEL, assistant.system_prompt(False), msgs, show, ctx=16384)
     print(f"  {time.monotonic() - began:.0f} s: {msgs[-1]['text'][:500]}", flush=True)
@@ -81,6 +83,8 @@ try:
     for case in (primes, repair):
         for _ in range(2):              # (it's a very small model)
             try:
+                if vm.running():        # every try starts with an empty one
+                    vm.run("rm -rf ~/work/*")
                 if case():
                     break
             except Exception as e:  # noqa: BLE001

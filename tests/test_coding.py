@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-from mcos_local_ai import assistant, catalog, coding, connections, hardware, ollama, picker, ratings, vm  # noqa: E402
+from mcos_local_ai import assistant, catalog, coding, connections, hardware, ollama, picker, providers, ratings, vm  # noqa: E402
 
 GB = hardware.GB
 QWEN = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M"
@@ -102,10 +102,11 @@ class Steps(unittest.TestCase):
     """A made-up AI and safe computer."""
 
     def go(self, *answers, run=lambda c, *more: (0, "fine")):
-        msgs, saw, answers = [said("compile it")], [], list(answers)
+        msgs, saw, answers, self.before = [said("compile it")], [], list(answers), []
 
         def stream(conn, model, system, messages, tools, event, cancelled, ctx):
             saw.append(messages[-1]["text"])
+            self.before.append(messages[-2] if len(messages) > 1 else None)
             a = answers.pop(0)
             return {"role": "assistant", "text": a if isinstance(a, str) else "",
                     "calls": [] if isinstance(a, str) else [{"id": str(len(saw)), "name": a[0], "args": a[1]}]}
@@ -127,6 +128,10 @@ class Steps(unittest.TestCase):
         self.assertFalse(any("Note from MCOS AI" in m["text"] for m in msgs))     # not in the chat
         self.assertEqual(msgs[-1]["text"], "It builds now.")
 
+    def test_two_things_in_turns_are_getting_nowhere_too(self):
+        with self.assertRaisesRegex(assistant.providers.ProviderError, "without getting any further"):
+            self.go(*[("safe_computer", {"command": c}) for _ in range(9) for c in ("one", "two")])
+
     def test_does_what_it_says_but_not_forever(self):
         _, saw = self.go(*["Now I will compile the program."] * (1 + coding.NUDGES))
         self.assertIn("Do it now", saw[1])
@@ -137,17 +142,101 @@ class Steps(unittest.TestCase):
     def test_knows_where_its_project_is(self):
         ran = []
         a = assistant.Assistant(lambda r: None, auto=True)
-        a.safe, a.copied = True, "game"
+        a.safe, a.at_work = True, "game"
         with mock.patch.object(a, "start_safe", lambda: None), \
                 mock.patch.object(vm, "run", lambda c, *m: (ran.append(c), (1, "no file"))[1]):
             self.assertIn("cd /home/ai/work/game &&", a.do_safe_computer({"command": "make"})[0])
             self.assertNotIn("(This ran", a.do_safe_computer({"command": "cd game \\u0026\\u0026 make"})[0])
         self.assertEqual(ran[1], "cd game && make")
 
+    def test_finds_files_of_the_other_computer(self):
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe = True
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", lambda c, *m: (0, "ran " + c)), \
+                mock.patch.object(vm, "read_file", lambda *m: "text"):
+            self.assertIn("ran ls -la -- /home/ai/work/calc", a.run("list_folder", {"path": "/home/ai/work/calc"})[0])
+            self.assertEqual(a.run("read_file", {"path": "/home/ai/work/a.c"}), ("1: text", False))
+            self.assertTrue(a.run("list_folder", {"path": "/not/there"})[1])
+
+    def test_brings_the_project_along(self):
+        d = tempfile.mkdtemp()
+        os.mkdir(d + "/calc")
+        a = assistant.Assistant(lambda r: "once", auto=True)
+        a.safe, a.messages, there = True, [said(f"My project in {d}/calc doesn't compile.")], []
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "exists", lambda p: p in there), \
+                mock.patch.object(vm, "copy_in", lambda p: there.append(os.path.basename(p))), \
+                mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), \
+                mock.patch.object(vm, "run", lambda c, *m: (0, "")):
+            a.run("safe_computer", {"command": "mkdir /home/ai/work/other"})
+            self.assertEqual(there, [])
+            self.assertIn("is now /home/ai/work/calc", a.run("safe_write", {"path": "calc/a.c", "content": "x"})[0])
+            self.assertNotIn("is now", a.run("safe_computer", {"command": "cd /home/ai/work/calc && make"})[0])
+        self.assertEqual(there, ["calc"])
+
+    def test_changes_what_it_says(self):
+        with mock.patch.object(vm, "copy_in"), mock.patch.object(vm, "exists", lambda p: False), \
+                mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
+            put = ("safe_computer_put", {"path": tempfile.mkdtemp()})
+            _, saw = self.go(put, "I fixed it.", ("safe_write", {"path": "a.c", "content": "x"}),
+                             ("safe_computer", {"command": "make"}), "I fixed it.")
+            self.assertIn("none of your tools", saw[2])
+            self.go(put, "It's in there now.")
+
     def test_goes_on_when_it_says_nothing(self):
         msgs, saw = self.go(("safe_computer", {"command": "ls"}), "", "There's nothing in there.")
         self.assertIn("without saying anything", saw[2])
         self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant"])
+
+    def test_its_announcement_is_not_shown_to_it_again(self):
+        """Seeing it, a small AI said the same again until it was given up on."""
+        later = "Let me fix both and build again:\n\n"
+        msgs, saw = self.go(("safe_computer", {"command": "one"}), later, later,
+                            ("safe_computer", {"command": "two"}), later, later,
+                            ("safe_computer", {"command": "three"}), "Done.")
+        self.assertIn("Let me fix both", saw[2])
+        self.assertEqual(self.before[2]["role"], "tool")       # what stands before the note
+        self.assertEqual(self.before[3]["role"], "tool")
+        self.assertEqual(msgs[-1]["text"], "Done.")            # each step may need its own push
+
+    def test_a_lost_tool_call_is_written_again(self):
+        """Ollama leaves out a call it can't read, without a word. It shows in how much the AI wrote."""
+        class Answer(list):
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        def answer(text, tokens, tools=True):
+            lines = [json.dumps({"message": {"content": text}}).encode(),
+                     json.dumps({"done": True, "eval_count": tokens}).encode()]
+            with mock.patch.object(ollama, "request", lambda *a, **k: Answer(lines)), \
+                    mock.patch.object(providers.ratings, "note"):
+                return providers._ollama_answer({"model": "m", **({"tools": [1]} if tools else {})}, [],
+                                                lambda *a: None, lambda: False)[0]
+        said = "I'll change the Makefile and run the test:\n\n"
+        self.assertTrue(answer(said, 90)["broken"])
+        self.assertTrue(answer("", 40)["broken"])
+        for text, tokens, tools in ((said, 12, True), (said, 90, False), ("好的，我来修改文件。" * 9, 100, True), ("", 3, True)):
+            self.assertNotIn("broken", answer(text, tokens, tools))
+        long = [json.dumps({"message": {"content": said}, "done": True, "done_reason": "length", "eval_count": 5000}).encode()]
+        with mock.patch.object(ollama, "request", lambda *a, **k: Answer(long)):       # it never stopped in the call
+            msg, thought = providers._ollama_answer({"model": "m", "tools": [1]}, [], lambda *a: None, lambda: False)
+        self.assertEqual((msg["text"], msg["broken"], thought), (said, True, False))
+        tools = [{"name": "x", "description": "", "parameters": {}}]
+        for model, most in (("hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M", 5461), ("something", None)):
+            self.assertEqual(providers._ollama_body(model, "s", [], tools, 16384)["options"].get("num_predict"), most)
+        a, saw, turns = assistant.Assistant(lambda r: None, auto=True), [], [
+            {"role": "assistant", "text": "Here it comes", "calls": [], "broken": True},
+            {"role": "assistant", "text": "Done", "calls": []}]
+
+        def stream(conn, model, system, messages, *more):
+            saw.append(messages[-1]["text"])
+            return turns.pop(0)
+        msgs = [{"role": "user", "text": "Hello", "files": []}]
+        with mock.patch.object(a, "wake"):
+            a.ask(connections.LOCAL, "m", "s", msgs, lambda *e: None, ctx=16384, stream=stream)
+        self.assertIn("couldn't be read", saw[1])
+        self.assertIn("Here it comes", saw[1])
+        self.assertEqual([m["text"] for m in msgs], ["Hello", "Here it comes", "Done"])
+        self.assertNotIn("broken", msgs[1])
 
     def test_runs_what_it_changed(self):
         with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
