@@ -189,6 +189,21 @@ class Compact(Case):
         again = self.answer(a, LOCAL, ["ok"], msgs)
         self.assertEqual(len(again), 1, "not summed up again right away")
 
+    def test_not_after_every_question(self):
+        """Web pages fill a chat fast. What was read for answered questions gets shortened first."""
+        pages = [{"text": "", "calls": [{"id": f"c{i}", "name": "open_page", "args": {"url": f"https://x/{i}"}}]}
+                 for i in range(2)]
+        a, msgs, summed = self.brain(), [], []
+        with mock.patch.object(a, "run", return_value=("p" * 6000, False)):
+            for i in range(10):
+                msgs.append(user(f"question {i}"))
+                sent = self.answer(a, LOCAL, [*pages, "a" * 1200, "a" * 1200], msgs)
+                summed.append(sum(s[0] == compact.SYSTEM for s in sent))
+                self.assertIn(f"question {i}", [m["text"] for m in sent[-1][1]])
+        self.assertFalse(any(summed[:3]), summed)
+        self.assertLessEqual(sum(summed), 3, summed)
+        self.assertEqual(max(len(m["text"]) for m in msgs), 6000, "the chat keeps everything")
+
     def test_not_for_online_ones(self):
         msgs = [user("x" * 60000), ai("ok"), user("next", checked=True)]
         msgs[0]["checked"] = True

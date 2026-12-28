@@ -96,7 +96,7 @@ class Mcos(private val app: Application) {
             val p = network.look()
             val h = (p as? Place.Found)?.let { f -> f.homes.firstOrNull { it.id == want } ?: f.homes.first() }
             var why = ""
-            val m = try { h?.let { Models.shown(Runner(it).there(), it.specs, speeds(it)) } } catch (e: Problem) { why = e.message.orEmpty(); null }
+            val m = try { h?.let { Models.forTalking(Models.shown(Runner(it).there(), it.specs, speeds(it))) } } catch (e: Problem) { why = e.message.orEmpty(); null }
                 catch (e: Runner.Refused) { why = e.why; null }
             ui {
                 looking = false

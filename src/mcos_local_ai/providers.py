@@ -600,8 +600,16 @@ def letters(m):
 
 def room(system, tools, ctx):
     """How many letters of a chat fit into an own AI's memory. About 3 letters are one token; a third
-    stays free for thinking and the answer."""
-    return max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or [])))
+    stays free for thinking and the answer. The rules and the tools are plain English, with about 4
+    letters in a token."""
+    return max(3000, (ctx or 8192) * 2 - (len(system) + len(json.dumps(tools or []))) * 3 // 4)
+
+
+LONG = 500                        # a tool's result with more letters than this can be shortened
+
+
+def shorter(text):
+    return text[:200] + "\n…(older result, shortened)…\n" + text[-200:] if len(text) > LONG else text
 
 
 def fitted(messages, room):
@@ -618,8 +626,8 @@ def fitted(messages, room):
             if total <= room * 0.6:
                 break
             text = old.get("text") or ""
-            if old["role"] == "tool" and len(text) > 500:
-                out[i] = {**old, "text": text[:200] + "\n…(older result, shortened)…\n" + text[-200:]}
+            if old["role"] == "tool" and len(text) > LONG:
+                out[i] = {**old, "text": shorter(text)}
                 total -= len(text) - len(out[i]["text"])
     return out
 
