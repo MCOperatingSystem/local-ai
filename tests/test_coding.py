@@ -157,6 +157,8 @@ class Steps(unittest.TestCase):
             self.assertIn("ran ls -la -- /home/ai/work/calc", a.run("list_folder", {"path": "/home/ai/work/calc"})[0])
             self.assertEqual(a.run("read_file", {"path": "/home/ai/work/a.c"}), ("1: text", False))
             self.assertTrue(a.run("list_folder", {"path": "/not/there"})[1])
+            self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
+                "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
 
     def test_brings_the_project_along(self):
         d = tempfile.mkdtemp()
@@ -172,6 +174,15 @@ class Steps(unittest.TestCase):
             self.assertIn("is now /home/ai/work/calc", a.run("safe_write", {"path": "calc/a.c", "content": "x"})[0])
             self.assertNotIn("is now", a.run("safe_computer", {"command": "cd /home/ai/work/calc && make"})[0])
         self.assertEqual(there, ["calc"])
+
+    def test_looks_whether_it_is_there(self):
+        d = tempfile.mkdtemp()
+        chat = [said(f"Fix {d}, then copy it to {d}/new."), {"role": "assistant", "text": f"I copied it to `{d}/new`.", "calls": []}]
+        self.assertIn(f"nothing at {d}/new.", coding.unfinished(chat))
+        self.assertIn(f"nothing at {d}/new.", coding.unfinished([chat[0], {**chat[1], "text": "It's done."}]))
+        self.assertIsNone(coding.unfinished([said(f"What was in {d}/new?"), {**chat[1], "text": "I don't know."}]))
+        os.mkdir(d + "/new")
+        self.assertIsNone(coding.unfinished(chat))
 
     def test_changes_what_it_says(self):
         with mock.patch.object(vm, "copy_in"), mock.patch.object(vm, "exists", lambda p: False), \
