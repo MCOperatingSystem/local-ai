@@ -47,6 +47,12 @@ object Models {
             .joinToString(" and ").let { if (" and " in it) "Smartest and fastest" else it }) }
     }
 
+    /** The person only talks to Gemma, the others work behind it (connections.py). */
+    private fun talks(name: String) = name.contains("gemma", true)
+
+    /** Those a chat offers: only Gemma, unless there's none. */
+    fun forTalking(all: List<Model>): List<Model> = all.filter { talks(it.tag) }.ifEmpty { all }
+
     /** The one to start with: the smartest that isn't slow there. */
     fun first(all: List<Model>): Model? =
         if (all.all { it.speed == 0 }) all.firstOrNull() else all.firstOrNull { it.speed >= 3 } ?: all.maxByOrNull { it.pace }
@@ -111,15 +117,17 @@ object Models {
         }
     }
 
-    /** The smartest model that runs well on that hardware, or null. */
+    /** The smartest Gemma that runs well on that hardware, else the smartest of the others, or null. */
     fun pick(specs: Map<String, Any?>, ctx: Int = Runner.CTX): Pick? {
         val disk = specs["disk_free"].asLong(Long.MAX_VALUE)
-        return catalog.filter { score(it) > 0 && it["tools"].asBool() }.mapNotNull { m ->
+        fun best(of: List<Map<String, Any?>>) = of.mapNotNull { m ->
             val size = size(m)
             val speed = speed(m, size, specs, ctx)
             if (speed < 6 || disk < size + 2 * GB) null
             else Pair(score(m) + minOf(speed, 30.0) * 0.15,
                 Pick(m["ollama"].asStr("hf.co/${m["repo"]}:${m["quants"].asList().firstOrNull().asStr("Q4_K_M")}"), m["name"].asStr(), size.toLong()))
         }.maxByOrNull { it.first }?.second
+        val (gemma, others) = catalog.filter { score(it) > 0 && it["tools"].asBool() }.partition { talks(it["id"].asStr()) }
+        return best(gemma) ?: best(others)
     }
 }

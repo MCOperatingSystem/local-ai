@@ -671,7 +671,7 @@ class Composer(QFrame):
     def fill(self):
         self.models.clear()
         last = None
-        every = connections.choices()
+        every = connections.for_talking()
         own = {m: ratings.of(m) for c, m, _ in every if c["kind"] == "local"}
         best = ratings.best(own)
         for c, m, name in every:
@@ -1553,6 +1553,7 @@ class Window(QMainWindow):
         for the timer."""
         if not failed:
             self.keep_offline()
+            self.keep_talker()
         self.keep_overseers()
 
     def keep_offline(self):
@@ -1567,6 +1568,14 @@ class Window(QMainWindow):
             config.touch_model(have[0][0])       # so it isn't cleaned up as unused
         else:
             self.setup.start(offline=True)
+
+    def keep_talker(self):
+        """The person talks to Gemma. Where only other AIs were set up, it comes along by itself, once."""
+        cfg, have = config.load(), connections.local_models()
+        if self.choice and self.choice[0] == "local" and have and not self.setup.job and not remote.active() and \
+                not cfg.get("pick_models") and cfg.get("talker") is not False and \
+                not any(connections.talks(m) for m, _, _ in have):
+            self.setup.start(talker=True)
 
     def watched(self):
         """The makers of the AIs that may answer now: the picked one and the one that steps in."""
@@ -1631,8 +1640,11 @@ class Window(QMainWindow):
 
     def model_ready(self, profile):
         empty = not self.chat or not self.chat["messages"]
-        if self.choice is None or (empty and self.choice[0] == "local"):
+        if self.choice is None or (empty and self.choice[0] == "local" and (
+                "local", profile["ollama_name"]) in [(c["id"], m) for c, m, _ in connections.for_talking()]):
             self.pick_model("local", profile["ollama_name"])
+        if self.worker is None:
+            self.connections_changed()        # (a chat with another AI goes on with Gemma)
         page = self.stack.currentWidget()
         if isinstance(page, WelcomePage):
             self.back_to_chat()
@@ -1798,7 +1810,7 @@ class Window(QMainWindow):
     # --- the chat ---------------------------------------------------------------------------------
 
     def connections_changed(self):
-        if self.choice and self.choice not in [(c["id"], m) for c, m, _ in connections.choices()]:
+        if self.choice and self.choice not in [(c["id"], m) for c, m, _ in connections.for_talking()]:
             self.choice = connections.default_choice()
         self.refresh()
         self.keep_offline()
