@@ -69,7 +69,7 @@ class Together(unittest.TestCase):
         self.team = team.Team(lead, conn, model, picks, lambda name: assistant.Assistant(approve, auto=auto, full=full),
                               lambda *e: self.events.append(e), lambda: self.stopped, self.memory)
         try:
-            lead.ask(conn, model, "s", self.chat["messages"], lambda *e: None, stream=self.stream)
+            lead.ask(conn, model, "s" + self.team.about(self.team.lead), self.chat["messages"], lambda *e: None, stream=self.stream)
         finally:
             self.team.close()
         return self.chat["messages"][-1]["text"]

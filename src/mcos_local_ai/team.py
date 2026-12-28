@@ -153,6 +153,10 @@ class Team:
                 "last message goes back to whoever wrote to you: say briefly what you did or found, "
                 "and where the files are.")
 
+    def mates(self, me):
+        """Who it can write to."""
+        return [m for m in self.members if m is not me]
+
     # --- messages -------------------------------------------------------------------------------
 
     def find(self, me, name):
