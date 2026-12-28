@@ -864,11 +864,14 @@ class WebForCoding(unittest.TestCase):
             return "text/html", "".join(f'<a href="{u}">{t} page</a>' for u, t in (
                 [("https://digitallibrary.un.org/record/1", "Resolution"), ("https://un.org.example/", "Fake")] if un else
                 [("https://blog.example/", "Blog"), ("https://www.who.int/data", "Health"), ("https://notun.org/", "Other")]))
-        hits = lambda **k: [u for _, u, _ in web.search("measles", get, **k)]  # noqa: E731
+        hits = lambda **k: [u for _, u, _ in web.search(k.pop("q", "shoes"), get, **k)]  # noqa: E731
         self.assertEqual(hits(), ["https://www.who.int/data", "https://blog.example/", "https://notun.org/"])
-        self.assertEqual(asked, ["measles"])              # nothing extra unless it fits
+        self.assertEqual(asked, ["shoes"])              # nothing extra unless it fits
         self.assertEqual(hits(un=True)[:2], ["https://digitallibrary.un.org/record/1", "https://www.who.int/data"])
         self.assertNotIn("https://un.org.example/", hits(un=True))
+        self.assertEqual(hits(q="how many refugees are there")[0], "https://digitallibrary.un.org/record/1")
+        for q in ("candle wax tablecloth", "population genetics course", "climate control in a car", "python json"):
+            self.assertIsNone(web.UN_TOPICS.search(q), q)
 
     def test_every_coding_helper_has_the_web(self):
         names = lambda a: {t["function"]["name"] for t in a.tools}  # noqa: E731

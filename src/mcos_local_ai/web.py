@@ -173,6 +173,15 @@ UN = ("un.org", "who.int", "unhcr.org", "unicef.org", "unesco.org", "fao.org", "
       "unicri.org", "unhabitat.org", "unfccc.int", "ipcc.ch", "wmo.int", "itu.int", "icj-cij.org", "ifad.org",
       "iom.int", "reliefweb.int")
 
+# Small AIs don't think of asking for UN documents, so searches about what the UN works on always do.
+UN_TOPICS = re.compile(
+    r"\b(refugees?|asylum|displaced people|human rights|genocide|war crimes?|humanitarian|peacekeep\w*|"
+    r"famines?|malnutrition|undernourish\w*|world hunger|extreme poverty|child labou?r|human trafficking|"
+    r"world population|population (of|growth|density)|life expectancy|(infant|child|maternal) mortality|birth rates?|"
+    r"climate change|global warming|greenhouse gas(es)?|sustainable development|"
+    r"pandemics?|epidemics?|measles|malaria|tuberculosis|cholera|polio|"
+    r"international law|united nations|security council|general assembly|geneva conventions?)\b", re.I)
+
 
 def is_un(url):
     host = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
@@ -181,7 +190,8 @@ def is_un(url):
 
 def search(q, get=None, un=False):
     """[(title, url, snippet)]. UN documents among the results come first; un: also looks for some at un.org,
-    for questions they fit."""
+    for questions they fit (UN_TOPICS always do)."""
+    un = un or bool(UN_TOPICS.search(q))
     try:
         found = _search(q, get)
     except RuntimeError:
@@ -201,7 +211,8 @@ def search(q, get=None, un=False):
 def _search(q, get=None):
     get = get or _get
     errors = []
-    for url, key, post in ENGINES:
+    for engine in list(ENGINES):
+        url, key, post = engine
         try:
             if post:
                 _, markup = get(url, data=urllib.parse.urlencode({key: q}).encode())
@@ -212,6 +223,9 @@ def _search(q, get=None):
             continue
         res = search_results(markup) or any_links(markup)
         if res:
+            if engine in ENGINES and ENGINES[0] != engine:      # the others don't answer here: this one first
+                ENGINES.remove(engine)
+                ENGINES.insert(0, engine)
             return res
         errors.append(f"{url}: no results")
     raise RuntimeError("; ".join(errors))

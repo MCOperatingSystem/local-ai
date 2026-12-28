@@ -91,7 +91,7 @@ case("research", "Which countries have the most heat pumps per person, and why?"
      research=True)
 # UN documents only when they fit the question
 un, search = [], web.search
-web.search = lambda q, **k: (un.append(bool(k.get("un"))), search(q, **k))[1]
+web.search = lambda q, **k: (un.append(bool(k.get("un") or web.UN_TOPICS.search(q))), search(q, **k))[1]
 
 
 def uses_un(text, want):
