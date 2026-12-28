@@ -6,6 +6,7 @@ the page reads as text. Needs a screen: xvfb-run python3 tests/e2e_web.py"""
 import os
 import sys
 import tempfile
+import time
 
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -27,7 +28,13 @@ assert "docs.python.org" in out, out
 page = web.run("open_page", {"url": "https://docs.python.org/3/library/json.html"})
 print(page[:600])
 assert "json.dumps" in page and "<div" not in page, page[:600]
-found = web.search("number of refugees worldwide", un=True)
-print(found)
-assert web.is_un(found[0][1]) and any("un.org" in u for _, u, _ in found), found
+for i in range(4):                        # (a search engine sometimes refuses the second of two quick searches)
+    found = web.search("number of refugees worldwide", un=True)
+    print([u for _, u, _ in found], flush=True)
+    assert web.is_un(found[0][1]), found
+    if any("un.org" in u for _, u, _ in found):
+        break
+    time.sleep(20)
+else:
+    raise AssertionError("nothing from un.org")
 print("web ok")
