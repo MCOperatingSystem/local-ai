@@ -1036,6 +1036,10 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         return f"exit code {code}\n{self.clip(out)}{note}", code != 0
 
     def do_safe_read(self, a):
+        path = str(a["path"]).strip()
+        if os.path.isabs(path) and os.path.isfile(path) and not SECRET.search(path) and \
+                not (vm.running() and vm.exists(path)):
+            return f"{path} isn't in the safe computer, it's on the person's own. Read it with read_file.", True
         if no := self.start_safe():
             return no, True
         lines = vm.read_file(a["path"]).split("\n")

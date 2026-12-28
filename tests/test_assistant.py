@@ -1781,6 +1781,14 @@ class OwnAi(unittest.TestCase):
         self.assertRaises(ValueError, localai.named, "hf.co/x/stable-diffusion")
         self.assertEqual(localai.named(" qwen3:14b ").model["ollama"], "qwen3:14b")
 
+    def test_safe_computer_mixed_up(self):
+        """Small AIs look in the safe computer for a file of the person's own computer."""
+        a = assistant.Assistant(lambda r: None)
+        with tempfile.NamedTemporaryFile() as f, mock.patch.object(vm, "running", lambda: False):
+            text, bad = a.do_safe_read({"path": f.name})
+        self.assertTrue(bad)
+        self.assertIn("read_file", text)
+
     def test_safe_computer(self):
         asked = []
         a = assistant.Assistant(lambda r: asked.append(r.title))
