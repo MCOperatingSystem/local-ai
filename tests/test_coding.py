@@ -139,6 +139,65 @@ class Steps(unittest.TestCase):
         self.assertIn("Do it now", saw[1])
         self.go("Which compiler do you want? I can also let me pick one?")
 
+    def test_knows_where_its_project_is(self):
+        ran = []
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe, a.at_work = True, "game"
+        with mock.patch.object(a, "start_safe", lambda: None), \
+                mock.patch.object(vm, "run", lambda c, *m: (ran.append(c), (1, "no file"))[1]):
+            self.assertIn("cd /home/ai/work/game &&", a.do_safe_computer({"command": "make"})[0])
+            self.assertNotIn("(This ran", a.do_safe_computer({"command": "cd game \\u0026\\u0026 make"})[0])
+        self.assertEqual(ran[1], "cd game && make")
+
+    def test_finds_files_of_the_other_computer(self):
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe = True
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", lambda c, *m: (0, "ran " + c)), \
+                mock.patch.object(vm, "read_file", lambda *m: "text"):
+            self.assertIn("ran ls -la -- /home/ai/work/calc", a.run("list_folder", {"path": "/home/ai/work/calc"})[0])
+            self.assertEqual(a.run("read_file", {"path": "/home/ai/work/a.c"}), ("1: text", False))
+            self.assertTrue(a.run("list_folder", {"path": "/not/there"})[1])
+            self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
+                "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
+
+    def test_brings_the_project_along(self):
+        d = tempfile.mkdtemp()
+        os.mkdir(d + "/calc")
+        a = assistant.Assistant(lambda r: "once", auto=True)
+        a.safe, a.messages, there = True, [said(f"My project in {d}/calc doesn't compile.")], []
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "exists", lambda p: p in there), \
+                mock.patch.object(vm, "copy_in", lambda p: there.append(os.path.basename(p))), \
+                mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), \
+                mock.patch.object(vm, "run", lambda c, *m: (0, "")):
+            a.run("safe_computer", {"command": "mkdir /home/ai/work/other"})
+            self.assertEqual(there, [])
+            self.assertIn("is now /home/ai/work/calc", a.run("safe_write", {"path": "calc/a.c", "content": "x"})[0])
+            self.assertNotIn("is now", a.run("safe_computer", {"command": "cd /home/ai/work/calc && make"})[0])
+        self.assertEqual(there, ["calc"])
+
+    def test_looks_whether_it_is_there(self):
+        d = tempfile.mkdtemp()
+        chat = [said(f"Fix {d}, then copy it to {d}/new."), {"role": "assistant", "text": f"I copied it to `{d}/new`.", "calls": []}]
+        self.assertIn(f"nothing at {d}/new.", coding.unfinished(chat))
+        self.assertIn(f"nothing at {d}/new.", coding.unfinished([chat[0], {**chat[1], "text": "It's done."}]))
+        self.assertIsNone(coding.unfinished([said(f"What was in {d}/new?"), {**chat[1], "text": "I don't know."}]))
+        os.mkdir(d + "/new")
+        self.assertIsNone(coding.unfinished(chat))
+
+    def test_changes_what_it_says(self):
+        with mock.patch.object(vm, "copy_in"), mock.patch.object(vm, "exists", lambda p: False), \
+                mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
+            put = ("safe_computer_put", {"path": tempfile.mkdtemp()})
+            _, saw = self.go(put, "I fixed it.", ("safe_write", {"path": "a.c", "content": "x"}),
+                             ("safe_computer", {"command": "make"}), "I fixed it.")
+            self.assertIn("none of your tools", saw[2])
+            self.go(put, "It's in there now.")
+
+    def test_goes_on_when_it_says_nothing(self):
+        msgs, saw = self.go(("safe_computer", {"command": "ls"}), "", "There's nothing in there.")
+        self.assertIn("without saying anything", saw[2])
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant"])
+
     def test_its_announcement_is_not_shown_to_it_again(self):
         """Seeing it, a small AI said the same again until it was given up on."""
         later = "Let me fix both and build again:\n\n"
@@ -202,15 +261,6 @@ class Steps(unittest.TestCase):
         self.assertEqual(assistant.real("a/b.c"), home + "/a/b.c")
         self.assertEqual(assistant.real("/etc"), "/etc")
         self.assertEqual(assistant.real(""), home)
-
-    def test_a_path_of_the_safe_computer_outside_it(self):
-        a = assistant.Assistant(lambda r: "once", auto=True)
-        a.safe = True
-        for name, path, told in (("list_folder", vm.WORK + "/calc", True), ("read_file", vm.WORK + "/calc/a.c", True),
-                                 ("list_folder", "/not/there", False)):
-            text, bad = a.run(name, {"path": path})
-            self.assertTrue(bad)
-            self.assertEqual("safe_read" in text, told)
 
     def test_a_project_goes_in_once(self):
         a, d = assistant.Assistant(lambda r: "once"), tempfile.mkdtemp()

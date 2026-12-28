@@ -14,7 +14,7 @@ How closely it's watched depends on where its model runs (Assistant.company):
   check every file and folder first. It never gets full autonomy, and doesn't get to see what an own
   AI read earlier in the same chat (guard.py).
 
-Several of them can work together (team.py), and open pull requests (pull_requests.py).
+Several of them can work together (team.py), and work on GitHub (github_tools.py).
 
 MCOS AI's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all. A refusal
 or a no is never remembered: the AI may try the same thing again, and is checked again.
@@ -52,9 +52,11 @@ import time
 import urllib.parse
 import uuid
 
-from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, mcbrowser, office, ollama, overseers,
-               paths, providers, pull_requests, remote, store, vm, web)
+from . import (browsers, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
+               office, ollama, overseers, paths, providers, remote, store, vm, web)
 
+SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
+                "run_command": "safe_computer"}
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
 MAX_TEXT = 16000
@@ -180,24 +182,6 @@ SAFE_TOOLS = [
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game. Or the one you just copied to, to "
                   "bring it up to date after more changes"),
           path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
-]
-GITHUB_TOOLS = [
-    _tool("github_clone", "Copy a GitHub repository to a new folder on the person's computer, also a "
-          "private one of theirs. MCOS AI does the signing in, you never need a password or token. "
-          "Then work on it with the other tools and commit with git.", ["repo", "folder"],
-          repo=("string", "owner/name"),
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/Projects/name")),
-    _tool("github_pull_request", "Send the commits in a folder from github_clone to GitHub as a pull "
-          "request, signed in as the person. Commit everything first. It goes to a branch of its "
-          "own, never straight into the project. Call it again with the same branch to add "
-          "commits.", ["folder", "branch", "title", "text"],
-          folder=("string", "The repository's folder"),
-          branch=("string", "A short name for the change, e.g. fix-login"),
-          title=("string", "The pull request's title"),
-          text=("string", "What it changes and why")),
-    _tool("github_read", "Read from GitHub's API as the person: issues, pull requests, comments, "
-          "checks. Only reading.", ["path"],
-          path=("string", "e.g. /repos/owner/name/issues/12/comments")),
 ]
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
 MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
@@ -380,7 +364,7 @@ def host(url):
     return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
 
 
-class Assistant(extras.Extras):
+class Assistant(extras.Extras, github_tools.GitHubTools):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
     window's side. browser: own_browser.Browser or None."""
 
@@ -407,6 +391,8 @@ class Assistant(extras.Extras):
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
+        self.brought = set()          # folders of the safe computer that bring() looked for already
+        self.at_work = ""             # the newest project copied into the safe computer: its folder
         self.coding, self.unready = False, ""     # this chat is about code; what the safe computer lacks
         self.output = OWN_OUTPUT
         self.store = store.here()
@@ -417,7 +403,7 @@ class Assistant(extras.Extras):
     def tools(self):
         if self.private:
             return []
-        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
         if self.team:
             tools = self.team.only(self.me, tools)
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
@@ -464,6 +450,7 @@ class Assistant(extras.Extras):
         system = self.whole(system)
         remind(messages)
         self.look_ahead(messages)
+        self.linked(messages)
         try:
             self.steps(conn, model, system, messages, event, ctx, stream)
         finally:
@@ -506,6 +493,8 @@ class Assistant(extras.Extras):
                     coding.unreadable(messages) if broken else self.coding and coding.unfinished(messages))
                 if not more:
                     return
+                if not (msg.get("text") or "").strip():
+                    messages.pop()        # (small AIs go on saying nothing when they see they did)
                 nudge, nudges = [{"role": "user", "text": more, "files": []}], nudges + 1
                 continue
             nudge = []
@@ -738,6 +727,13 @@ class Assistant(extras.Extras):
         spec = next((t for t in self.tools if t["name"] == name), None)
         if spec is None:
             return f"There is no tool called {name}.", True
+        if self.safe and name in SAME_IN_SAFE and re.search(
+                (r"(^|[\s\"'=])" if name == "run_command" else r"^\s*") + vm.WORK + r"([/\s\"';&]|$)",
+                str(args.get("command" if name == "run_command" else "path") or "")) and not os.path.isdir(vm.WORK):
+            # (small AIs mix up which computer a file is on: this one doesn't have that folder)
+            if name == "list_folder":
+                return self.run("safe_computer", {"command": "ls -la -- " + shlex.quote(str(args["path"]).strip())})
+            return self.run(SAME_IN_SAFE[name], args)
         missing = [k for k in spec["parameters"]["required"] if args.get(k) in (None, "")
                    and not (name in ("write_file", "edit_file", "artifact_edit", "safe_write", "safe_edit") and args.get(k) == "")]
         if missing:
@@ -753,9 +749,7 @@ class Assistant(extras.Extras):
             raise providers.Cancelled() from None
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
-            lost = self.safe and not name.startswith("safe_") and any(
-                str(args.get(k) or "").startswith(vm.WORK) and not os.path.exists(args[k]) for k in ("path", "folder"))
-            return f"That didn't work: {why or e.__class__.__name__}" + (coding.THERE if lost else ""), True
+            return f"That didn't work: {why or e.__class__.__name__}", True
         finally:
             self.settled, self.action, self.decided = False, "", {}
             refusal, self.refusal = self.refusal, ""
@@ -1070,22 +1064,52 @@ class Assistant(extras.Extras):
                 self.unready = "\n(The safe computer was broken and is a fresh one now: its work folder is empty.)"
         return None
 
+    def bring(self, where):
+        """Small AIs forget to copy the person's project into the safe computer, and then work in a folder with nothing
+        in it. When they do, it's copied now. where: a path or command. Returns what to tell the AI."""
+        if self.company:
+            return ""
+        for name in dict.fromkeys(re.findall(re.escape(vm.WORK) + r"/([\w][\w.-]*)", str(where))):
+            if name in self.brought:
+                continue
+            self.brought.add(name)
+            named = [str(v) for m in self.messages for c in m.get("calls") or [] for k, v in c["args"].items() if k in ("path", "folder")]
+            named += [p for m in self.messages if m["role"] == "user" for p in re.findall(r"(?<![\w/.])[~/][^\s\"'`,;:!?]+", m["text"])]
+            for p in named:
+                p = real(p) if p.startswith(("/", "~")) and not p.startswith(vm.WORK) else ""
+                while len(p) > 1 and os.path.basename(p) != name:
+                    p = os.path.dirname(p)
+                if len(p) > 1 and os.path.isdir(p) and not vm.exists(name):
+                    text, bad = got if isinstance(got := self.do_safe_computer_put({"path": p}), tuple) else (got, False)
+                    return "" if bad else f"\n({text})"
+        return ""
+
     def do_safe_computer(self, a):
         if no := self.start_safe():
             return no, True
+        brought = self.bring(a["command"])
         if knowledge.loads_wikipedia(str(a["command"])):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         most = jobs.limit(a.get("minutes"))
-        code, out = vm.run(str(a["command"]), most, jobs.QUIET, self.cancelled, self.tell,
+        command = str(a["command"]).replace("\\u0026", "&")       # (small AIs write && like that)
+        code, out = vm.run(command, most, jobs.QUIET, self.cancelled, self.tell,
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
             raise providers.Cancelled()
-        note, self.unready = self.unready, ""
+        note, self.unready = self.unready + brought, ""
+        if code and self.at_work and self.at_work not in command:
+            note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.at_work}. If it was for the project, start "
+                     f"the command with: cd {vm.WORK}/{self.at_work} && )")
         return f"exit code {code}\n{self.clip(out)}{note}", code != 0
 
     def do_safe_read(self, a):
+        path = str(a["path"]).strip()
+        if os.path.isabs(path) and os.path.isfile(path) and not SECRET.search(path) and \
+                not (vm.running() and vm.exists(path)):
+            return f"{path} isn't in the safe computer, it's on the person's own. Read it with read_file.", True
         if no := self.start_safe():
             return no, True
+        self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
         lines = vm.read_file(a["path"]).split("\n")
         first = min(len(lines), max(1, int(a.get("line") or 1)))
         out, used, most = [], 0, MAX_TEXT if self.company else self.output
@@ -1099,11 +1123,14 @@ class Assistant(extras.Extras):
     def do_safe_write(self, a):
         if no := self.start_safe():
             return no, True
-        return self.put_safe(a["path"], str(a["content"]), "Saved")
+        brought = self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
+        out = self.put_safe(a["path"], str(a["content"]), "Saved")
+        return out if isinstance(out, tuple) else out + brought
 
     def do_safe_edit(self, a):
         if no := self.start_safe():
             return no, True
+        self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
         text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
         return self.put_safe(a["path"], text, "Changed")
 
@@ -1120,6 +1147,8 @@ class Assistant(extras.Extras):
 
     def do_safe_computer_put(self, a):
         p = real(a["path"])
+        if not os.path.exists(p) and str(a["path"]).strip().startswith(vm.WORK) and vm.running() and vm.exists(a["path"]):
+            return "That's in the safe computer already. Go on with it there.", True
         if not os.path.exists(p):
             return "There's no such file or folder.", True
         theirs = browsers.folders()
@@ -1136,7 +1165,9 @@ class Assistant(extras.Extras):
                     f"cd {vm.WORK}/{name} && make. (To start over, delete or rename it there first.)"), True
         self.status("Copying it into the safe computer…")
         vm.copy_in(p)
-        return f"{shown(p)} is now {vm.WORK}/{os.path.basename(p)} in the safe computer."
+        self.at_work = name if os.path.isdir(p) else self.at_work
+        return (f"{shown(p)} is now {vm.WORK}/{name} in the safe computer. Change it there, and start commands for it with: "
+                f"cd {vm.WORK}/{name} &&")
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])
@@ -1193,43 +1224,6 @@ class Assistant(extras.Extras):
 
     def do_team_wait(self, a):
         return self.team.wait(self.me)
-
-    # GitHub
-
-    def do_github_clone(self, a):
-        repo, p = pull_requests.name(a["repo"]), real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
-            return "That folder can't be used. Pick another one.", True
-        if os.path.exists(p):
-            return "That folder is already there. Pick a new name.", True
-        if not self.allow(Request(f"Copy {repo} from GitHub?", shown(p)), free=True):
-            return NO, True
-        pull_requests.clone(repo, p, self.status, self.cancelled)
-        return f"Copied {repo} to {p}. Commit your changes there, then use github_pull_request."
-
-    def do_github_pull_request(self, a):
-        p = real(a["folder"])
-        if inside(p, own_folder()) or browsers.private(p):
-            return "That folder is off limits.", True
-        work = pull_requests.prepare(p, str(a["branch"]), self.status, self.cancelled)
-        text = f"{a['title']}\n\n{a['text']}"
-        if self.guard.standin(work.changes) or guard.by_rules(work.changes, written=False):
-            return ("There's something in these commits that looks like a password or key, so nothing "
-                    "was sent. Take it out, also of the earlier commits."), True
-        if not self.allow(Request(f"Open a pull request in {work.repo}?", f"{text}\n\n{work.files}"),
-                          action=f"github_pull_request\nrepository: {work.repo}\n"
-                                 f"title and text: {text}\nchanged files:\n{work.files}"):
-            return NO, True
-        return "The pull request is open: " + pull_requests.publish(
-            work, str(a["title"]), str(a["text"]), self.status, self.cancelled)
-
-    def do_github_read(self, a):
-        path = pull_requests.reading(str(a["path"]))
-        if self.company and (no := self.may_send(f"github_read\npath: {path}", Request(
-                "Read this on GitHub?", path,
-                note=f"What the AI reads is sent to {self.company}."))):
-            return no, True
-        return self.clip(pull_requests.read(path))
 
     # machines with a desktop, on the network's computers
 

@@ -97,9 +97,24 @@ same time as fit in this PC's memory, one on each other PC, and the rest take tu
 
 ## GitHub
 
-Sign in under Settings → GitHub, and the AIs can copy your repositories, read issues and open pull requests.
-They never see the sign-in: MCOS AI sends their commits itself, always to a new `mcos-ai/…` branch, after the small AIs
-allowed it and no key or password was found in them. See [`pull_requests.py`](src/mcos_local_ai/pull_requests.py).
+Sign in under GitHub on the left (or in Settings). The page there lists your open pull requests, issues and repositories, and
+one click puts an AI on them. In a chat, paste a link or say what you want:
+
+- **Read** anything: a pull request comes with its checks, the end of the logs of failed ones, the review comments that
+  aren't settled and its changes ([`github_view.py`](src/mcos_local_ai/github_view.py)). Also issues, files, runs, search.
+- **Work**: projects are copied straight into the AI's safe computer, where it builds and tests them, and go back as a pull
+  request. It can also add commits to one that's open: fix its checks, solve conflicts, do what a review asks.
+- **Everything around it**: comment, review with remarks on lines, open and close issues, label, run failed checks again, make
+  private repositories, merge and release. Merging and releasing need your yes, unless your own AI has full autonomy.
+- **Looking after it** ([`github_watch.py`](src/mcos_local_ai/github_watch.py)): while the computer is on, a pull request your
+  own AI opened is watched. When a check fails or somebody who works on the project comments, an AI deals with it in a new
+  chat, at most 5 times in a row. For an online AI you switch it on under the pull request. Comments by strangers don't start
+  anything. An issue with the label `mcos-ai` is worked on too, so you can hand out work from your phone. Both can be switched off
+  in Settings.
+
+The AIs never see the sign-in: MCOS AI sends their commits itself, to a new `mcos-ai/…` branch or on top of an open pull request,
+never to a main branch, after the small AIs allowed it and no key or password was found in them. See
+[`pull_requests.py`](src/mcos_local_ai/pull_requests.py).
 
 ## An AI on this computer
 

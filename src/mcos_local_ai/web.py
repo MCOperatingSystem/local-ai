@@ -199,11 +199,18 @@ def search(q, get=None, un=False):
             raise
         found = []
     if un:
-        try:
-            found = [r for r in _search(q + " site:un.org", get) if is_un(r[1])][:4] + found
-        except RuntimeError:
-            if not found:
-                raise
+        why = None
+        for more in (q + " site:un.org", "un.org United Nations " + q):     # (engines often refuse "site:")
+            try:
+                there = [r for r in _search(more, get) if is_un(r[1])][:4]
+            except RuntimeError as e:
+                why = e
+                continue
+            if there:
+                found = there + found
+                break
+        if not found and why:
+            raise why
     found = list({r[1]: r for r in reversed(found)}.values())[::-1]
     return sorted(found, key=lambda r: not is_un(r[1]))
 

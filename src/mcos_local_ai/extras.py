@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import artifacts, coding, compact, connections, connectors, export, guard, memory, office, projects, providers, research, schedule, skills
+from . import artifacts, coding, compact, connections, connectors, export, github_tools, guard, memory, office, projects, providers, research, schedule, skills
 
 
 def _tool(name, description, required=(), /, **props):
@@ -121,7 +121,7 @@ class Extras:
         if self.private:
             return system
         if self.coding:
-            system += coding.rules(self.safe)
+            system += coding.rules(self.safe) + (github_tools.RULES if github_tools.ready() else "")
         if self.person is not None:
             return system
         more = skills.for_prompt()
@@ -131,7 +131,7 @@ class Extras:
             more += projects.for_prompt(p)
         more += memory.for_prompt(self.company)
         if self.unattended:
-            more += schedule.NOBODY.format(name=self.unattended["name"], when=schedule.said(self.unattended))
+            more += schedule.NOBODY.format(name=self.unattended["name"], when=self.unattended.get("when") or schedule.said(self.unattended))
         if self.company:
             for v, kind in guard.by_rules(more):
                 guard.add(self.chat(), v, kind)

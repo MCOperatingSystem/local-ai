@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
@@ -10,7 +11,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDi
                              QMenu, QMessageBox, QProgressBar, QRadioButton, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import (brain, browsers, cleanup, config, connections, github, home, localai, mc_team, ollama, overseers,
+from . import (brain, browsers, cleanup, config, connections, github, github_watch, home, localai, mc_team, ollama, overseers,
                own_browser, ratings, remote, secure)
 from .hardware import GB
 from .widgets import NAME, Page, background, box, btn, clear, lab, open_link, row, tool
@@ -489,12 +490,19 @@ class GitHubCard(QFrame):
     def fill(self):
         clear(self.lay)
         self.lay.addWidget(lab("GitHub", "sub"))
-        self.lay.addWidget(lab("AIs can copy your projects and open pull requests. They never see the "
-                               "sign-in, and never change a project directly.", "soft"))
+        self.lay.addWidget(lab("AIs can read and copy your projects, open pull requests, comment and review. They never see "
+                               "the sign-in, never change a project directly, and only merge when you say yes.", "soft"))
         if github.token():
-            self.lay.addLayout(row(lab(f"✓ Signed in as {github.user()}", wrap=False), btn(
+            until = f", until {github.until()}" if github.until() else ""
+            self.lay.addLayout(row(lab(f"✓ Signed in as {github.user()}{until}", wrap=False), btn(
                 "Sign out", lambda: (github.sign_out(), self.fill()), "line"), stretch=0))
+            care = QCheckBox("Look after pull requests that your own AI opened: fix failed checks and answer comments")
+            care.setChecked(github_watch.on())
+            care.toggled.connect(github_watch.switch)
+            self.lay.addWidget(care)
             return
+        if shutil.which("gh"):            # the GitHub command line is here, maybe signed in
+            self.lay.addLayout(row(btn("Use the sign-in of the GitHub command line", self.from_gh, "line")))
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.EchoMode.Password)
         self.token.setPlaceholderText("Paste the token from GitHub here")
@@ -503,6 +511,12 @@ class GitHubCard(QFrame):
                                    "line")))
         self.lay.addLayout(row(self.token, btn("2. Sign in", lambda: self.sign_in(self.token.text()),
                                                "main"), stretch=0))
+
+    def from_gh(self):
+        token = github.from_gh_cli()
+        if not token:
+            return self.settings.say("The GitHub command line isn't signed in here. Use a token instead.", True)
+        self.sign_in(token)
 
     def sign_in(self, token):
         if not token.strip():

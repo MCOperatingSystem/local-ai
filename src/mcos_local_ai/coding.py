@@ -6,6 +6,7 @@ build failed."""
 
 import copy
 import difflib
+import os
 import re
 
 from . import catalog, fit, localai, picker, ratings, remote, vm
@@ -23,17 +24,21 @@ FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go
 BUILDS = ("safe_computer", "machine_command", "run_command")
 TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command",
          "github_clone", "github_pull_request")
+GITHUB = r"git|\bpr\b|pull|issue|merg|review|comment|releas|repo|check|\bci\b|branch|draft|label"
 # An own AI's memory is small, and the description of every tool takes a part of it. These stay out of a
 # chat about code, unless the newest message sounds like one of them.
 ASIDE = {"country_facts": r"countr|capital|population", "wikipedia": r"wiki|who (is|was)|history",
          "mcos_store_apps": r"store|install", "mcos_store_install": r"store|install",
          "update_computer": r"updat|upgrad", "make_document": r"docx?\b|word|pdf|excel|xlsx|slides|pptx|document",
          "deep_research": r"research", "schedule_task": r"schedul|every|remind|daily|weekly|tomorrow|later",
-         "scheduled_tasks": r"schedul|remind|tasks?\b", "save_skill": r"skill|always|from now on"}
+         "scheduled_tasks": r"schedul|remind|tasks?\b", "save_skill": r"skill|always|from now on",
+         "github_act": GITHUB, "github_search": GITHUB}
 STEPS = 250                   # building something takes more steps than a question
 OUTPUT = 12000                # what an own AI gets of a command's output when its memory is bigger
 BIGGER = (65536, 49152, 32768, 24576)
-NUDGES = 2
+NUDGES = 4
+# they want something done about a GitHub link, not only to know something
+WORK = re.compile(r"\b(fix|work on|solve|resolve|implement|repair|change|add|finish|do (this|it)|look after)\b", re.I)
 
 
 def about(messages):
@@ -186,9 +191,6 @@ ELSEWHERE = ("(This ran in the home folder on the person's computer. If you mean
              "safe_computer: neither one sees the other's files.)")
 
 
-THERE = "\n(That path is in your safe computer. Only the safe_ tools see it, like safe_read, safe_edit or safe_computer with ls.)"
-
-
 def in_safe(messages):
     """Whether the AI works in its safe computer."""
     return any(c["name"].startswith("safe_") for m in messages for c in m.get("calls") or [])
@@ -209,6 +211,36 @@ def unbuilt(messages):
     return False
 
 
+SEND = re.compile(r"github_pull_request with folder .*? and .*?(?=\. That commits)")       # (github_tools.copy_ahead)
+
+
+def owes(messages):
+    """What still has to be sent to GitHub, when they asked for work there. None when it's sent, or they didn't."""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    new = messages[at] if messages else {}
+    if not (send := SEND.search(new.get("note") or "")):
+        return None
+    sent = {c["id"] for m in messages[at:] for c in m.get("calls") or [] if c["name"] == "github_pull_request"}
+    if any(m["role"] == "tool" and m["id"] in sent and not m.get("error") for m in messages[at:]):
+        return None
+    changed = any(m["role"] == "tool" and m.get("name") in ("safe_edit", "safe_write") and not m.get("error") for m in messages[at:])
+    return ("Change the files in the copy with safe_edit, then call " if not changed else
+            "You changed files already. Check them once more, then call ") + send[0]
+
+
+FIXED = re.compile(r"\b(fixed|corrected|repaired|changed|replaced|added)\b", re.I)
+CHANGES = re.compile(r"\b(sed|patch|tee|perl|python3?|git|mv|cp)\b|>")
+
+
+def only_says(messages):
+    """Whether it says it changed something in this answer, although no tool did."""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    calls = [c for m in messages[at:] for c in m.get("calls") or []]
+    return bool(FIXED.search(messages[-1].get("text") or "")) and any(c["name"] == "safe_computer_put" for c in calls) and not any(
+        c["name"] in ("safe_write", "safe_edit", "write_file", "edit_file") or
+        c["name"] in BUILDS and CHANGES.search(re.sub(r"\bcp -\w+ \S+ \S+", "", str(c["args"].get("command")))) for c in calls)
+
+
 def unreadable(messages):
     """What to tell an own AI whose tool call got lost."""
     said = (messages[-1].get("text") or "").strip()
@@ -217,12 +249,37 @@ def unreadable(messages):
             "and write valid JSON: in a text, a new line is \\n and a quotation mark is \\\".)")
 
 
+PATH = re.compile(r"(?<![\w/.:])[~/][^\s\"'`,;:!?*)]+")
+PUT = re.compile(r"\b(copied|saved|created|written|placed|put)\b", re.I)
+
+
+WANTED = re.compile(r"\b(?:copy|save|put|write|export)\b[^.\n]*?\b(?:to|in|into|as|at)\s+[`\"']?$", re.I)
+
+
+def not_there(messages):
+    """A place where the person wanted something, or where it says it put something, although nothing is there."""
+    said = messages[-1].get("text") or ""
+    asked = next((m.get("text") or "" for m in reversed(messages) if m["role"] == "user"), "")
+    for m in PATH.finditer(asked):
+        p = m[0].rstrip("./")
+        if p.count("/") > 1 and not os.path.exists(os.path.expanduser(p)) and (
+                WANTED.search(asked[:m.start()]) or p in said and PUT.search(said)):
+            return p
+    return None
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
     said = (messages[-1].get("text") or "").strip()
     if said.endswith("?"):
         return None
+    if owed := owes(messages):
+        return (f"(Note from MCOS AI: nothing was sent to GitHub yet, so this isn't done. {owed}. If it really can't be done, "
+                "ask the person one question that ends with a question mark.)")
+    if not said:
+        return ("(Note from MCOS AI: you stopped without saying anything. If something the person asked for isn't done yet, do "
+                "it now with your tools. When it's all done, say what you did.)")
     if LATER.search(said[-300:]):
         return ("(Note from MCOS AI: you only said what you'd do, but didn't do it:\n" + said[-600:] +
                 "\nDo it now: answer with the tool call, without announcing it again.)")
@@ -230,6 +287,12 @@ def unfinished(messages):
     if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
         return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "
                 "with your tools. If it really can't be done here, say plainly what doesn't work and why.)")
+    if only_says(messages):
+        return ("(Note from MCOS AI: you say something was changed, but none of your tools changed a file. Change it now with "
+                "safe_edit, run it, and copy it again if the person wanted a copy.)")
+    if p := not_there(messages):
+        return (f"(Note from MCOS AI: there's nothing at {p}. Do it now with your tools. What's in the safe computer gets there with "
+                f"safe_computer_copy, folder {p}.)")
     if unbuilt(messages[:-1]):
         return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
                 "tools, and look at what it really prints. Then answer.)")

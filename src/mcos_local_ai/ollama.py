@@ -295,6 +295,10 @@ def start_crew(n):
         try:
             for m in call("/api/ps").get("models", []):      # (it first finishes what it's writing)
                 call("/api/generate", {"model": m["name"], "keep_alive": 0}, timeout=60)
+            for _ in range(60):       # both in memory at once can be more than there is
+                if not call("/api/ps").get("models"):
+                    break
+                time.sleep(0.5)
         except OllamaError:
             pass
 
@@ -310,6 +314,8 @@ def stop_crew():
             except subprocess.TimeoutExpired:
                 p.kill()
         if p:
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL)       # an AI it loaded may hold its memory a little longer
             with contextlib.suppress(OSError):
                 os.remove(_crew_note())
 

@@ -148,6 +148,9 @@ jobs:
       - run: python3 tests/e2e_extras.py
         env:
           QT_QPA_PLATFORM: offscreen
+      - run: python3 tests/e2e_github.py
+        env:
+          QT_QPA_PLATFORM: offscreen
       - run: python3 tests/e2e_computer.py
 
   vm:
@@ -188,6 +191,32 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
           pip install -q numpy
       - run: python3 tests/e2e_coding.py
+
+  github:
+    # reads the real GitHub; a real small model fixes an issue and a failed check from its real safe computer
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy && python3 tests/e2e_github_real.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Tools and KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils xorriso passt openssh-client bubblewrap
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+      - run: python3 tests/e2e_github_model.py
 
   web:
     # searching and reading pages on the real web, in the AI's own browser

@@ -473,9 +473,11 @@ def exists(path):
     return _quick(f"cd {WORK} && test -e {_q(inside(path))} && echo yes") == "yes\n"
 
 
-def copy_in(path):
+MADE = ("node_modules", "__pycache__", ".gradle", ".venv", "venv")
+
+
+def copy_in(path, skip=MADE):
     """Copies a file or folder of this computer into the work folder, without what a build makes again."""
-    skip = ("node_modules", "__pycache__", ".gradle", ".venv", "venv")
     ssh = " ".join(_q(a) for a in ssh_cmd())
     r = subprocess.run(["bash", "-c", "set -o pipefail; tar " + " ".join(f"--exclude={s}" for s in skip)
                         + f" -C {_q(os.path.dirname(path))} -cf - -- {_q(os.path.basename(path))} | "
