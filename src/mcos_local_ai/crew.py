@@ -436,13 +436,20 @@ class Crew(team.Team):
         self._fits = (big, localai.MORE) if big >= min(4, small) else (small, localai.CTX)
         return self._fits
 
+    def several(self):
+        """Whether more agents than one come: the person said so, or the manager starts others right after."""
+        now = next((m for m in reversed(self.lead.brain.messages) if m.get("calls")), {}).get("calls") or []
+        return (self.wanted("code") or 1) > 1 or sum(c["name"] == "agents_start" for c in now) > 1
+
     def ready(self, picked):
         """Before the first agents work on this computer: a runner that answers several at once."""
         with self.setting:
             if self.runner or not any(s.here for s in picked):
                 return
+            if any(m.seat.here and m.group in self.working for m in self.members[1:]):
+                return                    # one is in the usual runner: both runners at once fill the memory
             n, self.space = self.fits()
-            if (n > 1 and (len(picked) > 1 or self.groups) and not ollama.MANUAL) and ollama.binary():
+            if (n > 1 and (len(picked) > 1 or self.groups or self.several()) and not ollama.MANUAL) and ollama.binary():
                 try:
                     self.lead.brain.status("Getting ready for several agents")
                     ollama.start_crew(n)
@@ -581,7 +588,7 @@ class Crew(team.Team):
         """One agent does one thing. (its answer, whether it failed)
         Where only one can write at a time, the next one starts after it: taking turns at every step, each of
         them would have the AI read its whole chat again."""
-        if me.seat.company or self.width(me.seat) > 1:
+        if me.seat.company or me.seat.here and (self.runner or 1) > 1:
             return self._job(me, text, fresh)
         with self.changed:
             gate = self.gates.setdefault("job " + me.seat.key, Gate(1))

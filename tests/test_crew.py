@@ -231,6 +231,30 @@ class Crew(unittest.TestCase):
         self.assertEqual(len(self.crew.members), 2)
         self.assertIn("The person wants 1 at a time", json.dumps(self.chat["messages"]))
 
+    def test_never_two_runners_at_once(self):
+        """The second one started while the first agent was in the usual runner, and the memory was full."""
+        a, b = (use("agents_start", kind="code", task=t) for t in "AB")
+        both = {**a, "calls": a["calls"] + b["calls"]}
+        self.boss = [both, say("ok"), say("ok"), say("ok")]
+        self.talk()
+        self.assertEqual(self.crews, [4])
+        at = {who: api for who, _, api, *_ in self.used if who != "boss"}
+        self.assertEqual(at["Coder 1"], at["Coder 2"])
+        go = threading.Event()
+
+        def act(me, messages, text):
+            if me == "boss":
+                if len(self.boss) == 3:
+                    go.set()
+                return self.boss.pop(0)
+            go.wait(5)
+            return say("ready")
+        self.act, self.crews[:] = act, []
+        self.boss = [use("agents_start", kind="code", task="A"), use("agents_start", kind="code", task="B"), *[say("ok")] * 3]
+        self.talk("Make another one")
+        self.assertEqual(self.crews, [], "the second one waits its turn in the usual runner")
+        self.assertEqual(len(self.crew.members), 3)
+
     def test_one_after_the_other_where_only_one_can_write(self):
         self.slots, order = 1, []
 
