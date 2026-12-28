@@ -10,7 +10,7 @@ Every one is an assistant.Assistant of its own, with its own tools and its own c
 * An own AI that gets work from an online one doesn't have full autonomy for it, and overseers by
   that maker don't count (Assistant.under). Otherwise an online AI could have it do what it may not
   do itself. The answer to something it asked for itself is only information, like a web page.
-* Teammates have no part in private chats and don't use the browser beside the chat."""
+* Teammates have no part in private chats and only read pages in the browser, without clicking."""
 
 import threading
 

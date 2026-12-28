@@ -51,7 +51,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
+from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, mcbrowser, office, ollama, overseers,
                paths, providers, pull_requests, remote, store, vm, web)
 
 MAX_STEPS = 60
@@ -83,10 +83,13 @@ LONG = ("You get the answer when it's done. It's stopped when nothing moves for 
         "your own programs with `timeout 20 ...`, and start a server with & behind it.")
 MINUTES = ("integer", f"Only for long builds: how long it may take, up to {jobs.LONGEST // 60}")
 TOOLS = [
-    _tool("web_search", "Search the web. Returns titles, links and short texts. Use it for "
+    _tool("web_search", "Search the web in your browser. Returns titles, links and short texts. Use it for "
           "anything that may have changed or that you aren't sure about.", ["query"],
-          query=("string", "What to search for")),
-    _tool("open_page", "Read a web page as plain text (a search result or any http(s) link).",
+          query=("string", "What to search for"),
+          un=("boolean", "Also look for United Nations documents. Only for what the UN works on: countries and their "
+              "people, human rights, refugees, health, climate, food, poverty, peace, international law")),
+    _tool("open_page", "Read a web page as plain text (a search result or any http(s) link). It "
+          "opens in your browser, in a tab without the person's sign-ins.",
           ["url"], url=("string", "The address"),
           page=("integer", "Part of a long page, from 1")),
     _tool("country_facts", "Population, size, languages, capital, currency and neighbours of every "
@@ -140,8 +143,8 @@ STORE_TOOLS = [
           "happened.", []),
 ]
 BROWSER_TOOLS = [
-    _tool("browser_open", "Open a website in the browser beside this chat, which the person "
-          "sees too. Use it instead of open_page when a site needs clicking, typing or the "
+    _tool("browser_open", "Open a website in your browser window, which the person sees "
+          "too. Use it instead of open_page when a site needs clicking, typing or the "
           "person's sign-in. Returns the page's text and its numbered links, buttons and "
           "boxes.", ["url"], url=("string", "The address")),
     _tool("browser_read", "Read the page that's open in the browser again, with its numbered "
@@ -245,8 +248,9 @@ def system_prompt(browser, today=None):
         system = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
     except OSError:
         system = "Linux"
-    beside = (" Use the browser beside the chat (browser_open and the other browser tools) "
-              "for sites that need clicking or a sign-in." if browser else "")
+    beside = (" You have a browser of your own (MC-Browser) in its own window, where the person sees "
+              "everything you do. Use browser_open and the other browser tools for sites that need "
+              "clicking or a sign-in." if browser else "")
     if vm.possible():
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
                    "build and try programs without touching the person's files.")
@@ -260,6 +264,8 @@ question needs no tool, just answer it.
 How to talk: many people here know nothing about computers. Use everyday words and short \
 answers, and say what you did and what they'll see. Keep commands and technical details out of \
 the answer unless they ask or clearly know them. When facts come from the web, link the pages. \
+When a document by the United Nations or its agencies answers the question, use it before other \
+websites; for everything else the UN doesn't matter. \
 Never load anything from wikipedia.org: AI traffic is a burden for Wikipedia. For facts about \
 countries use country_facts.
 
@@ -364,7 +370,7 @@ def host(url):
 
 class Assistant(extras.Extras):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
-    window's side. browser: browser_panel.Browser or None."""
+    window's side. browser: own_browser.Browser or None."""
 
     def __init__(self, approve, browser=None, auto=False, cancelled=lambda: False, full=False):
         self.approve, self.browser, self.auto = approve, browser, auto
@@ -497,7 +503,8 @@ class Assistant(extras.Extras):
                     text += self.team.news(self.me)
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
                        "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
-                       **({} if self.company or call["name"] in PUBLIC else {"home": True})}
+                       **({} if self.company or call["name"] in PUBLIC else {"home": True}),
+                       **({"window": True} if web.through and call["name"] == "open_page" else {})}
                 messages.append(res)
                 see(messages, 2 if self.company else 1)
                 event("result", res)
@@ -710,10 +717,14 @@ class Assistant(extras.Extras):
         if missing:
             return f"Missing: {', '.join(missing)}. Nothing was done.", True
         try:
+            if web.through and name in ONLINE:      # the first time it has to be downloaded
+                mcbrowser.get(self.status, self.cancelled)
             no = self.check(name, args)
             out = (no, True) if no else getattr(self, "do_" + name)(args)
         except providers.Cancelled:
             raise
+        except mcbrowser.Stopped:
+            raise providers.Cancelled() from None
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
             return f"That didn't work: {why or e.__class__.__name__}", True
@@ -776,7 +787,7 @@ class Assistant(extras.Extras):
                                        str(a["query"]), re.I):
             return ("The MCOS Store isn't a website, it's an app on this computer. Get an app from it "
                     "with mcos_store_install.\n" + store.listing())
-        res = web.search(str(a["query"]))
+        res = web.search(str(a["query"]), **({"un": True} if a.get("un") is True else {}))
         return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
 
     def do_wikipedia(self, a):
@@ -1325,7 +1336,7 @@ class Assistant(extras.Extras):
         m.do("off")
         return f"{m.name} is switching off. What's in it stays."
 
-    # the browser beside the chat
+    # the browser
 
     def page_now(self, a=None):
         """The open page for the AI, after checking it may see this site (a click can lead to
@@ -1395,7 +1406,7 @@ class Assistant(extras.Extras):
             return self.page_now()
         if item.get("secret"):
             return ("That box is for a password or card. Only the person fills it in: ask them "
-                    "to do it in the browser beside the chat."), True
+                    "to do it in your browser window (\"MCOS AI's browser\")."), True
         if item["kind"] != "box":
             return "That isn't a box to type in.", True
         send = a.get("send") is True
@@ -1409,6 +1420,7 @@ class Assistant(extras.Extras):
 _safe = threading.Lock()
 _built = set()                 # safe computers whose compilers were looked after
 # what these say is no secret of the person's, so an online AI may see it later in the chat
+ONLINE = ("web_search", "open_page", "deep_research", "browser_open")      # what needs the browser
 PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research")
 # what the small AI looks at before an online AI does it
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",

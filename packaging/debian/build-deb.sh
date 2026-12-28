@@ -12,7 +12,7 @@ Package: mcos-local-ai
 Version: $version-1
 Architecture: all
 Maintainer: MC OS <noreply@github.com>
-Depends: python3, python3-pyqt6, python3-cryptography, python3-numpy, polkitd | policykit-1, bubblewrap, git, libglib2.0-bin, libsecret-tools, tar, zstd, qemu-system-x86 | qemu-system-arm, qemu-utils, passt, xorriso, openssh-client
+Depends: python3, python3-pyqt6, python3-cryptography, python3-numpy, polkitd | policykit-1, bubblewrap, git, libglib2.0-bin, libsecret-tools, tar, zstd, qemu-system-x86 | qemu-system-arm, qemu-utils, passt, xorriso, openssh-client, libgtk-3-0t64 | libgtk-3-0, libasound2t64 | libasound2
 Recommends: python3-pyqt6.qtwebengine, pulseaudio-utils | alsa-utils, libnotify-bin, poppler-utils, xdg-utils, qemu-efi-aarch64
 Section: utils
 Priority: optional

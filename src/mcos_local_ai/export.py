@@ -17,13 +17,15 @@ import json
 import re
 import time
 
-from . import guard, paths, providers
+from . import guard, paths, providers, web
 
 FAILED = " (didn't work)"
 PATIENCE = 180                # seconds the small AI may look for passwords
-HOW = {"open_page": "in the background, not in the visible browser",
-       "research": "for research, in the background, not in the visible browser",
-       **{n: "in the browser beside the chat" for n in
+# where a page was opened. HIDDEN: in chats from before the AI had a window for that, and without a screen
+HIDDEN = "in the background, not in the visible browser"
+HOW = {"open_page": "in the AI's browser window, in a tab without sign-ins",
+       "research": "for research, in the AI's browser window, in a tab without sign-ins",
+       **{n: "in the visible browser" for n in
           ("browser_open", "browser_read", "browser_click", "browser_type")}}
 # sign-ins and one-time codes in addresses
 IN_URL = re.compile(r"((?:[?&#]|&amp;)(?:[\w.-]*(?:token|secret|password|passwd|signature|session|session_?id|api_?key)|"
@@ -34,7 +36,7 @@ LOGIN = re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@")
 def log(chat, at, **row):
     """Something that isn't in the chat's messages, but matters when something goes wrong.
     at: how many messages were there then."""
-    chat.setdefault("log", []).append({"at": at, "time": time.time(), **row})
+    chat.setdefault("log", []).append({"at": at, "time": time.time(), **row, **({"window": True} if web.through else {})})
 
 
 def forget_after(chat, at):
@@ -132,7 +134,7 @@ def _step(name, args, result, pages, who=""):
     from .assistant import SECRET
     text, bad = (result["text"], result.get("error")) if result else ("(It was still working on this.)", False)
     given = "\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}" for k, v in args.items())
-    how = HOW.get(name, "")
+    how = HIDDEN if name == "open_page" and result and not result.get("window") else HOW.get(name, "")
     if how and not bad:
         url = re.search(r"^https?://\S+$", text[:3000], re.M)
         pages.append((url.group() if url else str(args.get("url") or "?"), how))
@@ -149,8 +151,9 @@ def _row(r, pages):
     if what == "step":
         return _step(r["name"], r["args"], r, pages, f"{r['who']}: ")
     if what == "page":
-        pages.append((r["url"], HOW["research"] + ("" if r["text"] else ", couldn't be read")))
-        return (f"### Research page: {r['title']}\n\n{r['url']}\n\n*{HOW['research']}, looking for: {r['words']}*\n\n"
+        how = HOW["research"] if r.get("window") else "for research, " + HIDDEN
+        pages.append((r["url"], how + ("" if r["text"] else ", couldn't be read")))
+        return (f"### Research page: {r['title']}\n\n{r['url']}\n\n*{how}, looking for: {r['words']}*\n\n"
                 + (block(r["text"]) if r["text"] else "It couldn't be read."))
     return f"*{when} {r['text']}*" + ("\n\n" + block(r["detail"]) if r.get("detail") else "")
 
