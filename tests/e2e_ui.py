@@ -505,8 +505,10 @@ with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Standar
     w.open_private()
     assert w.unsaved() and w.private_btn.isChecked()
 assert not os.path.exists(paths.chats())
-assert not any("whispered" in open(os.path.join(d, f), errors="replace").read()
-               for d, _, fs in os.walk(os.environ["MCOS_LOCAL_AI_HOME"]) for f in fs)
+for d, _, fs in os.walk(os.environ["MCOS_LOCAL_AI_HOME"]):
+    for f in (os.path.join(d, f) for f in fs):
+        # (the open browser's lock is a link to nowhere)
+        assert not os.path.isfile(f) or "whispered" not in open(f, errors="replace").read(), f
 QTest.keyClick(w, Qt.Key.Key_Escape)
 until(lambda: not w.private())
 assert w.chat["messages"] == [] and len(chats.listing()) == listed
