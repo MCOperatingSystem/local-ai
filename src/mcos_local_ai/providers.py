@@ -12,6 +12,7 @@ back only to the same connection and model; every other model gets the plain ver
 Plain HTTP from Python's standard library, because the app ships as a .deb, .rpm and Arch
 package and the companies' SDKs aren't packaged for all three."""
 
+import contextvars
 import http.client
 import json
 import re
@@ -46,6 +47,13 @@ class ProviderError(Exception):
 
 class Cancelled(Exception):
     pass
+
+
+LONGEST = 8192                # tokens an own AI writes at once, about ten minutes on a slow computer
+# In a team everybody waits for the one that's writing, so there it also counts for AIs that think first:
+# on a home PC some of them think for hours when nothing stops them. A dict: "lost" once one never got to an
+# answer, from then on it doesn't think any more.
+hurried = contextvars.ContextVar("hurried", default=None)
 
 
 # --- how long an AI thinks before it answers ------------------------------------------------------
@@ -679,10 +687,24 @@ def _ollama_body(model, system, messages, tools, ctx):
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
         entry = ratings.known(model)
-        if ctx and entry and not entry.get("thinks"):
+        if hurried.get() is not None:
+            body["options"]["num_predict"] = LONGEST
+            if hurried.get().get("lost"):
+                body["think"] = False
+        elif ctx and entry and not entry.get("thinks"):
             # a small one can repeat itself inside a tool call until its memory is full, and nobody sees it
-            body["options"]["num_predict"] = max(4096, ctx // 3)
+            body["options"]["num_predict"] = min(LONGEST, max(4096, ctx // 3))
     return body
+
+
+def _no_more_thinking():
+    if hurried.get() is not None:
+        hurried.get()["lost"] = True
+
+
+def _unfinished(text):
+    _no_more_thinking()               # what it thought took the room that the call needed
+    return {"text": text, "calls": [], "broken": True}, False
 
 
 def warm(model, system, messages, tools, ctx):
@@ -704,14 +726,21 @@ def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
         del body["think"]             # this one doesn't think at all, or can't leave it
         msg, lost = _ollama_answer(body, messages, event, cancelled)
     if lost:                          # it thought until its memory was full: once more without
+        _no_more_thinking()
         try:
             msg, lost = _ollama_answer({**body, "think": False}, messages, event, cancelled)
         except ollama.OllamaError:
             pass                      # this one can't answer without thinking
     if lost:
+        if hurried.get() is not None:
+            raise ProviderError("It only thought and never got to an answer.")
         raise ProviderError("The AI thought until its memory was full and never got to an answer. Ask "
                             "for a smaller step, start a new chat, or pick another AI below.")
     return msg
+
+
+# llama-server's words for a tool call that stopped in the middle, mostly because the memory was full
+UNFINISHED = "invalid tool call arguments"
 
 
 def _ollama_answer(body, messages, event, cancelled):
@@ -720,6 +749,8 @@ def _ollama_answer(body, messages, event, cancelled):
         resp = ollama.request("/api/chat", body, timeout=1800)
     except urllib.error.HTTPError as e:
         why = ollama._error_text(e)
+        if UNFINISHED in why:
+            return _unfinished("")
         if "does not support tools" in why:
             del body["tools"]
             resp = ollama.request("/api/chat", body, timeout=1800)
@@ -745,6 +776,8 @@ def _ollama_answer(body, messages, event, cancelled):
                 raise Cancelled()
             d = json.loads(line)
             if d.get("error"):
+                if UNFINISHED in d["error"]:
+                    return _unfinished(text)
                 raise ollama.OllamaError(d["error"])
             m = d.get("message") or {}
             if m.get("thinking"):
@@ -767,5 +800,7 @@ def _ollama_answer(body, messages, event, cancelled):
     # Ollama says nothing about a tool call it can't read (a mistake in its JSON, a tool that isn't there) and
     # leaves it out. It only shows in how much more was written than arrived.
     broken = "tools" in body and not calls and wrote > 20 + (thought + len(text.encode())) / 2
+    if broken and cut:
+        _no_more_thinking()
     return {"text": text + _cut(cut and not broken), "calls": [] if cut else calls, **({"broken": True} if broken else {})}, \
         cut and not text.strip() and not calls and not (broken and not thought)

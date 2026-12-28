@@ -396,6 +396,10 @@ class Step(QWidget):
         self.wait, self.news = text, time.monotonic()
         self._label()
 
+    def heard(self):
+        """Something happened that it waits for."""
+        self.news = time.monotonic()
+
     def flip(self):
         self.body.setVisible(self.body.isHidden())
         if not self.body.isHidden():
@@ -2304,6 +2308,8 @@ class Window(QMainWindow):
     def on_team(self, name, what, data):
         """What a teammate does: one line for each piece of work, with the details inside."""
         step = self.mates.get(name)
+        if self.step:
+            self.step.heard()
         if what == "working":
             if step:
                 step.finish()
@@ -2333,15 +2339,20 @@ class Window(QMainWindow):
         """What a manager's agents do: one line for each group, with everything inside."""
         key = ("crew", group)
         step = self.mates.get(key)
+        if self.step:
+            self.step.heard()
         if what == "start":
             name, ai, task = data
             step = self.mates[key] = self.talk.add(Step(name, " ".join(task.split())[:70], f"{ai}\n\n{task}\n"))
-            step.plain, step.parts, step.ready = step.title, 0, 0
+            step.plain, step.parts, step.ready, step.now = step.title, 0, 0, ""
             return
         if step is None:
             return
         hide = lambda t: guard.shown(self.chat, t)  # noqa: E731
-        if what == "parts":
+        step.heard()
+        if what == "now":                 # (not kept, there's too much of it)
+            step.now = f" · {data[0]}: {hide(data[1])}"
+        elif what == "parts":
             step.parts += data[0]
             step.add("\n\nShared out:\n" + "\n".join(f"{i}. {hide(p)}" for i, p in enumerate(data[1], 1)))
         elif what == "part":
@@ -2352,17 +2363,18 @@ class Window(QMainWindow):
             step.add(f"\n\n{hide(data)}")
         elif what == "call":
             who, call = data
+            step.now = ""
             title, arg = STEPS.get(call["name"], (call["name"], ""))
             about = " ".join(str(call["args"].get(arg, "")).split())[:100] if arg else ""
             step.add(hide(f"\n• {who}: {title}{': ' + about if about else ''}"))
         elif what == "done":
             ok, text = data
+            step.title = step.plain + (f" · {step.ready} of {step.parts} parts done" if step.parts else "")
             step.finish(ok, hide(text))
             del self.mates[key]
             return
         step.details = step.details[-60000:]      # (hundreds of agents write a lot)
-        if step.parts:
-            step.title = f"{step.plain} · {step.ready} of {step.parts} parts done"
+        step.title = step.plain + (f" · {step.ready} of {step.parts} parts done" if step.parts else "") + step.now
         step._label()
 
     def on_ask(self, req):

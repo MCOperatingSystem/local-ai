@@ -220,12 +220,38 @@ def unbuilt(messages):
 SEND = re.compile(r"github_pull_request with folder .*? and .*?(?=\. That commits)")       # (github_tools.copy_ahead)
 
 
+CLONED = re.compile(r"Copied ([\w.-]+/[\w.-]+)(?:, pull request \d+,)? to (.+?)(?: in your safe computer|\. Commit)")
+ON_GITHUB = re.compile(r"\b(github|git ?hub|repo|repos|repository|pull request|push)\b", re.I)
+
+
+def clones(messages):
+    """{repository: folder} of what github_clone copied in this chat, the newest place of each."""
+    return {m[1]: m[2] for x in messages if x["role"] == "tool" and x.get("name") == "github_clone" and not x.get("error")
+            for m in [CLONED.match(x.get("text") or "")] if m}
+
+
+def unsent(messages, at):
+    """Work in a copy of a repository that never left this computer, although the person spoke of GitHub."""
+    have = clones(messages)
+    if not have or not any(ON_GITHUB.search(m.get("text") or "") for m in messages if m["role"] == "user"):
+        return None
+    work, names = False, {c["id"]: c["name"] for m in messages[at:] for c in m.get("calls") or []}
+    for m in messages[at:]:
+        if m["role"] == "tool" and not m.get("error"):
+            name = names.get(m["id"])
+            if name == "github_pull_request":
+                work = False
+            elif name in ("safe_edit", "safe_write", "write_file", "edit_file") or name == "team_wait" and ": done. " in (m.get("text") or ""):
+                work = True
+    return f"Call github_pull_request with folder {list(have.values())[-1]} and a title. That commits and sends it" if work else None
+
+
 def owes(messages):
     """What still has to be sent to GitHub, when they asked for work there. None when it's sent, or they didn't."""
     at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     new = messages[at] if messages else {}
     if not (send := SEND.search(new.get("note") or "")):
-        return None
+        return unsent(messages, at)
     sent = {c["id"] for m in messages[at:] for c in m.get("calls") or [] if c["name"] == "github_pull_request"}
     if any(m["role"] == "tool" and m["id"] in sent and not m.get("error") for m in messages[at:]):
         return None

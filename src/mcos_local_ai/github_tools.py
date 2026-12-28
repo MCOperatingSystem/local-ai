@@ -214,7 +214,8 @@ class GitHubTools:
         number = int(a["pull_request"]) if a.get("pull_request") else None
         what = repo + (f", pull request {number}," if number else "")
         folder = str(a.get("folder") or "").strip()
-        if self.safe and (not folder or vm.inside(folder).startswith(vm.WORK)):
+        # (only a name, without a place: small AIs mean the safe computer)
+        if self.safe and (not folder or not folder.startswith(("/", "~")) or vm.inside(folder).startswith(vm.WORK)):
             if no := self.start_safe():
                 return no, True
             short = os.path.basename(folder.rstrip("/")) if folder and vm.inside(folder).rstrip("/") != vm.WORK else \

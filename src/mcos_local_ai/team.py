@@ -13,9 +13,11 @@ Every one is an assistant.Assistant of its own, with its own tools and its own c
 * Teammates have no part in private chats and only read pages in the browser, without clicking."""
 
 import threading
+import time
 
 from . import assistant, catalog, config, connections, localai, overseers, providers, remote
 
+EVERY = 5                     # seconds between two times the window is told how far a text is
 MOST = 60                     # messages in one answer: two AIs could thank each other forever
 
 
@@ -61,6 +63,8 @@ class Member:
         self.place, self.away = place, away       # away: `place` says where, not the person's switch
         self.inbox, self.asked_by, self.state = [], [], "idle"
         self.messages, self.doing = [], None      # doing: the tool call it's at
+        self.pace = {}                            # for providers.hurried
+        self.at = ["", 0, 0]                      # (thinking or text, how many letters, when the window was told)
         self.group, self.wrote = 0, set()         # for crew.py
 
     def makers(self):
@@ -299,13 +303,41 @@ class Team:
                     me.model = best()
                 known = [c for n, _, c in connections.local_models() if n == me.model]
                 ctx = known[0] if known else localai.CTX
-            me.brain.ask(me.conn, me.model, assistant.system_prompt(False) + self.about(me), me.messages,
-                         lambda kind, data: self.heard(me, kind, data), ctx, self.stream(me))
+            hurry = providers.hurried.set(me.pace)
+            try:
+                me.brain.ask(me.conn, me.model, assistant.system_prompt(False) + self.about(me), me.messages,
+                             lambda kind, data: self.listen(me, kind, data), ctx, self.stream(me))
+            finally:
+                providers.hurried.reset(hurry)
             return me.messages[-1]["text"].strip() or "(It's done.)", False
         except providers.Cancelled:
             raise
         except Exception as e:  # noqa: BLE001 — the one who asked is told
             return f"{me.name} couldn't do it: {e}", True
+
+    def listen(self, me, kind, data):
+        """heard(), and now and then how far it is with a long text or thought."""
+        if kind in ("thinking", "text"):
+            now = time.monotonic()
+            if me.at[0] != kind:
+                me.at = [kind, 0, now]
+            me.at[1] += len(data)
+            if now - me.at[2] >= EVERY:
+                me.at[2] = now
+                self.now(me, f"{'thinking' if kind == 'thinking' else 'writing'}, about {max(1, me.at[1] // 6)} words so far")
+        elif kind in ("call", "message"):
+            me.at = ["", 0, 0]
+        if kind == "call":
+            me.doing = data
+        elif kind == "result" and me.doing and not self.over():
+            self.lead.brain.log(what="step", who=me.name, name=me.doing["name"], args=me.doing["args"],
+                                text=data["text"], error=data["error"])
+        self.heard(me, kind, data)
+
+    def now(self, me, text):
+        """What it's at, for the window."""
+        if not self.over():
+            self.event("team", (me.name, "status", text))
 
     def heard(self, me, kind, data):
         """What happens inside a teammate, as far as the person should see it."""
@@ -316,11 +348,6 @@ class Team:
         elif kind in ("stuck", "machine"):
             self.event(kind, data)
         elif kind in ("call", "status", "result"):
-            if kind == "call":
-                me.doing = data
-            elif kind == "result" and me.doing:
-                self.lead.brain.log(what="step", who=me.name, name=me.doing["name"], args=me.doing["args"],
-                                    text=data["text"], error=data["error"])
             self.event("team", (me.name, kind, data))
 
 

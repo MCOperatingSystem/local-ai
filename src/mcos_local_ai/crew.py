@@ -21,8 +21,8 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import assistant, catalog, connections, fit, hardware, localai, ollama, overseers, paths, providers, ratings, remote
-from . import strengths, team
+from . import assistant, catalog, coding, connections, fit, hardware, localai, ollama, overseers, paths, providers, ratings, remote
+from . import strengths, team, vm
 
 MOST = 500                    # agents in one answer
 ONLINE = 10                   # of them at one company: every one costs money or uses up the plan
@@ -35,6 +35,12 @@ CLOSE = 15                    # an AI on another computer may be this much worse
 # a file or folder that somebody writes about: ~/game, "/home/me/My game"
 PLACE = re.compile(r"""(["'`“])((?:~|/)[^"'`”\n]+)["'`”]|(?<![\w/:.~<])((?:~/|/[\w.])[^\s"'`”,;:!?()<>]*)""")
 
+NUMBERS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+           "ten": 10, "twenty": 20, "fifty": 50, "hundred": 100}
+CODERS = ("coder", "coders", "programmer", "programmers", "developer", "developers")
+MANY = re.compile(rf"\b(\d{{1,3}}|{'|'.join(NUMBERS)})\s+(?:[a-z]+\s+)?({'|'.join(CODERS)}|(?:sub-?)?agents?)\b"
+                  r"(?!\s+(?:is|are|was|were|failed|did|didn't|has|have|got|stopped)\b)", re.I)
+
 ABOUT = """
 
 You're the manager of a team of AI agents. You don't write programs or long texts yourself: your agents do it.
@@ -46,6 +52,8 @@ what the others make and how it fits together.
 - Tasks that need each other's results come one after the other, the rest at the same time.
 - After you started them, call team_wait until every result is there. Look at the results. When something is \
 missing or wrong, tell the agent with team_send, or start others.
+- Work for a GitHub repository is done when it's on GitHub: when the agents are ready, send it with \
+github_pull_request. The agents can't do that.
 - Then tell the person in a few sentences what was made and where it is.
 How many agents: as many as the person says. If they don't say: 1 for a small task, 2 to 5 that work together \
 for a bigger one. {fits}
@@ -181,6 +189,12 @@ class Gate:
     def __init__(self, n):
         self.n, self.free = n, threading.Semaphore(n)
 
+    def full(self):
+        if self.free.acquire(blocking=False):
+            self.free.release()
+            return False
+        return True
+
     @contextlib.contextmanager
     def turn(self, cancelled):
         while not self.free.acquire(timeout=0.3):
@@ -269,6 +283,22 @@ class Crew(team.Team):
 
     # --- starting agents ------------------------------------------------------------------------------
 
+    def wanted(self, kind):
+        """How many agents the person said, the newest time they did, or None. A small manager forgets it."""
+        for text in [m.get("text") or "" for m in reversed(self.lead.brain.messages) if m["role"] == "user"]:
+            for m in reversed(list(MANY.finditer(text))):
+                if m[2].lower() not in CODERS or kind == "code":
+                    n = m[1].lower()
+                    return int(n) if n.isdigit() else NUMBERS[n]
+
+    def clones(self, task):
+        """Where the repositories are that the manager copied from GitHub: it tells its agents a wrong place."""
+        out = []
+        for repo, place in coding.clones(self.lead.brain.messages).items():
+            if place not in task:
+                out.append(f"{repo} is in {place}" + (" in the safe computer" if place.startswith(vm.WORK) else ""))
+        return f"\n\n(From MCOS AI: {'; '.join(out)}. Work there and commit with git.)" if out else ""
+
     def asked(self):
         """What the person wrote lately, the newest first."""
         return [m.get("text") or "" for m in reversed(self.lead.brain.messages) if m["role"] == "user"][:3]
@@ -301,7 +331,16 @@ class Crew(team.Team):
         left = MOST - (len(self.members) - 1)
         if left <= 0:
             return f"There are {MOST} agents already, that's the most. Give them more work with team_send.", True
-        picked, note = self.pick(kind, min(want, left), str(a.get("ai") or ""))
+        said = self.wanted(kind)
+        if said:
+            busy = sum(m.group in self.working for m in self.members)
+            if busy >= said:
+                return (f"The person wants {said} at a time, and that many are working. Nobody was started. Call team_wait, and "
+                        "start the next ones after that."), True
+            left = min(left, said - busy)
+        picked, note = self.pick(kind, min(want, left), str(a.get("ai") or ""), bool(said))
+        if said and want > len(picked):
+            note = f"Only {len(picked)}, because the person wants {said} at a time."
         if not picked:
             return note, True
         lead, under = self.lead.brain, set()
@@ -311,7 +350,7 @@ class Crew(team.Team):
         if company and (no := lead.may_tell(picked[0].label, company, task)):
             return no, True
         self.ready(picked)
-        full = task + ("" if company else self.places(task))
+        full = task + ("" if company else self.places(task) + self.clones(task))
         self.groups += 1
         gid, what = self.groups, strengths.KINDS[kind][1]
         group = []
@@ -338,8 +377,8 @@ class Crew(team.Team):
         return (f"{names} started, with {', '.join(labels)}." + (f" {note}" if note else "")
                 + " Start others that can work at the same time, then call team_wait.")
 
-    def pick(self, kind, n, ai=""):
-        """([a Seat for each agent], something to tell the manager)"""
+    def pick(self, kind, n, ai="", said=True):
+        """([a Seat for each agent], something to tell the manager). said: the person wants that many"""
         can, note = [s for s in self.seats if s.score(kind) > 0], ""
         if ai:
             want = re.sub(r"\W+", "", ai).lower()
@@ -364,6 +403,9 @@ class Crew(team.Team):
         for s in own:
             if s.score(kind) >= own[0].score(kind) - CLOSE:
                 best.setdefault(s.key, s)
+        fit_ = sum(self.width(s) for s in best.values())
+        if n > fit_ and not said:         # more of them don't get done sooner, they only wait for each other
+            n, note = fit_, note or f"Only {fit_}, because the person's computers can't run more at the same time."
         out = []
         for _ in range(n):
             s = min(best.values(), key=lambda s: (s.taken + 1) / self.width(s))
@@ -423,7 +465,10 @@ class Crew(team.Team):
                 if gate is None:
                     n = (self.runner or 1) if key == "here" else AT_ONCE if conn["kind"] != "local" else 1
                     gate = self.gates[key] = Gate(n)
+            if gate.full():
+                self.now(me, "waiting for its turn, another one is thinking")
             with gate.turn(cancelled), ollama.crew() if here and self.runner else contextlib.nullcontext():
+                self.now(me, "reading")
                 return providers.stream(conn, model, system, messages, tools, event, cancelled, ctx)
         return stream
 
@@ -476,8 +521,14 @@ class Crew(team.Team):
             return
         if kind == "call":
             self.event("crew", (me.group, "call", (me.name, data)))
-        elif kind not in ("status", "result"):
+        elif kind == "status":
+            self.now(me, data)
+        elif kind != "result":
             super().heard(me, kind, data)
+
+    def now(self, me, text):
+        if me is not self.lead and not self.over():
+            self.event("crew", (me.group, "now", (me.name, text)))
 
     # --- files --------------------------------------------------------------------------------------------
 
@@ -527,7 +578,19 @@ class Crew(team.Team):
         return text if len(text) <= most else text[:most] + "…"
 
     def job(self, me, text, fresh=True):
-        """One agent does one thing. (its answer, whether it failed)"""
+        """One agent does one thing. (its answer, whether it failed)
+        Where only one can write at a time, the next one starts after it: taking turns at every step, each of
+        them would have the AI read its whole chat again."""
+        if me.seat.company or self.width(me.seat) > 1:
+            return self._job(me, text, fresh)
+        with self.changed:
+            gate = self.gates.setdefault("job " + me.seat.key, Gate(1))
+        if gate.full():
+            self.now(me, "waits until another one is done")
+        with gate.turn(self.over):
+            return self._job(me, text, fresh)
+
+    def _job(self, me, text, fresh):
         with self.changed:
             while me.state != "idle":
                 if self.over():

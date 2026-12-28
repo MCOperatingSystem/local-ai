@@ -751,6 +751,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             if name == "list_folder":
                 return self.run("safe_computer", {"command": "ls -la -- " + shlex.quote(str(args["path"]).strip())})
             return self.run(SAME_IN_SAFE[name], args)
+        if name == "github_act" and args.get("action") == "new_repository" and not args.get("repo"):
+            args = {**args, "repo": re.sub(r"[^\w.-]+", "-", str(args.get("title") or "")).strip("-.")}     # (they put it there)
         missing = [k for k in spec["parameters"]["required"] if args.get(k) in (None, "")
                    and not (name in ("write_file", "edit_file", "artifact_edit", "safe_write", "safe_edit") and args.get(k) == "")]
         if missing:

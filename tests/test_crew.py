@@ -15,7 +15,7 @@ from test_assistant import they_say
 from test_team import GPT, NAS, say, use
 
 from mcos_local_ai import assistant, catalog, chats, connections, crew, fit, guard, hardware, ollama, overseers, providers, remote
-from mcos_local_ai import strengths
+from mcos_local_ai import coding, strengths, team, vm
 
 GROK = {"id": "grok", "kind": "xai", "name": "xAI Grok", "key": "k", "models": [{"id": "grok-5", "name": "Grok 5"}]}
 CHATGPT = {**GPT, "models": [{"id": "gpt-9", "name": "GPT 9"}, {"id": "gpt-9-mini", "name": "GPT 9 mini"}]}
@@ -166,6 +166,150 @@ class Crew(unittest.TestCase):
                 self.assertEqual(told["Coder 1"].strip(), "The game")
             self.assertNotIn(d, told["Writer 1"], "Grok isn't told")
 
+    def test_the_window_hears_what_they_are_at(self):
+        """It said "nothing new for 57 min" whatever they did."""
+        stream = self.stream
+
+        def slow(conn, model, system, messages, tools, event, cancelled, ctx=None):
+            if "You're the agent" in system:
+                self.assertIsNotNone(providers.hurried.get())
+                event("thinking", "hm " * 600)
+                event("thinking", "hm " * 600)
+            else:
+                self.assertIsNone(providers.hurried.get())
+            return stream(conn, model, system, messages, tools, event, cancelled, ctx)
+        self.boss = [use("agents_start", kind="code", task="The game"), say("ok"), say("ok")]
+        with mock.patch.object(providers, "stream", slow), mock.patch.object(team, "EVERY", 0):
+            self.talk()
+        now = [text for who, text in self.notes("now") if who == "Coder 1"]
+        self.assertIn("reading", now)
+        self.assertIn("thinking, about 600 words so far", now)
+
+    def test_a_call_that_stopped_in_the_middle(self):
+        """The runner's error for it ended the agent's work."""
+        class Answer(list):
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        why = 'llama-server returned invalid tool call arguments for "safe_edit": unexpected end of JSON input'
+        lines = [json.dumps(d).encode() for d in ({"message": {"content": "Now"}}, {"error": why})]
+        mark = providers.hurried.set(pace := {})
+        try:
+            with mock.patch.object(ollama, "request", lambda *a, **k: Answer(lines)):
+                msg, _ = providers._ollama_answer({"model": "m", "tools": [1]}, [], lambda *a: None, lambda: False)
+        finally:
+            providers.hurried.reset(mark)
+        self.assertEqual((msg["text"], msg["calls"], msg["broken"], pace), ("Now", [], True, {"lost": True}))
+
+    def test_as_many_as_the_person_says(self):
+        def start(*texts, count=3, slots=4, running=1):
+            self.chat, self.slots, self.events = chats.new("s"), slots, []
+            self.chat["messages"] = [m for t in texts[:-1] for m in ({"role": "user", "text": t, "files": []}, say("ok"))]
+            self.boss = [use("agents_start", kind="code", task="The game", count=count)] * running + [say("ok")] * 4
+            self.talk(texts[-1])
+            return len(self.crew.members) - 1
+        self.assertEqual(start("Make a game"), 3)
+        self.assertEqual(start("Make a game", slots=1), 1, "more would only wait for each other")
+        self.assertEqual(start("Make a game with 3 coders", slots=1), 3)
+        self.assertEqual(start("my GPU isn't that strong mabye just get 1 coder?", "now build it"), 1)
+        self.assertEqual(start("Take 1 coder", "No, use 2 coders"), 2)
+        self.assertEqual(start("Yesterday 1 agent failed. Make a game"), 3)
+        self.assertEqual(start("Get two coders", count=2, running=1), 2)
+
+    def test_no_second_group_beyond_what_the_person_said(self):
+        go = threading.Event()
+
+        def act(me, messages, text):
+            if me != "boss":
+                go.wait(5)
+                return say("ready")
+            if len(self.boss) == 3:
+                go.set()
+            return self.boss.pop(0)
+        self.act = lambda me, messages, text: act(me, messages, text)
+        self.boss = [use("agents_start", kind="code", task="A"), use("agents_start", kind="code", task="B"), say("ok"), say("ok"), say("ok")]
+        self.talk("Only one coder please")
+        self.assertEqual(len(self.crew.members), 2)
+        self.assertIn("The person wants 1 at a time", json.dumps(self.chat["messages"]))
+
+    def test_one_after_the_other_where_only_one_can_write(self):
+        self.slots, order = 1, []
+
+        def act(me, messages, text):
+            if me == "boss":
+                return self.boss.pop(0)
+            if "You lead a group" in text and messages[-1]["role"] == "user":
+                return use("share_out", shared="x", parts=["Part A", "Part B"])
+            if "Your part" in text:
+                order.append(me)
+                if messages[-1]["role"] == "user":
+                    time.sleep(0.05)
+                    return use("country_facts", country="Nowhere")
+            return say("OK")
+        self.act = act
+        self.boss = [use("agents_start", kind="code", task="The game", count=2), say("ok"), say("ok")]
+        self.talk("Two coders make a game")
+        self.assertEqual(len(order), 4)
+        self.assertEqual((order[0], order[2]), (order[1], order[3]))      # nobody in between
+
+    def test_the_export_has_what_the_agents_did(self):
+        def act(me, messages, text):
+            if me == "boss":
+                return self.boss.pop(0)
+            return use("country_facts", country="Nowhere") if messages[-1]["role"] == "user" else say("OK")
+        self.act = act
+        self.boss = [use("agents_start", kind="code", task="The game"), say("ok"), say("ok")]
+        self.talk()
+        self.assertIn(("Coder 1", "country_facts"), [(r.get("who"), r.get("name")) for r in self.chat["log"]])
+
+    def test_work_for_github_gets_there(self):
+        made = {"role": "tool", "id": "c", "name": "github_clone", "error": False, "text":
+                "Copied me/dino to /home/ai/work/dino in your safe computer. Use the safe_ tools there. Commit your changes there"}
+        clone = {"role": "assistant", "text": "", "calls": [{"id": "c", "name": "github_clone", "args": {"repo": "me/dino"}}]}
+        self.assertEqual(coding.clones([made]), {"me/dino": "/home/ai/work/dino"})
+        self.assertEqual(coding.clones([{**made, "text": "Copied me/dino, pull request 3, to ~/My x. Commit your changes"}]),
+                         {"me/dino": "~/My x"})
+        self.chat["messages"] = [{"role": "user", "text": "Work in the github repo", "files": []}, clone, made, say("Copied")]
+        self.boss = [use("agents_start", kind="code", task="The game in ~/dino")] + [say("All done")] * 6
+        self.talk("go on")
+        told = next(u[4] for u in self.used if u[0] == "Coder 1")
+        self.assertIn("me/dino is in /home/ai/work/dino in the safe computer", told)
+        msgs = self.chat["messages"]
+        self.assertIn("github_pull_request with folder /home/ai/work/dino", coding.unfinished(msgs))
+        sent = use("github_pull_request", folder="/home/ai/work/dino", title="Game")
+        done = [*msgs, sent, {"role": "tool", "id": sent["calls"][0]["id"], "name": "github_pull_request", "text": "open", "error": False},
+                say("It's there")]
+        self.assertIsNone(coding.owes(done))
+        self.assertIsNone(coding.owes(msgs[:3]), "it only copied it")
+
+    def test_nobody_thinks_for_hours(self):
+        sent, model = [], "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M"
+        msgs = [{"role": "user", "text": "Go", "files": []}]
+
+        class Answer(list):
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        def request(path, body, **more):
+            sent.append(body)
+            d = {"message": {"content": "Done"}, "done": True} if body.get("think") is False else {
+                "message": {"thinking": "hm"}, "done": True, "done_reason": "length"}
+            return Answer([json.dumps(d).encode()])
+
+        def ask():
+            return providers._ollama({}, model, "s", msgs, [{"name": "x", "description": "", "parameters": {}}],
+                                     lambda *a: None, lambda: False, "", 65536)["text"]
+        with mock.patch.object(ollama, "request", request), mock.patch.object(providers.ratings, "note"):
+            ask()
+            self.assertNotIn("num_predict", sent[0]["options"])          # the person's own chat may take its time
+            sent.clear()
+            mark = providers.hurried.set({})
+            try:
+                self.assertEqual((ask(), ask()), ("Done", "Done"))
+            finally:
+                providers.hurried.reset(mark)
+        self.assertEqual([(b["options"]["num_predict"], b.get("think")) for b in sent],
+                         [(8192, None), (8192, False), (8192, False)])
+
     def test_two_that_talk(self):
         self.parts = ["Part A in a.py", "Part B in b.py"]
         talked = threading.Event()
@@ -213,7 +357,7 @@ class Crew(unittest.TestCase):
         self.parts = [f"Part {n}" for n in range(12)]
         self.boss = [use("agents_start", kind="code", task="An operating system", count=5000), say("ok"), say("Done")]
         began = time.monotonic()
-        self.assertEqual(self.talk(), "Done")
+        self.assertEqual(self.talk("Make an operating system with 500 coders"), "Done")
         self.assertLess(time.monotonic() - began, 60)
         self.assertEqual(len(self.crew.members) - 1, 500)
         worked = {me for me, *_ in self.used} - {"boss"}
