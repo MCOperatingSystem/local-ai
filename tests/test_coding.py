@@ -134,6 +134,16 @@ class Steps(unittest.TestCase):
         self.assertIn("Do it now", saw[1])
         self.go("Which compiler do you want? I can also let me pick one?")
 
+    def test_knows_where_its_project_is(self):
+        ran = []
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe, a.copied = True, "game"
+        with mock.patch.object(a, "start_safe", lambda: None), \
+                mock.patch.object(vm, "run", lambda c, *m: (ran.append(c), (1, "no file"))[1]):
+            self.assertIn("cd /home/ai/work/game &&", a.do_safe_computer({"command": "make"})[0])
+            self.assertNotIn("(This ran", a.do_safe_computer({"command": "cd game \\u0026\\u0026 make"})[0])
+        self.assertEqual(ran[1], "cd game && make")
+
     def test_goes_on_when_it_says_nothing(self):
         msgs, saw = self.go(("safe_computer", {"command": "ls"}), "", "There's nothing in there.")
         self.assertIn("without saying anything", saw[2])

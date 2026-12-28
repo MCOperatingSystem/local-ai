@@ -375,6 +375,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
+        self.copied = ""             # the newest project copied into the safe computer: its folder
         self.coding, self.unready = False, ""     # this chat is about code; what the safe computer lacks
         self.output = OWN_OUTPUT
         self.store = store.here()
@@ -1030,11 +1031,15 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         if knowledge.loads_wikipedia(str(a["command"])):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         most = jobs.limit(a.get("minutes"))
-        code, out = vm.run(str(a["command"]), most, jobs.QUIET, self.cancelled, self.tell,
+        command = str(a["command"]).replace("\\u0026", "&")       # (small AIs write && like that)
+        code, out = vm.run(command, most, jobs.QUIET, self.cancelled, self.tell,
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
             raise providers.Cancelled()
         note, self.unready = self.unready, ""
+        if code and self.copied and self.copied not in command:
+            note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.copied}. If it was for the project, start "
+                     f"the command with: cd {vm.WORK}/{self.copied} && )")
         return f"exit code {code}\n{self.clip(out)}{note}", code != 0
 
     def do_safe_read(self, a):
@@ -1093,6 +1098,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
                     "was changed there. Go on with that one, or rename or delete it there first to start over."), True
         self.status("Copying it into the safe computer…")
         vm.copy_in(p)
+        self.copied = name if os.path.isdir(p) else self.copied
         return (f"{shown(p)} is now {vm.WORK}/{name} in the safe computer. Change it there, and start commands for it with: "
                 f"cd {vm.WORK}/{name} &&")
 

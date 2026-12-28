@@ -284,6 +284,8 @@ class Working(Base):
         self.assertIn(f"Copied anna/game, pull request 7, to {folder}", m[0]["note"])
         m += [{"role": "assistant", "text": "I will do that now.", "calls": []}]
         self.assertIn("nothing was sent", coding.unfinished([*m[:1], {**m[1], "text": "It's fixed."}]))
+        self.assertIn(f"with folder {folder} and number 7. If", coding.unfinished([*m[:1], {**m[1], "text": ""}]))
+        self.assertEqual(self.a.copied, "game-7")
         with open(folder + "/b.txt", "w") as f:
             f.write("fixed\n")
         with open(folder + "/new.txt", "w") as f:

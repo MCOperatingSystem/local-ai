@@ -211,14 +211,21 @@ def unbuilt(messages):
     return False
 
 
+SEND = re.compile(r"github_pull_request with folder .*? and .*?(?=\. That commits)")       # (github_tools.copy_ahead)
+
+
 def owes(messages):
-    """Whether they asked for work on GitHub and nothing was sent there yet."""
+    """What still has to be sent to GitHub, when they asked for work there. None when it's sent, or they didn't."""
     at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     new = messages[at] if messages else {}
-    if "github_pull_request with folder" not in (new.get("note") or ""):       # (github_tools.copy_ahead)
-        return False
+    if not (send := SEND.search(new.get("note") or "")):
+        return None
     sent = {c["id"] for m in messages[at:] for c in m.get("calls") or [] if c["name"] == "github_pull_request"}
-    return not any(m["role"] == "tool" and m["id"] in sent and not m.get("error") for m in messages[at:])
+    if any(m["role"] == "tool" and m["id"] in sent and not m.get("error") for m in messages[at:]):
+        return None
+    changed = any(m["role"] == "tool" and m.get("name") in ("safe_edit", "safe_write") and not m.get("error") for m in messages[at:])
+    return ("Change the files in the copy with safe_edit, then call " if not changed else
+            "You changed files already. Check them once more, then call ") + send[0]
 
 
 def unfinished(messages):
@@ -227,15 +234,14 @@ def unfinished(messages):
     said = (messages[-1].get("text") or "").strip()
     if said.endswith("?"):
         return None
+    if owed := owes(messages):
+        return (f"(Note from MCOS AI: nothing was sent to GitHub yet, so this isn't done. {owed}. If it really can't be done, "
+                "ask the person one question that ends with a question mark.)")
     if not said:
         return ("(Note from MCOS AI: you stopped without saying anything. If something the person asked for isn't done yet, do "
                 "it now with your tools. When it's all done, say what you did.)")
     if LATER.search(said[-300:]):
         return "(Note from MCOS AI: you said what you'd do, but didn't do it. Do it now with your tools.)"
-    if owes(messages):
-        return ("(Note from MCOS AI: nothing was sent to GitHub yet, so this isn't done. Change the files in the copy, run "
-                "the tests, and call github_pull_request with that folder. If it really can't be done, ask the person one "
-                "question that ends with a question mark.)")
     last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})
     if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
         return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "

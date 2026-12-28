@@ -172,6 +172,7 @@ class GitHubTools:
             return f"\n({no})"
         short = at.repo.split("/")[1] + (f"-{number}" if number else "")
         if vm.exists(short):
+            self.copied = short
             return f"\n(MCOS AI: {vm.WORK}/{short} in your safe computer may be a copy of it from earlier.)"
         said, bad = self.run("github_clone", {"repo": at.repo, **({"pull_request": number} if number else {})})
         if bad:
@@ -179,7 +180,8 @@ class GitHubTools:
         send = f"number {number}" if number else f"a title, and a text that says \"Fixes #{at.what}\""
         return (f"\n(From MCOS AI: {said}\n\nSo now: look at the files in {vm.WORK}/{short} with safe_computer and safe_read, "
                 f"change them there with safe_edit, run the project's tests, then call github_pull_request with folder "
-                f"{vm.WORK}/{short} and {send}. It's only done when that worked.)")
+                f"{vm.WORK}/{short} and {send}. That commits what you changed too, so you don't need git. It's only done "
+                "when that worked.)")
 
     # --- working on a project -----------------------------------------------------------------------------------
 
@@ -233,6 +235,8 @@ class GitHubTools:
                 return NO, True
             place = shown(to)
         about = pull_requests.clone(repo, to, self.status, self.cancelled, number)
+        if isinstance(to, pull_requests.Safe):
+            self.copied = os.path.basename(to)
         if number:
             github_watch.busy(repo, number)
         then = f"github_pull_request with number {number} adds your commits to it" if number else \
