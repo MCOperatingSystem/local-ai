@@ -18,6 +18,7 @@ import queue
 import re
 import socket
 import struct
+import subprocess
 import threading
 import time
 
@@ -105,7 +106,7 @@ TYPE_JS = GLOW + r"""(function(id, text, send) {
 
 
 # a page that's about to be left still says it's complete until the next one answers
-LEAVES_JS = "addEventListener('beforeunload', function() { window.__mcosLeaves = true; }, {once: true}); true"
+LEAVES_JS = "window.__mcosLeaves = false; addEventListener('beforeunload', function() { window.__mcosLeaves = true; }, {once: true}); true"
 LEAVING = 8                   # seconds a website gets to answer after a click
 READY_JS = "document.readyState == 'complete' && (window.__mcosLeaves ? 'leaving' : 'ready')"
 
@@ -247,6 +248,7 @@ class Window:
         self.program = mcbrowser.Program(mcbrowser.get(status, cancelled))
         self.moving = threading.Lock()     # one tab opens or closes at a time
         self.lock, self.tabs, self.read, self.watched, self.busy = threading.Lock(), {}, [], {}, set()
+        self.downloads = []                # what began to download in the tabs with the sign-ins
         try:
             self.link = Link(self.program.port, self.event)
             self.link.ask("session.new", capabilities={"alwaysMatch": {     # (questions are for the person)
@@ -261,6 +263,12 @@ class Window:
                 "browsingContext.contextCreated", "browsingContext.contextDestroyed"])
             self.link.ask("session.subscribe", events=["network.beforeRequestSent", "browsingContext.downloadWillBegin"],
                           userContexts=[self.reading])
+            # (saved right away, like the person's own browsers do it, without a window that asks where)
+            os.makedirs(to := downloads(), exist_ok=True)
+            self.link.ask("browser.setDownloadBehavior", userContexts=["default"],
+                          downloadBehavior={"type": "allowed", "destinationFolder": to})
+            self.link.ask("session.subscribe", events=["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"],
+                          userContexts=["default"])
             for _ in range(100):           # (its window may take a moment)
                 if old := [t["context"] for t in self.link.ask("browsingContext.getTree", maxDepth=0)["contexts"]]:
                     break
@@ -292,6 +300,13 @@ class Window:
         elif name == "browsingContext.downloadWillBegin":
             if q := self.watched.get(p["context"]):
                 q.put({"type": "error", "message": "ABORTED"})
+            else:
+                self.downloads.append({"id": p.get("navigation"), "name": p.get("suggestedFilename") or "a file",
+                                       "status": "", "path": ""})
+        elif name == "browsingContext.downloadEnd":
+            for d in self.downloads:
+                if d["id"] == p.get("navigation") and not d["status"]:
+                    d.update(status=p.get("status") or "", path=p.get("filepath") or "")
         elif name == "network.beforeRequestSent" and p.get("isBlocked"):
             q = self.watched.get(p.get("context")) if p.get("navigation") else None
             if q:
@@ -385,6 +400,16 @@ def close():
         w, _window = _window, None
         if w:
             w.close()
+
+
+def downloads():
+    """The person's folder for downloads."""
+    try:
+        out = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    home = os.path.expanduser("~")
+    return out if os.path.isabs(out) and out.rstrip("/") != home else os.path.join(home, "Downloads")
 
 
 def _plain(error):
@@ -532,15 +557,16 @@ class Browser:
             raise RuntimeError("the page didn't load: " + _plain(e)) from e
         self._settle(0.3)
 
-    def _settle(self, least=0.6, most=20):
-        """Waits until the page stopped loading."""
+    def _settle(self, least=0.6, most=20, had=None):
+        """Waits until the page stopped loading, or something began to download (had: how many did before)."""
         time.sleep(least)
-        end = time.monotonic() + most
+        w, _ = self._here()
+        end, had = time.monotonic() + most, len(w.downloads) if had is None else had
         leave = time.monotonic() + LEAVING
         while time.monotonic() < end:
             try:
                 state = self._js(READY_JS)
-                if state == "ready" or state == "leaving" and time.monotonic() > leave:      # (a download doesn't leave)
+                if state == "ready" or len(w.downloads) > had or state == "leaving" and time.monotonic() > leave:      # (a download doesn't leave)
                     break
             except (Closed, TimeoutError):
                 raise
@@ -573,15 +599,23 @@ class Browser:
         w, tab = self._here()
         w.show(tab)
         with w.lock:
-            before = set(w.tabs)
+            before, had = set(w.tabs), len(w.downloads)
         self._js(LEAVES_JS)
         if not self._js(code):
             raise RuntimeError(problem)
-        self._settle(least)
+        self._settle(least, had=had)
         self._follow(before)
 
     def click(self, n):
+        """What began to download because of it: [{"name", "status", "path"}]."""
+        w, _ = self._here()
+        had = len(w.downloads)
         self._do(CLICK_JS % int(n), 0.6, "that's gone from the page; read it again")
+        new = w.downloads[had:]
+        end = time.monotonic() + 3         # (a small one is done by then)
+        while any(not d["status"] for d in new) and time.monotonic() < end:
+            time.sleep(0.1)
+        return new
 
     def type(self, n, text, send):
         self._do(TYPE_JS % (int(n), json.dumps(text), json.dumps(bool(send))), 0.6 if send else 0.2,

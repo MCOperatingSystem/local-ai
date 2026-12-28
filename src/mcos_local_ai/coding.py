@@ -191,6 +191,12 @@ ELSEWHERE = ("(This ran in the home folder on the person's computer. If you mean
              "safe_computer: neither one sees the other's files.)")
 
 
+def in_machine(messages):
+    """Whether the AI used one of its machines with a screen in this answer."""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    return any(c["name"].startswith("machine_") for m in messages[at:] for c in m.get("calls") or [])
+
+
 def in_safe(messages):
     """Whether the AI works in its safe computer."""
     return any(c["name"].startswith("safe_") for m in messages for c in m.get("calls") or [])
