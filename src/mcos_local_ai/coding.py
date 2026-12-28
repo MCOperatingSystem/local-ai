@@ -36,6 +36,9 @@ STEPS = 250                   # building something takes more steps than a quest
 OUTPUT = 12000                # what an own AI gets of a command's output when its memory is bigger
 BIGGER = (65536, 49152, 32768, 24576)
 NUDGES = 2
+OWED = 4                      # the same for a pull request that isn't sent yet
+# they want something done about a GitHub link, not only to know something
+WORK = re.compile(r"\b(fix|work on|solve|resolve|implement|repair|change|add|finish|do (this|it)|look after)\b", re.I)
 
 
 def about(messages):
@@ -208,12 +211,35 @@ def unbuilt(messages):
     return False
 
 
+SEND = re.compile(r"github_pull_request with folder .*? and .*?(?=\. That commits)")       # (github_tools.copy_ahead)
+
+
+def owes(messages):
+    """What still has to be sent to GitHub, when they asked for work there. None when it's sent, or they didn't."""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    new = messages[at] if messages else {}
+    if not (send := SEND.search(new.get("note") or "")):
+        return None
+    sent = {c["id"] for m in messages[at:] for c in m.get("calls") or [] if c["name"] == "github_pull_request"}
+    if any(m["role"] == "tool" and m["id"] in sent and not m.get("error") for m in messages[at:]):
+        return None
+    changed = any(m["role"] == "tool" and m.get("name") in ("safe_edit", "safe_write") and not m.get("error") for m in messages[at:])
+    return ("Change the files in the copy with safe_edit, then call " if not changed else
+            "You changed files already. Check them once more, then call ") + send[0]
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
     said = (messages[-1].get("text") or "").strip()
     if said.endswith("?"):
         return None
+    if owed := owes(messages):
+        return (f"(Note from MCOS AI: nothing was sent to GitHub yet, so this isn't done. {owed}. If it really can't be done, "
+                "ask the person one question that ends with a question mark.)")
+    if not said:
+        return ("(Note from MCOS AI: you stopped without saying anything. If something the person asked for isn't done yet, do "
+                "it now with your tools. When it's all done, say what you did.)")
     if LATER.search(said[-300:]):
         return "(Note from MCOS AI: you said what you'd do, but didn't do it. Do it now with your tools.)"
     last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})

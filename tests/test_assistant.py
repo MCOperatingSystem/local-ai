@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines, mcbrowser,  # noqa: E402
                            ollama, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -901,6 +901,76 @@ class Permission(Base):
         self.assertEqual(kinds, ["message", "call", "result", "message"])
 
 
+class OwnBrowser(unittest.TestCase):
+    """The AI's MC-Browser is a copy of its own, and everything on the web goes through it. (The real one:
+    tests/e2e_browser.py)"""
+
+    def setUp(self):
+        self.home, self.theirs = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for p in (mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": self.home}),
+                  mock.patch.object(mcbrowser, "AVAILABLE", True),
+                  mock.patch.object(mcbrowser, "INSTALLED", (self.theirs,))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.install("1")
+
+    def install(self, build):
+        with open(self.theirs + "/application.ini", "w") as f:
+            f.write(f"BuildID={build}")
+        with open(self.theirs + "/mcbrowser", "w") as f:
+            f.write("#!/bin/sh")
+        os.chmod(self.theirs + "/mcbrowser", 0o755)
+
+    def test_a_copy_of_the_installed_one(self):
+        app = mcbrowser.get()
+        self.assertTrue(app.startswith(self.home + "/"))
+        self.assertTrue(os.access(app + "/tor/tor", os.X_OK))      # its Tor stays out of the person's way
+        self.assertFalse(os.path.exists(self.theirs + "/tor"))
+        self.assertEqual(mcbrowser.get(), app)
+        self.install("2")                      # the person's was updated
+        self.assertNotEqual(mcbrowser.get(), app)
+
+    def test_no_internet(self):
+        os.remove(self.theirs + "/application.ini")
+        with mock.patch.object(mcbrowser, "_latest", side_effect=OSError("no route")):
+            with self.assertRaisesRegex(RuntimeError, "Check the internet"):
+                mcbrowser.get()
+        self.assertEqual([n for n in os.listdir(mcbrowser.folder()) if n.startswith("app-")], [])
+
+    def test_a_damaged_download_isnt_used(self):
+        os.remove(self.theirs + "/application.ini")
+        bad = os.path.join(self.theirs, "x")
+        with open(bad, "w") as f:
+            f.write("nonsense")
+        with mock.patch.object(mcbrowser, "_latest", return_value=("file://" + bad, "00")):
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                mcbrowser.get()
+        self.assertFalse(mcbrowser.ready())
+
+    def test_when_github_answers_no_more_questions(self):
+        links = "".join(f'<a href="/K/B/releases/download/v2/b.linux-{a}.tar.xz">b</a><span>sha256:{d * 64}</span>'
+                        for a, d in (("aarch64", "a"), ("x86_64", "b")))
+
+        def answer(url, timeout=0):
+            if "api." in url:
+                raise mcbrowser.urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+            r = io.BytesIO(links.encode())
+            r.geturl = lambda: "https://github.com/K/B/releases/tag/v2"
+            return r
+        with mock.patch.object(mcbrowser, "_open", answer), mock.patch.object(mcbrowser, "ARCH", "x86_64"):
+            self.assertEqual(mcbrowser._latest(),
+                             ("https://github.com/K/B/releases/download/v2/b.linux-x86_64.tar.xz", "b" * 64))
+
+    def test_nothing_is_read_out_of_sight(self):
+        shown = []
+        with mock.patch.object(web, "through", lambda url, *a: (shown.append(url), ("text/html", "<p>hello"))[1]), \
+                mock.patch.object(web.urllib.request, "build_opener", side_effect=AssertionError):
+            a = assistant.Assistant(lambda r: "once", auto=True)
+            with mock.patch.object(a, "oversee", lambda *x, **k: None):
+                self.assertIn("hello", a.run("open_page", {"url": "https://1.1.1.1/"})[0])
+        self.assertEqual(shown, ["https://1.1.1.1/"])
+
+
 STORE = '''
 import os
 SYSTEM = "deb"
@@ -1665,10 +1735,37 @@ class OwnAi(unittest.TestCase):
             return ([smart, quick] if prefer == "smart" else [quick, smart]), []
         for free, want in ((100, ["fast", "smart"]), (26, ["smart"])):
             with mock.patch.object(localai.picker, "recommend", recommend), \
-                    mock.patch.object(localai.catalog, "load", lambda **k: [1]), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [{"id": "x"}]), \
                     mock.patch.object(localai.hardware, "detect",
                                       lambda *a: mock.Mock(disk_free=free << 30)):
                 self.assertEqual([k for _, k in localai.pair()[1]], want)
+
+    def test_the_person_talks_to_gemma(self):
+        def c(name):
+            return picker.Choice({"id": name}, mock.Mock(speed=30 if "small" in name else 10), 0, mock.Mock(size=1 << 30))
+
+        def recommend(models, specs, use, prefer, ctx, want=4):
+            got = [c(m["id"]) for m in models]
+            return (got[::-1] if prefer == "fast" else got), []
+        for there, want in ((["qwen", "gemma-big", "qwen-small", "gemma-small"], ["gemma-small", "gemma-big"]),
+                            (["qwen", "gemma"], ["gemma"]), (["qwen", "qwen-small"], ["qwen-small", "qwen"])):
+            with mock.patch.object(localai.picker, "recommend", recommend), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [{"id": i} for i in there]), \
+                    mock.patch.object(localai.hardware, "detect", lambda *a: mock.Mock(disk_free=99 << 30)):
+                self.assertEqual([x.model["id"] for x, _ in localai.pair()[1]], want)
+
+    def test_chats_offer_only_gemma(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": d}):
+            config.save_profile({"use": "chat", "ollama_name": "qwen3.5:9b", "ctx": 8192})
+            connections.remember_choice("local", "qwen3.5:9b")
+            self.assertEqual(connections.default_choice(), ("local", "qwen3.5:9b"), "there's no other yet")
+            self.assertEqual(connections.model_context("qwen3.5:9b"), 16384)
+            config.save_profile({"use": "chat", "ollama_name": "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "ctx": 32768})
+            self.assertIn("gemma", connections.default_choice()[1])
+            self.assertEqual([m for _, m, _ in connections.for_talking()], [connections.default_choice()[1]])
+            self.assertEqual(len(connections.choices()), 2, "others can still work in teams")
+            config.update(pick_models=True)
+            self.assertEqual(connections.default_choice(), ("local", "qwen3.5:9b"))
 
     def test_one_for_offline(self):
         def c(name, gb):
@@ -1683,6 +1780,14 @@ class OwnAi(unittest.TestCase):
         self.assertRaises(ValueError, localai.named, "a b; rm")
         self.assertRaises(ValueError, localai.named, "hf.co/x/stable-diffusion")
         self.assertEqual(localai.named(" qwen3:14b ").model["ollama"], "qwen3:14b")
+
+    def test_safe_computer_mixed_up(self):
+        """Small AIs look in the safe computer for a file of the person's own computer."""
+        a = assistant.Assistant(lambda r: None)
+        with tempfile.NamedTemporaryFile() as f, mock.patch.object(vm, "running", lambda: False):
+            text, bad = a.do_safe_read({"path": f.name})
+        self.assertTrue(bad)
+        self.assertIn("read_file", text)
 
     def test_safe_computer(self):
         asked = []

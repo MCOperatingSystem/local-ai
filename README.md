@@ -1,6 +1,6 @@
 # MCOS AI (Local AI)
 
-One chat with an AI that can search the web, use a browser beside the chat, look at and change
+One chat with an AI that can search the web, use its own browser, look at and change
 your files, and run commands. It just does what you ask. Small AIs decide
 what it may do (see Security), and it only asks you before it uses administrator rights, buys
 something or types your password into a website. "Asks first" under the message box makes it ask
@@ -47,7 +47,10 @@ See [`overseers.py`](src/mcos_local_ai/overseers.py). They can be wrong: what mu
 blocked by code, not by them.
 
 **Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own
-browser with its own cookies. [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
+[MC-Browser](https://github.com/Kinggregv2/MC-Browser), with its own cookies, in a window marked "MCOS AI's browser".
+Every search and every page it reads or uses opens there, so you see all of it: there is no second, hidden way
+([`own_browser.py`](src/mcos_local_ai/own_browser.py)). Pages it only reads open without your sign-ins.
+It's copied from the installed MC-Browser, or downloaded the first time (about 100 MB). [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
 Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs
 and folders, the screen and the message bus. `sudo` commands can't be sandboxed: they're checked by
 their text and always need your yes and password.
@@ -67,6 +70,9 @@ their text and always need your yes and password.
 - **Scheduled tasks**: "Every morning at 8, …" in any chat. They run while the computer is on, and can't do what needs your yes.
 - **Talking**: dictate, have answers read aloud, or talk back and forth. Speech is turned into text and back on this PC, after
   one download.
+- **Export** (under the answer, or right-click a chat): one file with every step the AI took and the text of every page it
+  opened, to send to someone when something goes wrong. Passwords and keys that are found are taken out; private chats can't be
+  exported. See [`export.py`](src/mcos_local_ai/export.py).
 - Change an earlier message, pin chats, save them as a file, and pick how long the AI thinks.
 
 Long chats with your own AI are summed up by it, so they can go on; the chat you see keeps everything. A private chat has

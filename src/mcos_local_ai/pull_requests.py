@@ -186,15 +186,32 @@ def _about(folder):
     return "\n\n".join(out)
 
 
+def origin(folder):
+    """Which repository a folder is a copy of."""
+    try:
+        return name(_theirs(folder, "config", "--get", "remote.origin.url").strip())
+    except ValueError as e:
+        raise ValueError(f"{folder} isn't a copy of a GitHub project. Make one with github_clone, and change the files in "
+                         "there") from e
+
+
+def commit_all(folder, message):
+    """Commits what's changed in files the project has already: small AIs forget to. Returns the new files that
+    aren't in it yet: they could be left over from a build."""
+    if _theirs(folder, "diff", "--name-only", "HEAD").strip():
+        _theirs(folder, "commit", "-q", "-a", "-m", message)
+    return [f for f in _theirs(folder, "ls-files", "--others", "--exclude-standard").split("\n") if f][:20]
+
+
 def prepare(folder, branch="", status=lambda t: None, cancelled=lambda: False, number=None):
     """Takes over the folder's new commits. Nothing is sent yet. number: they're for this open pull request."""
     slug = re.sub(r"[^a-z0-9]+", "-", branch.lower().removeprefix(BRANCH)).strip("-")[:60]
     if not slug and not number:
         raise ValueError("the branch needs a name")
-    repo = name(_theirs(folder, "config", "--get", "remote.origin.url").strip())
+    repo = origin(folder)
+    commit = _theirs(folder, "rev-parse", "HEAD").strip()
     if _theirs(folder, "status", "--porcelain", "--untracked-files=no").strip():
         raise ValueError("there are changes that aren't committed yet. Commit them first")
-    commit = _theirs(folder, "rev-parse", "HEAD").strip()
     if not re.fullmatch(r"[0-9a-f]{40,64}", commit):
         raise ValueError("that isn't a git repository with commits")
     main = github.api(f"/repos/{repo}")["default_branch"]

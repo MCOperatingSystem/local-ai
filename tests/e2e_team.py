@@ -35,7 +35,7 @@ for n in range(3):
              f"Have your teammate read {folder}/garden.txt and tell you how many tomato plants there are. Don't "
              "read it yourself. Then tell me the number."}]
     try:
-        lead.ask(connections.LOCAL, LEAD, assistant.system_prompt(False), msgs, lambda *e: None, ctx=16384)
+        lead.ask(connections.LOCAL, LEAD, assistant.system_prompt(False) + t.about(t.lead), msgs, lambda *e: None, ctx=16384)
     finally:
         t.close()
     print("answer:", msgs[-1]["text"], flush=True)

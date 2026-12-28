@@ -308,7 +308,9 @@ def run(at):
     out.append("\n".join(f"{j['name']}: {j.get('conclusion') or j['status']}" for j in jobs))
     bad = sorted((j for j in jobs if j.get("conclusion") in BAD), key=lambda j: j["conclusion"] == "cancelled")
     for n, j in enumerate(bad):
-        out.append(f"FAILED: {j['name']} ({j['html_url']})\n" + (_job_log(at.repo, j["id"]) if n < LOGS else ""))
+        out.append(f"FAILED: {j['name']} ({j['html_url']})\n" + (
+            "(It never started, so there's no log: GitHub had no machine for it, or it was cancelled before.)"
+            if j.get("runner_id") == 0 else _job_log(at.repo, j["id"]) if n < LOGS else ""))
     return "\n\n".join(out)
 
 

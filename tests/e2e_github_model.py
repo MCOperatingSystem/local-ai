@@ -3,6 +3,7 @@
 """A real small model works on GitHub from its real safe computer: it fixes an issue with a pull request, and then a
 failed check of that pull request. GitHub is made up, git is real. Run by CI, needs internet and KVM."""
 
+import base64
 import os
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_github  # noqa: E402
 
-from mcos_local_ai import assistant, connections, ollama, overseers, vm  # noqa: E402
+from mcos_local_ai import assistant, connections, github, ollama, overseers, vm  # noqa: E402
 
 real = types.SimpleNamespace(work=vm.WORK, ssh=vm.ssh_cmd, running=vm.running, start=assistant.Assistant.start_safe)
 MODEL = "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"
@@ -35,6 +36,24 @@ class GitHub(test_github.Base):
         # the real safe computer again
         vm.WORK, vm.ssh_cmd, vm.running, assistant.Assistant.start_safe = real.work, real.ssh, real.running, real.start
         overseers.decide = lambda *a, **k: overseers.Decision(True, "", "", [])      # they have a test of their own
+
+    def api(self, path, **more):
+        """Its files are the real ones."""
+        bare, _, query = path.partition("?")
+        if bare.startswith("/repos/anna/game/contents") and more.get("method", "GET") == "GET":
+            name, ref = bare.removeprefix("/repos/anna/game/contents").strip("/"), query.partition("ref=")[2] or "main"
+            try:
+                if name:
+                    return {"content": base64.b64encode(self.git("-C", self.origin, "show", f"{ref}:{name}").encode()).decode()}
+                return [{"name": n, "type": "file"} for n in self.git("-C", self.origin, "ls-tree", "--name-only", ref).split()]
+            except subprocess.CalledProcessError:
+                raise github.GitHubError("GitHub has nothing there") from None
+        if bare == "/repos/anna/game/readme":
+            raise github.GitHubError("GitHub has nothing there")
+        if bare == "/repos/anna/game/pulls/7/files":
+            return [{"filename": "calc.py", "status": "modified", "additions": 4, "deletions": 0, "patch":
+                     "@@ -1,2 +1,6 @@\n def add(a, b):\n     return a + b\n+\n+\n+def mul(a, b):\n+    return a / (1 / b)"}]
+        return super().api(path, **more)
 
     def put(self, **files):
         for name, text in files.items():

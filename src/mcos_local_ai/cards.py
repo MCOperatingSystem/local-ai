@@ -5,13 +5,14 @@ import json
 import os
 import shutil
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDialog, QLineEdit,
                              QMenu, QMessageBox, QProgressBar, QRadioButton, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import (brain, browsers, cleanup, config, github, github_watch, home, localai, mc_team, ollama, overseers, ratings,
-               remote, secure)
+from . import (brain, browsers, cleanup, config, connections, github, github_watch, home, localai, mc_team, ollama, overseers,
+               own_browser, ratings, remote, secure)
 from .hardware import GB
 from .widgets import NAME, Page, background, box, btn, clear, lab, open_link, row, tool
 
@@ -32,17 +33,18 @@ class Setup(QObject):
     def __init__(self, owner):
         super().__init__(owner)
         self.job, self.text, self.part, self.error = None, "", None, ""
-        self.offline = self.hopeless = False
+        self.offline = self.hopeless = self.talker = False
         self.guards, self.guards_off = False, ""      # why the overseers aren't downloaded
         self.again = None
 
-    def start(self, choice=None, use="chat", then=None, offline=False):
+    def start(self, choice=None, use="chat", then=None, offline=False, talker=False):
         """choice: a picker.Choice, or None for the best ones (a quick and a smart one).
-        offline: just a quick one, by itself, for when the online AI can't answer."""
+        offline: just a quick one, by itself, for when the online AI can't answer.
+        talker: Gemma, by itself, for chats that had another AI until now."""
         if self.job:
             return
-        self.again = lambda: self.start(choice, use, then, offline)
-        self.offline, self.hopeless, self.guards = offline, False, False
+        self.again = lambda: self.start(choice, use, then, offline, talker)
+        self.offline, self.hopeless, self.guards, self.talker = offline, False, False, talker
         private = use == "support"
         where = "this PC" if private else place()
         self.text, self.part, self.error = f"Finding the best AI for {where}…", None, ""
@@ -65,6 +67,8 @@ class Setup(QObject):
                                        "on it, or the disk is too full.")
             elif use == "chat":
                 specs, todo = localai.pair()
+                if talker and not any(connections.talks(c.model["id"]) for c, _ in todo):
+                    return config.update(talker=False)       # none runs well: it stays as it is
             else:
                 specs, good, _ = localai.find(use)
                 todo = [(c, "smart") for c in good[:1]]
@@ -89,7 +93,7 @@ class Setup(QObject):
         if self.job:
             return
         self.again = lambda: self.fetch_overseers(todo)
-        self.offline, self.guards, self.guards_off = False, True, ""
+        self.offline, self.talker, self.guards, self.guards_off = False, False, True, ""
         self.text, self.part, self.error = "Getting the small AIs that oversee the others…", None, ""
 
         def work(w):
@@ -126,6 +130,8 @@ class Setup(QObject):
             self.job.stop = True
             if self.offline:
                 config.update(offline_ai=False)      # they don't want it: don't start it again
+            if self.talker:
+                config.update(talker=False)
             self.text, self.part = "Stopping…", None
             self.changed.emit()
 
@@ -184,7 +190,6 @@ class LocalCard(QFrame):
         self.fill()
 
     def fill(self):
-        from . import connections
         clear(self.lay)
         where = place()
         have = connections.local_models()
@@ -224,6 +229,7 @@ class LocalCard(QFrame):
 
     def advanced(self, on):
         config.update(pick_models=on)
+        self.win.connections_changed()
         clear(self.list)
         if on:
             self.look()
@@ -543,11 +549,24 @@ class BrowsersCard(QFrame):
         lay.setSpacing(8)
         lay.addWidget(lab("Your own browsers", "sub"))
         lay.addWidget(lab("No AI can open them, see their windows or read their cookies, "
-                          "passwords and history. The AI has its own browser with its own "
-                          "cookies.", "soft"))
+                          "passwords and history. The AI has its own MC-Browser with its own "
+                          "cookies, in a window marked \"MCOS AI's browser\". Everything it does on "
+                          "the web happens there.", "soft"))
         found = browsers.names()
         lay.addWidget(lab("✓ " + ", ".join(found) if found else "None found on this PC.",
                           "soft"))
+        if own_browser.AVAILABLE:
+            self.note = lab("To sign in somewhere for the AI, or to see what it did.", "soft")
+            lay.addLayout(row(btn("Open the AI's browser", self.open)))
+            lay.addWidget(self.note)
+
+    def open(self):
+        def say(text):
+            if not sip.isdeleted(self):
+                self.note.setText(text)
+        say("Opening…")
+        background(lambda w: own_browser.window(w.progress.emit) and None, lambda _: say("It's open."),
+                   lambda e: say(f"That didn't work: {e}"), say)
 
 
 # --- private chats -----------------------------------------------------------------------------------

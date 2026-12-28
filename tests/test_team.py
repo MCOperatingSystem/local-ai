@@ -69,7 +69,7 @@ class Together(unittest.TestCase):
         self.team = team.Team(lead, conn, model, picks, lambda name: assistant.Assistant(approve, auto=auto, full=full),
                               lambda *e: self.events.append(e), lambda: self.stopped, self.memory)
         try:
-            lead.ask(conn, model, "s", self.chat["messages"], lambda *e: None, stream=self.stream)
+            lead.ask(conn, model, "s" + self.team.about(self.team.lead), self.chat["messages"], lambda *e: None, stream=self.stream)
         finally:
             self.team.close()
         return self.chat["messages"][-1]["text"]
@@ -291,8 +291,6 @@ class PullRequests(unittest.TestCase):
         self.assertIn("no new commits", self.send()[0])
         with open(self.folder + "/a.txt", "w") as f:
             f.write("two\n")
-        self.assertIn("aren't committed", self.send()[0])
-        self.commit(self.folder, "a.txt", "two\n")
         text, bad = self.send()
         self.assertFalse(bad, text)
         self.assertIn("The pull request is open: https://github.com/anna/game/pull/1", text)

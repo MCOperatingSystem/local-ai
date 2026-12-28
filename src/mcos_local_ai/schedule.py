@@ -164,9 +164,10 @@ task as well as you can and write what they should read later. What needs their 
 
 def run(t):
     """Does one task now and saves it as a chat. Returns the chat."""
-    from . import assistant, block, chats, guard, home, providers  # noqa: F401
+    from . import assistant, block, chats, guard, home, mcbrowser, own_browser, providers, web  # noqa: F401
     if block.blocked():
         return None
+    web.through = own_browser.fetch if own_browser.AVAILABLE and mcbrowser.screen() else None
     chat = chats.new(assistant.system_prompt(False), t.get("project"))
     chat.update(title=f"{t['name']} ({datetime.datetime.now():%-d %b, %H:%M})", new=True)
     chat["messages"].append({"role": "user", "text": t["task"], "files": []})

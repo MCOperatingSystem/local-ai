@@ -152,9 +152,18 @@ def is_chat_model(mid):
     return not NOT_CHAT.search(mid) and not catalog.is_image_model(mid)
 
 
+LEAST = 16384       # the rules and the tools alone fill what AIs from the first versions were set up with
+
+
+def talks(model):
+    """Whether an own AI is one for talking with. The person only ever talks to Gemma; the others work
+    behind it."""
+    return "gemma" in model.lower()
+
+
 def local_models():
     """[(model name, label, context)] set up where the own models run now (this computer or
-    the home PC). Private chats' aren't listed."""
+    the home PC), those for talking first. Private chats' aren't listed."""
     out, seen, away = [], set(), bool(remote.active())
     for p in config.visible():
         if p.get("home", away) != away:
@@ -162,12 +171,12 @@ def local_models():
         n = p.get("ollama_name")
         if n and n not in seen:
             seen.add(n)
-            out.append((n, p.get("model_label") or n, int(p.get("ctx") or 8192)))
-    return out
+            out.append((n, p.get("model_label") or n, max(LEAST, int(p.get("ctx") or 0))))
+    return sorted(out, key=lambda m: not talks(m[0]))
 
 
 def model_context(name):
-    return max([c for n, _, c in local_models() if n == name] or [8192])
+    return max([c for n, _, c in local_models() if n == name] or [LEAST])
 
 
 def choices():
@@ -179,10 +188,19 @@ def choices():
     return out
 
 
+def for_talking():
+    """Those of choices() that a chat offers: of the own AIs only Gemma, unless there's none yet or
+    they want to pick any model."""
+    every = choices()
+    if config.load().get("pick_models") or not any(c["kind"] == "local" and talks(m) for c, m, _ in every):
+        return every
+    return [x for x in every if x[0]["kind"] != "local" or talks(x[1])]
+
+
 def default_choice():
     """(connection id, model id) for a new chat: the last one used, else the first there is."""
     last = config.load().get("assistant_model")
-    all_ = [(c["id"], m) for c, m, _ in choices()]
+    all_ = [(c["id"], m) for c, m, _ in for_talking()]
     if last and tuple(last) in all_:
         return tuple(last)
     return all_[0] if all_ else None

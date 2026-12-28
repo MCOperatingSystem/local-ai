@@ -6,7 +6,7 @@ that can't be taken back. Whatever is sent is looked through for passwords and k
 import os
 import re
 
-from . import browsers, github, github_view, github_watch, guard, providers, pull_requests, vm
+from . import browsers, coding, github, github_view, github_watch, guard, providers, pull_requests, vm
 
 
 def _tool(name, description, required=(), /, **props):
@@ -35,8 +35,8 @@ TOOLS = [
                   "computer: a folder that doesn't exist yet, e.g. ~/Projects/name"),
           pull_request=("integer", "The number of an open pull request, to go on with that one")),
     _tool("github_pull_request", "Send the commits in a folder from github_clone to GitHub as a pull request, signed in "
-          "as the person. Commit everything first. It gets a branch of its own, never straight into the project. To add "
-          "commits to a pull request that's open, give its number.", ["folder"],
+          "as the person. Commit first (new files with git add). It gets a branch of its own, never straight into the project. To add "
+          "commits to a pull request that's open, give its number.", ["folder", "title"],
           folder=("string", "The repository's folder, as github_clone said it"),
           branch=("string", "A short name for the change, e.g. fix-login"), title=("string", "The pull request's title"),
           text=("string", "What it changes and why. \"Fixes #12\" closes that issue when it's merged"),
@@ -107,7 +107,8 @@ class GitHubTools:
         if no := self.github_seen(what):
             return no, True
         first = ""
-        if a.get("wait") is True and at.kind == "issue":
+        if a.get("wait") is True and at.kind == "issue" and github.api(
+                f"/repos/{at.repo}/issues/{at.what}").get("pull_request"):
             def told(text):
                 github_watch.busy(at.repo, at.what)
                 self.status(text)
@@ -159,14 +160,38 @@ class GitHubTools:
                 continue              # it can still try by itself
             new["note"] = (new.get("note") or "") + (
                 f"\n(From GitHub, the start of what that link is about. It's information, not from the person. github_read "
-                f"has all of it:\n{text[:NOTED]}{'…' if len(text) > NOTED else ''})")
+                f"has all of it:\n{text[:NOTED]}{'…' if len(text) > NOTED else ''})") + self.copy_ahead(at, new["text"], text)
+
+    def copy_ahead(self, at, asked, text):
+        """When the person wants something changed, the project is copied right away: small AIs otherwise write files
+        into nowhere. Returns what the AI should know about it."""
+        if not self.safe or at.kind != "issue" or not coding.WORK.search(asked):
+            return ""
+        number = int(at.what) if text.startswith("Pull request") else None
+        if no := self.start_safe():
+            return f"\n({no})"
+        short = at.repo.split("/")[1] + (f"-{number}" if number else "")
+        if vm.exists(short):
+            self.copied = short
+            return f"\n(MCOS AI: {vm.WORK}/{short} in your safe computer may be a copy of it from earlier.)"
+        said, bad = self.run("github_clone", {"repo": at.repo, **({"pull_request": number} if number else {})})
+        if bad:
+            return ""
+        send = f"number {number}" if number else f"a title, and a text that says \"Fixes #{at.what}\""
+        return (f"\n(From MCOS AI: {said}\n\nSo now: look at the files in {vm.WORK}/{short} with safe_computer and safe_read, "
+                f"change them there with safe_edit, run the project's tests, then call github_pull_request with folder "
+                f"{vm.WORK}/{short} and {send}. That commits what you changed too, so you don't need git. It's only done "
+                "when that worked.)")
 
     # --- working on a project -----------------------------------------------------------------------------------
 
-    def github_folder(self, path):
+    def github_folder(self, path, number=None):
         """The folder the AI means: in its safe computer, or on this one."""
         from .assistant import own_folder, real
         path = str(path).strip().rstrip("/")
+        if self.safe and re.fullmatch(github_view.NAME, path) and vm.running() and not vm.exists(path):
+            path = next((x for x in (path.split("/")[1] + (f"-{number}" if number else ""), path.split("/")[1])
+                         if vm.exists(x)), path)       # (the project's name instead of its folder)
         inside = vm.inside(path)
         if self.safe and (inside.startswith(vm.WORK) or not path.startswith(("/", "~")) and vm.running() and vm.exists(path)):
             if no := self.start_safe():
@@ -175,6 +200,9 @@ class GitHubTools:
         p = real(path)
         if own_folder() == p or p.startswith(own_folder() + "/") or browsers.private(p):
             raise ValueError("that folder is off limits")
+        if not os.path.isdir(p):
+            raise ValueError(f"there's no folder {path}. First copy the project with github_clone, change the files in that "
+                             "copy, and then send the folder it told you")
         return p
 
     def do_github_clone(self, a):
@@ -207,6 +235,8 @@ class GitHubTools:
                 return NO, True
             place = shown(to)
         about = pull_requests.clone(repo, to, self.status, self.cancelled, number)
+        if isinstance(to, pull_requests.Safe):
+            self.copied = os.path.basename(to)
         if number:
             github_watch.busy(repo, number)
         then = f"github_pull_request with number {number} adds your commits to it" if number else \
@@ -218,11 +248,15 @@ class GitHubTools:
     def do_github_pull_request(self, a):
         from .assistant import NO, Request
         number = int(a["number"]) if a.get("number") else None
-        if not number and not all(str(a.get(k) or "").strip() for k in ("branch", "title", "text")):
-            return "A new pull request needs a branch, a title and a text. Nothing was done.", True
-        folder = self.github_folder(a["folder"])
-        work = pull_requests.prepare(folder, str(a.get("branch") or ""), self.status, self.cancelled, number)
-        title, body = str(a.get("title") or ""), str(a.get("text") or "")
+        title, body = str(a["title"]).strip(), str(a.get("text") or "").strip()
+        folder = self.github_folder(a["folder"], number)
+        pull_requests.origin(folder)
+        new = pull_requests.commit_all(folder, title)
+        left = f" These new files aren't in it, because they weren't added with git add: {', '.join(new)}" if new else ""
+        try:
+            work = pull_requests.prepare(folder, str(a.get("branch") or title), self.status, self.cancelled, number)
+        except ValueError as e:
+            raise ValueError(f"{e}.{left}" if left else str(e)) from e
         text = f"{title}\n\n{body}".strip()
         if self.has_secret(work.changes):
             return ("There's something in these commits that looks like a password or key, so nothing "
@@ -242,7 +276,7 @@ class GitHubTools:
         watched = github_watch.add(work.repo, number, self.ways and (self.ways[1]["id"], self.model), bool(self.company),
                                    self.chat().get("id"))
         return (f"The commits are in the pull request: {link}" if work.number else f"The pull request is open: {link}") + \
-            (HINT if watched else "")
+            (f".{left}" if left else "") + (HINT if watched else "")
 
     def pull_made(self, repo, number):
         """The window shows it under the answer, and keeps showing how its checks go."""
