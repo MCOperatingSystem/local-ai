@@ -50,6 +50,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 
 from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, mcbrowser, office, ollama, overseers,
                paths, providers, pull_requests, remote, store, vm, web)
@@ -176,7 +177,8 @@ SAFE_TOOLS = [
           "folder, to work on it there. Theirs stays as it is.", ["path"], path=("string", "The file or folder")),
     _tool("safe_computer_copy", "Copy what's in the safe computer's work folder to a new "
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game"),
+          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game. Or the one you just copied to, to "
+                  "bring it up to date after more changes"),
           path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
 ]
 GITHUB_TOOLS = [
@@ -360,6 +362,16 @@ def shown(path):
     return "~" + path[len(home):] if inside(path, home) else path
 
 
+def files_in(folder):
+    """What's in a folder, to see later whether something changed there."""
+    out = {}
+    for top, dirs, files in os.walk(folder):
+        for n in dirs + files:
+            s = os.lstat(os.path.join(top, n))
+            out[os.path.relpath(os.path.join(top, n), folder)] = (s.st_size if n in files else 0, s.st_mtime_ns)
+    return out
+
+
 def own_folder():
     return os.path.realpath(paths.root())
 
@@ -376,6 +388,7 @@ class Assistant(extras.Extras):
         self.approve, self.browser, self.auto = approve, browser, auto
         self.full = full            # they switched on full autonomy; only counts for an own AI
         self.team, self.me = None, None      # team.Team and this AI's team.Member
+        self.room = None            # how much it remembers, when a team shares one runner
         self.under = set()          # makers of online AIs that gave it work
         self.person = None          # a teammate's: gives the messages of the chat with the person
         self.makers = set()         # who may be behind the AI that answers: they don't oversee it
@@ -390,6 +403,7 @@ class Assistant(extras.Extras):
         self.messages, self.settled = [], False
         self.safe = vm.possible()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
+        self.copied = {}            # folders it copied out of the safe computer: what was in them then
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
@@ -404,6 +418,8 @@ class Assistant(extras.Extras):
         if self.private:
             return []
         tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        if self.team:
+            tools = self.team.only(self.me, tools)
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
 
     def about_code(self, model, messages, ctx):
@@ -411,7 +427,7 @@ class Assistant(extras.Extras):
         self.messages, self.coding = messages, not self.private and coding.about(messages)
         if not self.coding or self.company:
             return ctx
-        ctx = coding.memory(model, ctx)
+        ctx = self.room or coding.memory(model, ctx)
         self.output = coding.OUTPUT if (ctx or 0) >= 32768 else OWN_OUTPUT
         return ctx
 
@@ -466,20 +482,28 @@ class Assistant(extras.Extras):
             messages.append({"role": "assistant", "text": text, "calls": [], "artifact": made})
             return event("message", messages[-1])
         nudge, nudges = [], 0
-        same = {}                     # what was done and came out -> how often in this answer
+        same, ever = {}, set()        # what was done and came out -> how often since it last got on
         for _ in range(coding.STEPS if self.coding else MAX_STEPS):
-            sent = (system, messages)
+            sent, ctx = (system, messages), self.room or ctx
             if self.company:
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
             elif ctx:
-                sent = (system, self.fold(system, messages, ctx) + nudge)
+                seen = list(self.fold(system, messages, ctx))
+                while nudge and seen and seen[-1]["role"] == "assistant" and not seen[-1].get("calls"):
+                    seen.pop()        # a small AI that sees its own announcement only repeats it
+                sent = (system, seen + nudge)
             msg = self.answer(stream, conn, model, sent, event, ctx)
+            broken = msg.pop("broken", False)
+            if not msg["calls"] and self.team and self.team.unfinished(self.me):
+                # its answer would end the work of the others
+                msg = {**{k: v for k, v in msg.items() if k != "raw"},
+                       "calls": [{"id": "wait_" + uuid.uuid4().hex[:8], "name": "team_wait", "args": {}}]}
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
-                more = self.coding and not self.company and ctx and nudges < coding.NUDGES and \
-                    coding.unfinished(messages)
+                more = not self.company and ctx and nudges < coding.NUDGES and (
+                    coding.unreadable(messages) if broken else self.coding and coding.unfinished(messages))
                 if not more:
                     return
                 nudge, nudges = [{"role": "user", "text": more, "files": []}], nudges + 1
@@ -493,8 +517,10 @@ class Assistant(extras.Extras):
                 pic, self.picture = self.picture, None
                 made, self.made_now = self.made_now, None
                 did = json.dumps([call["name"], call["args"], text, hash(pic)], sort_keys=True, default=str)
-                if did not in same and not bad:
+                if did not in ever and not bad:
                     same.clear()      # something new worked: it's getting on
+                    nudges = 0
+                ever.add(did)
                 same[did] = same.get(did, 0) + 1
                 if same[did] >= SAME:
                     text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
@@ -727,7 +753,9 @@ class Assistant(extras.Extras):
             raise providers.Cancelled() from None
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
-            return f"That didn't work: {why or e.__class__.__name__}", True
+            lost = self.safe and not name.startswith("safe_") and any(
+                str(args.get(k) or "").startswith(vm.WORK) and not os.path.exists(args[k]) for k in ("path", "folder"))
+            return f"That didn't work: {why or e.__class__.__name__}" + (coding.THERE if lost else ""), True
         finally:
             self.settled, self.action, self.decided = False, "", {}
             refusal, self.refusal = self.refusal, ""
@@ -871,6 +899,8 @@ class Assistant(extras.Extras):
         p, content = real(a["path"]), str(a["content"])
         if no := self.may_write(p, content):
             return no, True
+        if no := self.team and self.team.claim(self.me, p):
+            return no, True
         save_text(p, content)
         return f"Saved {p}"
 
@@ -882,6 +912,8 @@ class Assistant(extras.Extras):
             text = f.read()
         changed = coding.replace(text, old, new)
         if no := self.may_write(p, f"Replace:\n{old}\n\nWith:\n{new}"):
+            return no, True
+        if no := self.team and self.team.claim(self.me, p):
             return no, True
         save_text(p, changed)
         return f"Changed {p}"
@@ -1075,9 +1107,11 @@ class Assistant(extras.Extras):
         text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
         return self.put_safe(a["path"], text, "Changed")
 
-    @staticmethod
-    def put_safe(path, text, done):
+    def put_safe(self, path, text, done):
         path = str(path).strip()
+        if no := self.team and self.team.claim(self.me, "safe:" + os.path.normpath(
+                os.path.join(vm.WORK, vm.inside(path)))):
+            return no, True
         code, why = vm.write_file(path, text)
         if code:
             return f"It couldn't be written: {why.strip()}", True
@@ -1097,8 +1131,9 @@ class Assistant(extras.Extras):
             return no, True
         name = os.path.basename(p)
         if vm.exists(name):
-            return (f"{vm.WORK}/{name} is already in the safe computer, so nothing was copied: that would undo what "
-                    "was changed there. Go on with that one, or rename or delete it there first to start over."), True
+            return (f"{vm.WORK}/{name} is already in the safe computer, with what was changed there, so nothing was copied "
+                    f"again. Go on there: change files with safe_edit, and build and test it with safe_computer, like "
+                    f"cd {vm.WORK}/{name} && make. (To start over, delete or rename it there first.)"), True
         self.status("Copying it into the safe computer…")
         vm.copy_in(p)
         return f"{shown(p)} is now {vm.WORK}/{os.path.basename(p)} in the safe computer."
@@ -1107,14 +1142,26 @@ class Assistant(extras.Extras):
         p = real(a["folder"])
         if inside(p, own_folder()) or SECRET.search(p):
             return "That folder can't be used. Pick another one.", True
-        if os.path.exists(p):
+        again = p in self.copied and self.copied[p] == files_in(p)      # its own copy, and nobody touched it
+        if os.path.exists(p) and not again:
             return "That folder is already there. Pick a new name.", True
         if no := self.start_safe():
             return no, True
-        if not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
+        if not again and not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
             return NO, True
-        vm.copy_out(p, str(a.get("path") or "."))
-        return f"Copied to {p}"
+        if again:
+            os.rename(p, old := tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p)))
+        try:
+            vm.copy_out(p, str(a.get("path") or "."))
+        except BaseException:
+            if again:                     # the one from before stays
+                shutil.rmtree(p, ignore_errors=True)
+                os.rename(old, p)
+            raise
+        if again:
+            shutil.rmtree(old, ignore_errors=True)
+        self.copied[p] = files_in(p)
+        return f"Copied to {p}" + (" again, with your changes" if again else "")
 
     # other AIs in the same chat
 
@@ -1137,6 +1184,12 @@ class Assistant(extras.Extras):
 
     def do_team_send(self, a):
         return self.team.send(self.me, str(a["to"]), str(a["message"]))
+
+    def do_agents_start(self, a):
+        return self.team.hire(a)
+
+    def do_share_out(self, a):
+        return self.team.share_out(self.me, a)
 
     def do_team_wait(self, a):
         return self.team.wait(self.me)

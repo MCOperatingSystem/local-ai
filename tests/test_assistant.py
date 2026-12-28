@@ -1797,6 +1797,27 @@ class OwnAi(unittest.TestCase):
             self.assertEqual(len(asked), 1)
             self.assertTrue(a.run("safe_computer_copy", {"folder": os.path.dirname(new)})[1])
             copy.assert_not_called()
+            # it finds a mistake after copying: its own copy is renewed, unless the person changed something there
+            a.approve, made = (lambda r: "once"), []
+
+            def out(p, path):
+                os.makedirs(p)
+                made.append(p)
+                with open(p + "/main.c", "w") as f:
+                    f.write(str(len(made)))
+            copy.side_effect = out
+            self.assertFalse(a.run("safe_computer_copy", {"folder": new})[1])
+            self.assertFalse(a.run("safe_computer_copy", {"folder": new})[1])
+            with open(new + "/main.c") as f:
+                self.assertEqual(f.read(), "2")
+            copy.side_effect = OSError("full")
+            self.assertTrue(a.run("safe_computer_copy", {"folder": new})[1])
+            self.assertEqual(os.listdir(os.path.dirname(new)), ["game"])
+            with open(new + "/main.c", "w") as f:
+                f.write("mine")
+            self.assertIn("already there", a.run("safe_computer_copy", {"folder": new})[0])
+            with open(new + "/main.c") as f:
+                self.assertEqual(f.read(), "mine")
         a.private = True
         self.assertEqual(a.tools, [])
         self.assertTrue(a.run("read_file", {"path": "/etc/hostname"})[1])

@@ -22,7 +22,7 @@ MOST = 60                     # messages in one answer: two AIs could thank each
 def places():
     """[(key, record or None, name)] of the computers whose own AI can be in a team."""
     return [("here", None, "This PC")] + [(remote.key(r), r, str(r.get("name") or "Home PC"))
-                                          for r in remote.places()]
+                                          for r in remote.computers()]
 
 
 def options():
@@ -61,6 +61,7 @@ class Member:
         self.place, self.away = place, away       # away: `place` says where, not the person's switch
         self.inbox, self.asked_by, self.state = [], [], "idle"
         self.messages, self.doing = [], None      # doing: the tool call it's at
+        self.group, self.wrote = 0, set()         # for crew.py
 
     def makers(self):
         """Who may be behind it. Never empty, so that an unknown one counts too."""
@@ -131,7 +132,7 @@ class Team:
         others = "; ".join(f"\"{m.name}\" (runs "
                            + (f"at {m.brain.company}: tell it only what it needs, nothing private"
                               if m.brain.company else "at the person's home") + ")"
-                           for m in self.members if m is not me)
+                           for m in self.mates(me)[:30])
         return [
             assistant._tool("team_send", f"Write to another AI in your team: {others}. It has the same tools "
                             "as you, but doesn't see this chat, so say everything it needs. If it "
@@ -144,12 +145,47 @@ class Team:
                             "again when you wait for more than one.", [])]
 
     def about(self, me):
+        if me is self.lead:
+            return ("\n\nOther AIs work with you on this chat: " + ", ".join(f'"{m.name}"' for m in self.mates(me)) +
+                    ". When the person wants one of them to do something, don't do it yourself: give it the task with "
+                    "team_send, get its answer with team_wait, and then answer the person.")
         return (f"\n\nYou're \"{me.name}\", one of several AIs that work together. The person talks with "
                 f"\"{self.lead.name}\", not with you. You get messages from the other AIs, and your "
                 "last message goes back to whoever wrote to you: say briefly what you did or found, "
                 "and where the files are.")
 
     # --- messages -------------------------------------------------------------------------------
+
+    most = MOST
+
+    # (what a team with a manager does differently, see crew.py)
+
+    def mates(self, me):
+        """Who it can write to."""
+        return [m for m in self.members if m is not me]
+
+    def only(self, me, tools):
+        """The tools this one gets."""
+        return tools
+
+    def claim(self, me, path):
+        """None when it may change this file now, else what to tell it."""
+        return None
+
+    def unfinished(self, me):
+        """Whether it has to wait for others before its answer can end."""
+        return False
+
+    def stream(self, me):
+        """What it answers with."""
+        return providers.stream
+
+    def busy(self, me):
+        """Who may still write to it."""
+        return [m.name for m in self.members if m is not me and (m.state == "working" or m.inbox)]
+
+    def reply(self, me, to, text):
+        self.deliver(me, to, text)
 
     def find(self, me, name):
         want = name.strip().strip("\"'").lower()
@@ -164,7 +200,7 @@ class Team:
                     + ", ".join(x.name for x in self.members if x is not me)), True
         with self.changed:
             self.count += 1
-            if self.count > MOST:
+            if self.count > self.most:
                 return "That's enough messages for this answer. Finish with what you have.", True
         if m.brain.company and (no := me.brain.may_tell(m.name, m.brain.company, text)):
             return no, True
@@ -204,7 +240,7 @@ class Team:
                 while not me.inbox:
                     if me.brain.cancelled():
                         raise providers.Cancelled()
-                    busy = [m.name for m in self.members if m is not me and (m.state == "working" or m.inbox)]
+                    busy = self.busy(me)
                     if not busy:
                         return ("Nobody in your team is working on anything now, so nothing will come. "
                                 "Go on with what you have.")
@@ -239,8 +275,20 @@ class Team:
                 self.changed.notify_all()
 
     def one(self, me, text):
-        me.messages.append({"role": "user", "text": text, "files": [], "checked": True, "from": "team"})
         self.event("team", (me.name, "working", text))
+        answer, failed = self.think(me, text)
+        if self.over():
+            return
+        self.event("team", (me.name, "done", (not failed, answer)))
+        for to in me.asked_by:
+            no = None if failed or not to.brain.company else me.brain.may_tell(
+                to.name, to.brain.company, answer)
+            self.reply(me, to, answer if not no else
+                       f"({me.name} is done, but its answer wasn't passed on. {no})")
+
+    def think(self, me, text):
+        """Has it answer this. (its answer, whether it failed)"""
+        me.messages.append({"role": "user", "text": text, "files": [], "checked": True, "from": "team"})
         try:
             ctx = None
             if me.conn["kind"] == "local":
@@ -252,20 +300,12 @@ class Team:
                 known = [c for n, _, c in connections.local_models() if n == me.model]
                 ctx = known[0] if known else localai.CTX
             me.brain.ask(me.conn, me.model, assistant.system_prompt(False) + self.about(me), me.messages,
-                         lambda kind, data: self.heard(me, kind, data), ctx, providers.stream)
-            answer, failed = me.messages[-1]["text"].strip() or "(It's done.)", False
+                         lambda kind, data: self.heard(me, kind, data), ctx, self.stream(me))
+            return me.messages[-1]["text"].strip() or "(It's done.)", False
         except providers.Cancelled:
             raise
         except Exception as e:  # noqa: BLE001 — the one who asked is told
-            answer, failed = f"{me.name} couldn't do it: {e}", True
-        if self.over():
-            return
-        self.event("team", (me.name, "done", (not failed, answer)))
-        for to in me.asked_by:
-            no = None if failed or not to.brain.company else me.brain.may_tell(
-                to.name, to.brain.company, answer)
-            self.deliver(me, to, answer if not no else
-                         f"({me.name} is done, but its answer wasn't passed on. {no})")
+            return f"{me.name} couldn't do it: {e}", True
 
     def heard(self, me, kind, data):
         """What happens inside a teammate, as far as the person should see it."""
