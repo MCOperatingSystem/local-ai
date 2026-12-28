@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import artifacts, coding, compact, connections, connectors, github_tools, guard, memory, office, projects, providers, research, schedule, skills
+from . import artifacts, builds, coding, compact, connections, connectors, github_tools, guard, memory, office, projects, providers, research, schedule, skills
 
 
 def _tool(name, description, required=(), /, **props):
@@ -116,7 +116,7 @@ class Extras:
         if self.private:
             return system
         if self.coding:
-            system += coding.rules(self.safe) + (github_tools.RULES if github_tools.ready() else "")
+            system += coding.rules(self.safe) + (builds.RULE if self.builds == "network" else "") + (github_tools.RULES if github_tools.ready() else "")
         if self.person is not None:
             return system
         more = skills.for_prompt()

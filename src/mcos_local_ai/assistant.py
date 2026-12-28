@@ -51,8 +51,8 @@ import threading
 import time
 import urllib.parse
 
-from . import (browsers, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
-               paths, providers, remote, store, vm, web)
+from . import (browsers, builds, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
+               paths, providers, pull_requests, remote, store, vm, web)
 
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
@@ -176,6 +176,7 @@ SAFE_TOOLS = [
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game"),
           path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
 ]
+BUILD_TOOL = builds.tool(_tool)
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
 MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
 MACHINE_ACTIONS = ("click", "double_click", "right_click", "move", "drag", "scroll", "type", "keys", "wait")
@@ -344,7 +345,7 @@ def host(url):
     return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
 
 
-class Assistant(extras.Extras, github_tools.GitHubTools):
+class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
     window's side. browser: browser_panel.Browser or None."""
 
@@ -366,6 +367,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         self.messages, self.settled = [], False
         self.safe = vm.possible()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
+        self.builds = ""            # who compiles: "network", or only GitHub's Macs ("github")
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
@@ -379,7 +381,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
     def tools(self):
         if self.private:
             return []
-        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
 
     def about_code(self, model, messages, ctx):
@@ -408,6 +410,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         self.status = lambda text: event("status", text)
         self.makers, self.event = overseers.makers(conn, model), event
         self.model, self.machines = model, not self.private and machines.there()
+        self.builds = "" if self.private else "network" if builds.ready() else "github" if pull_requests.ready() else ""
         if conn["kind"] == "local":
             self.wake(model)
         if self.private:

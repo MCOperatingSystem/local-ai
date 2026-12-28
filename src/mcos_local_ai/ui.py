@@ -275,6 +275,7 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "safe_edit": ("Change a file in its safe computer", "path"),
          "safe_computer_put": ("Copy into its safe computer", "path"),
          "safe_computer_copy": ("Copy its work to your files", "folder"),
+         "build_project": ("Compile on the network's computers", "path"),
          "team_send": ("Write to its teammate", "to"),
          "team_wait": ("Wait for its teammates", ""),
          "github_clone": ("Copy a project from GitHub", "repo"),
