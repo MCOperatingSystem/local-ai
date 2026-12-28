@@ -12,12 +12,13 @@ import time
 HOME = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = os.path.join(HOME, "own")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import assistant, config, connections, crew, ollama, overseers, remote, vm  # noqa: E402
+from mcos_local_ai import assistant, config, connections, crew, fit, ollama, overseers, remote, vm  # noqa: E402
 
 BOSS, CODER = "hf.co/unsloth/gemma-4-E2B-it-GGUF:Q4_K_M", "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"
 overseers.decide = lambda *a, **k: overseers.Decision(True, "", "", [])      # they have a test of their own
 vm.possible = lambda: False       # (e2e_coding.py has the safe computer)
 remote.switch(False)
+fit.RAM_RESERVED = 2 * fit.GB     # there's no desktop and no browser here
 ollama.start(print)
 for m, name in ((BOSS, "Gemma 4 E2B"), (CODER, "Qwen3 4B")):
     assert ollama.pull(m), "pull failed"

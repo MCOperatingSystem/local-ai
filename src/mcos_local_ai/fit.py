@@ -125,6 +125,15 @@ def slots(model, size, specs, ctx, most=16):
     return 1
 
 
+def together(ais, specs, ctx):
+    """slots() for several AIs, [(entry, size)], that work at the same time: normal memory has to hold all of
+    them at once. (On a graphics card the runner swaps them.)"""
+    n = min(slots(e, size, specs, ctx) for e, size in ais)
+    while n > 1 and sum(_check(e, size, specs, ctx * n).need_ram for e, size in ais) > specs.ram_total - RAM_RESERVED:
+        n -= 1
+    return n
+
+
 def _too_big(size, kv, specs):
     need = (size + kv + OVERHEAD) / GB
     have = (max(0, specs.vram - VRAM_RESERVED) + max(0, specs.ram_total - RAM_RESERVED)) / GB

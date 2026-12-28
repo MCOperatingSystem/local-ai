@@ -298,6 +298,17 @@ class Places(unittest.TestCase):
         self.assertGreater(n(24), n(16))
         self.assertLessEqual(n(0), 4)
 
+    def test_several_ais_share_the_memory(self):
+        """Each alone had room for more answers, but both together filled a PC without a graphics card."""
+        ais = [(m, catalog.estimated_size(m)) for m in LIST if m["id"] in ("gemma-4-e2b", "qwen3-4b-2507")]
+        for ram, most in ((8, 1), (16, 2), (64, 4)):
+            specs = hardware.Specs(ram * GB, ram * GB, "", 8, disk_free=10 ** 12)
+            n = fit.together(ais, specs, 16384)
+            self.assertLessEqual(n, most)
+            need = sum(size + fit.kv_cache(m, 16384 * n) + fit.OVERHEAD for m, size in ais)
+            self.assertTrue(n == 1 or need <= (ram - 3) * GB, (ram, n))
+        self.assertEqual(n, 4)
+
     def test_every_computer_in_the_network(self):
         home = tempfile.mkdtemp()
         os.makedirs(home + "/server-link")

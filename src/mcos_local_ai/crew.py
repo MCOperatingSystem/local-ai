@@ -362,7 +362,7 @@ class Crew(team.Team):
             specs = hardware.detect(paths.root(), local=True)
 
         def many(ctx):
-            return min(fit.slots(e, catalog.estimated_size(e), specs, ctx) for e in entries)
+            return fit.together([(e, catalog.estimated_size(e)) for e in entries], specs, ctx)
         small, big = many(localai.CTX), many(localai.MORE)
         self._fits = (big, localai.MORE) if big >= min(4, small) else (small, localai.CTX)
         return self._fits
