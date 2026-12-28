@@ -1735,10 +1735,37 @@ class OwnAi(unittest.TestCase):
             return ([smart, quick] if prefer == "smart" else [quick, smart]), []
         for free, want in ((100, ["fast", "smart"]), (26, ["smart"])):
             with mock.patch.object(localai.picker, "recommend", recommend), \
-                    mock.patch.object(localai.catalog, "load", lambda **k: [1]), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [{"id": "x"}]), \
                     mock.patch.object(localai.hardware, "detect",
                                       lambda *a: mock.Mock(disk_free=free << 30)):
                 self.assertEqual([k for _, k in localai.pair()[1]], want)
+
+    def test_the_person_talks_to_gemma(self):
+        def c(name):
+            return picker.Choice({"id": name}, mock.Mock(speed=30 if "small" in name else 10), 0, mock.Mock(size=1 << 30))
+
+        def recommend(models, specs, use, prefer, ctx, want=4):
+            got = [c(m["id"]) for m in models]
+            return (got[::-1] if prefer == "fast" else got), []
+        for there, want in ((["qwen", "gemma-big", "qwen-small", "gemma-small"], ["gemma-small", "gemma-big"]),
+                            (["qwen", "gemma"], ["gemma"]), (["qwen", "qwen-small"], ["qwen-small", "qwen"])):
+            with mock.patch.object(localai.picker, "recommend", recommend), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [{"id": i} for i in there]), \
+                    mock.patch.object(localai.hardware, "detect", lambda *a: mock.Mock(disk_free=99 << 30)):
+                self.assertEqual([x.model["id"] for x, _ in localai.pair()[1]], want)
+
+    def test_chats_offer_only_gemma(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": d}):
+            config.save_profile({"use": "chat", "ollama_name": "qwen3.5:9b", "ctx": 8192})
+            connections.remember_choice("local", "qwen3.5:9b")
+            self.assertEqual(connections.default_choice(), ("local", "qwen3.5:9b"), "there's no other yet")
+            self.assertEqual(connections.model_context("qwen3.5:9b"), 16384)
+            config.save_profile({"use": "chat", "ollama_name": "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "ctx": 32768})
+            self.assertIn("gemma", connections.default_choice()[1])
+            self.assertEqual([m for _, m, _ in connections.for_talking()], [connections.default_choice()[1]])
+            self.assertEqual(len(connections.choices()), 2, "others can still work in teams")
+            config.update(pick_models=True)
+            self.assertEqual(connections.default_choice(), ("local", "qwen3.5:9b"))
 
     def test_one_for_offline(self):
         def c(name, gb):
