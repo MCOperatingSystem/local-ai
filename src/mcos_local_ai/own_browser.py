@@ -480,22 +480,32 @@ class Browser:
 
     def __init__(self):
         self.tab = self.window = None
+        self.before = []              # the tabs it went on from
 
     def _here(self, new=False):
         """(window, tab). A page that opened in a new tab comes first; when that's closed, the one it
         came from."""
         w = window()
         if w is not self.window:
-            self.window, self.tab = w, None
+            self.window, self.tab, self.before = w, None, []
         with w.lock:
             tabs = dict(w.tabs)
         if self.tab not in tabs:
-            self.tab = next(reversed(tabs), None)
+            while self.before and self.before[-1] not in tabs:
+                self.before.pop()
+            self.tab = self.before.pop() if self.before else self._website(w, tabs)
         if self.tab is None:
             if not new:
                 raise RuntimeError("no website is open yet. Use browser_open")
             self.tab = w.new_tab()
         return w, self.tab
+
+    @staticmethod
+    def _website(w, tabs):
+        """The newest open website: add-ons open tabs of their own too."""
+        open_ = [t for t in w.link.ask("browsingContext.getTree", maxDepth=0)["contexts"] if t["context"] in tabs]
+        sites = [t["context"] for t in open_ if t["url"].startswith("http")]
+        return (sites or [t["context"] for t in open_ if t["url"].startswith("about:")] or [None])[-1]
 
     def _js(self, code):
         w, tab = self._here()
@@ -547,6 +557,7 @@ class Browser:
         with w.lock:
             new = [t for t, opener in w.tabs.items() if opener == self.tab and t not in before]
         if new:
+            self.before.append(self.tab)
             self.tab = new[-1]
             self._settle(0.2)
 

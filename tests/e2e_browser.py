@@ -111,6 +111,8 @@ b.click(number(b.read(), "New books"))
 p = b.read()
 assert p["title"] == "New" and b.tab != first, p      # it goes along into the new tab
 w = own_browser.window()
+extra = w.new_tab()                                   # like an add-on's welcome page
+w.link.start("browsingContext.navigate", context=extra, url="about:license", wait="complete").get(timeout=20)
 if len(sys.argv) > 1:
     time.sleep(1)
     subprocess.run(["import", "-window", "root", os.path.join(sys.argv[1], "browser.png")])
