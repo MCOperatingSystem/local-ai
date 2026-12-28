@@ -870,6 +870,11 @@ class WebForCoding(unittest.TestCase):
         self.assertEqual(hits(un=True)[:2], ["https://digitallibrary.un.org/record/1", "https://www.who.int/data"])
         self.assertNotIn("https://un.org.example/", hits(un=True))
         self.assertEqual(hits(q="how many refugees are there")[0], "https://digitallibrary.un.org/record/1")
+        def picky(url, data=None):           # an engine that refuses "site:"
+            q = parse_qs((data or b"").decode() or url.partition("?")[2])["q"][0]
+            return "text/html", "" if "site:" in q else '<a href="https://%s">A page</a>' % (
+                "www.un.org/a" if "un.org" in q else "blog.example/")
+        self.assertEqual([u for _, u, _ in web.search("shoes", picky, un=True)], ["https://www.un.org/a", "https://blog.example/"])
         for q in ("candle wax tablecloth", "population genetics course", "climate control in a car", "python json"):
             self.assertIsNone(web.UN_TOPICS.search(q), q)
 
