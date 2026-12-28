@@ -17,7 +17,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from mcos_local_ai import (artifacts, assistant, chats, compact, config, connections, connectors,  # noqa: E402
+from mcos_local_ai import (artifacts, assistant, chats, compact, config, connections, connectors, export,  # noqa: E402
                            extras, guard, localai, memory, office, projects, providers, research, schedule, skills, voice)
 
 LOCAL = connections.LOCAL
@@ -500,6 +500,62 @@ class Rest(Case):
         self.assertEqual(chats.rows()[0]["title"], "c0")
         self.assertEqual([c["title"] for c in chats.rows(project="aaaaaaaaaaaa")], ["c1"])
         self.assertIn("## MCOS AI\n\nyes", chats.as_text(chats.load(first["id"])))
+
+    def exported(self, chat, found=()):
+        ai_looks = mock.patch.object(guard, "by_ai", **({"side_effect": found} if isinstance(found, Exception)
+                                                        else {"return_value": list(found)}))
+        with ai_looks:
+            return export.make(chat)
+
+    def test_export_has_every_step_and_page(self):
+        c = chats.new("s")
+        c.update(title="Tea: which?", messages=[
+            user("Find tea"),
+            ai("", calls=[{"id": "1", "name": "open_page", "args": {"url": "https://tea.org/?token=abc123xyz"}}]),
+            {"role": "tool", "id": "1", "name": "open_page", "text": "Tea\nhttps://tea.org/?token=abc123xyz\n\nGreen tea ``` is"},
+            ai("", calls=[{"id": "2", "name": "browser_click", "args": {"number": 4}}]),
+            {"role": "tool", "id": "2", "name": "browser_click", "text": "Shop\nhttps://shop.org/\n\nBuy it"},
+            ai("Green.")])
+        export.log(c, 5, what="page", words="tea", title="Leaves", url="https://leaf.org", text="Dried leaves")
+        export.log(c, 6, what="problem", text="Problem: It broke", detail="E42")
+        chats.save(c)
+        title, text, checked = self.exported(chats.load(c["id"]))
+        self.assertTrue(checked)
+        for x in ("Green tea ``` is", "````", "1. https://tea.org/?token=(hidden) (in the background",
+                  "2. https://shop.org/ (in the browser beside", "3. https://leaf.org (for research", "Dried leaves",
+                  "Buy it", "number: 4", "E42", "## MCOS AI\n\nGreen."):
+            self.assertIn(x, text)
+        self.assertNotIn("abc123xyz", text)
+        self.assertEqual(export.file_name(title), "MCOS AI - Tea which.md")
+        export.forget_after(c, 5)
+        self.assertEqual([r["what"] for r in c["log"]], ["page"])
+
+    def test_export_has_no_passwords(self):
+        c = chats.new("s")
+        c.update(title="my wifi is tulip", messages=[
+            user("my password is Hunter22! and the wifi is tulip"),
+            ai("", calls=[{"id": "1", "name": "read_file", "args": {"path": "~/.ssh/id_rsa"}},
+                    {"id": "2", "name": "run_command", "args": {"command": "echo Hunter22!", "why": "x"}}]),
+            {"role": "tool", "id": "1", "name": "read_file", "text": "what's in the file"},
+            {"role": "tool", "id": "2", "name": "run_command", "text": "Hunter22!\napi_key=q1w2e3r4t5"}])
+        export.log(c, 4, what="step", who="B", name="open_page", args={"url": "https://a.org"}, text="tulip", error=False)
+        title, text, _ = self.exported(c, [("tulip", "password")])
+        for x in ("Hunter22", "tulip", "q1w2e3r4t5", "what's in the file"):
+            self.assertNotIn(x, title + text)
+        self.assertIn("(your password)", text)
+        self.assertIn("Hunter22!", c["messages"][0]["text"], "the chat itself stays as it was")
+        self.assertNotIn("secrets", c)
+        self.assertFalse(self.exported(c, guard.NotReady())[2], "it says that nobody looked")
+        guard.add(c, "Hunter22!")
+        self.assertNotIn("Hunter22", json.dumps(guard.for_disk({**c, "log": [{"text": "Hunter22!"}]})))
+
+    def test_private_chats_are_never_exported(self):
+        with self.assertRaises(ValueError):
+            export.make({"id": None, "title": "Private chat", "messages": [user("hi")], "vault": object()})
+        a = self.brain()
+        a.private = True
+        a.log(what="page", text="x")
+        self.assertNotIn("log", a.chat())
 
     def test_more_memory_when_the_card_has_room(self):
         from mcos_local_ai.hardware import GB

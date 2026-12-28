@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, coding, config, connections, guard,
+from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, coding, config, connections, export, guard,
                hardware, home, localai, machines, office, ollama, overseers, pages, paths, projects, providers, ratings,
                remote, schedule, support, team, vm, voice)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
@@ -1153,6 +1153,9 @@ class Conversation(Page):
         r.insertWidget(1, tool("Try again", self.win.retry))
         if last:
             r.insertWidget(1, tool("Read aloud", lambda: self.win.talking.read(last), "small", "Click again to stop"))
+        if not chat.get("vault"):
+            r.insertWidget(r.count() - 1, tool("Export", lambda: self.win.export(chat["id"]), "small",
+                                               "Save this chat with every step and every page the AI opened"))
         w.setLayout(r)
         self.under = self.add(w)
 
@@ -1174,6 +1177,9 @@ class Conversation(Page):
             buttons.append(btn(e.link_text, lambda: open_link(e.link), "line"))
         if getattr(e, "settings", False):
             buttons.append(btn("Open Settings", self.win.open_settings, "line"))
+        if not self.win.private():
+            buttons.append(btn("Export", lambda: self.win.export(self.win.chat["id"]), "line",
+                               "Save this chat with every step and every page the AI opened"))
         lay.addLayout(row(*buttons))
         if getattr(e, "detail", ""):
             f.setToolTip(e.detail)
@@ -1423,6 +1429,7 @@ class Window(QMainWindow):
         menu.addAction("Rename", lambda: self.rename_chat(cid, c["title"]))
         self.project_menu(menu.addMenu("Project"), c)
         menu.addAction("Save as file", lambda: self.save_as(cid))
+        menu.addAction("Export with everything it did", lambda: self.export(cid))
         menu.addAction("Delete", lambda: self.delete_chat(cid, c["title"]))
         menu.exec(self.list.mapToGlobal(pos))
 
@@ -1462,6 +1469,34 @@ class Window(QMainWindow):
             (office.make if path.endswith(office.KINDS) else assistant.save_text)(path, chats.as_text(chat))
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, NAME, f"This couldn't be saved: {e}")
+
+    def export(self, cid):
+        """The chat with every step and page, for someone who should see what went wrong."""
+        try:
+            chat = self.chat if self.chat and self.chat["id"] == cid else chats.load(cid)
+        except (OSError, ValueError):
+            return self.fill_chats()
+        self.note("Getting the export ready…")
+
+        def ready(made):
+            self.note("")
+            title, text, checked = made
+            path, _ = QFileDialog.getSaveFileName(self, "Export this chat", os.path.join(
+                os.path.expanduser("~"), export.file_name(title)), "Text (*.md)")
+            if not path:
+                return
+            try:
+                assistant.save_text(path, text)
+            except OSError as e:
+                return QMessageBox.warning(self, NAME, f"This couldn't be saved: {e.strerror or e}")
+            self.note(f"Saved as {assistant.shown(path)}. The files and pages the AI read are in it too."
+                      + ("" if checked else " The small AI that looks for passwords isn't ready, so check it for "
+                         "passwords before you send it."))
+
+        def failed(why):
+            self.note("")
+            QMessageBox.warning(self, NAME, f"This couldn't be exported: {why}")
+        background(lambda w: export.make(chat, w.progress.emit), ready, failed, self.note)
 
     def rename_chat(self, cid, old):
         title, ok = QInputDialog.getText(self, "Rename chat", "Name:", text=old)
@@ -1901,6 +1936,7 @@ class Window(QMainWindow):
         at = next((i for i, x in enumerate(self.chat["messages"]) if x is instead), None)
         if at is not None:
             del self.chat["messages"][at:]
+            export.forget_after(self.chat, at)
             self.memory = {}
             self.talk.show_chat(self.chat)
         m = {"role": "user", "text": text, "files": list(files), **({"research": True} if research and text else {})}
@@ -2104,6 +2140,7 @@ class Window(QMainWindow):
             self.live, self.step, self.pending = None, None, ""
             self.end_thinking()
             name, why = data
+            export.log(self.chat, len(self.chat["messages"]), what="problem", text=f"The own AI took over: {why}")
             why = why.partition(". ")[0].rstrip(".") + "."
             self.talk.add(lab(f"{why} {name} on {place()} answers this one instead.", "soft"))
             self.start_thinking()
@@ -2206,6 +2243,11 @@ class Window(QMainWindow):
         self.worker = None
         # anything a stopped step left open is closed, so the chat can go on
         self.chat["messages"][:] = providers.repair(self.chat["messages"])
+        if err is not None and not self.private():
+            stopped = isinstance(err, providers.Cancelled)
+            export.log(self.chat, len(self.chat["messages"]), what="problem",
+                       text="The person stopped it." if stopped else f"Problem: {err}",
+                       detail="" if stopped else getattr(err, "detail", "") or type(err).__name__)
         self.save_chat()
         if err is None or isinstance(err, providers.Cancelled):
             self.talk.add_actions(self.chat)

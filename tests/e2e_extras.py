@@ -308,6 +308,16 @@ assert config.load()["thinking"] == "thorough"
 with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(HOME + "/chat.docx", "")):
     w.save_as(first)
 assert os.path.getsize(HOME + "/chat.docx") > 1000
+# the export: every step, also the pages that research opened
+researched = next(c["id"] for c in chats.every() if any(r["what"] == "page" for r in c.get("log") or []))
+with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(HOME + "/export.md", "")):
+    w.export(researched)
+    until(lambda: os.path.exists(HOME + "/export.md"))
+exported = open(HOME + "/export.md").read()
+assert "### Research page: " in exported and "owl:9b answers, an own AI" in exported, exported[:3000]
+assert "export.md" in w.said, w.said
+w.show_page(w.chat_page)
+shot("exported")
 ui.LIGHT.update(ui.DARK)
 ui.look(app)
 w.open_made(artifacts.find("Bees in winter"))
