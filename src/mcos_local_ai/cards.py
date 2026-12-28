@@ -37,21 +37,22 @@ class Setup(QObject):
         self.guards, self.guards_off = False, ""      # why the overseers aren't downloaded
         self.again = None
 
-    def start(self, choice=None, use="chat", then=None, offline=False, talker=False):
-        """choice: a picker.Choice, or None for the best ones (a quick and a smart one).
+    def start(self, choice=None, use="chat", then=None, offline=False, talker=False, at=None):
+        """at: for a private chat, the server it runs on (one of remote.servers()); None: this PC.
+        choice: a picker.Choice, or None for the best ones (a quick and a smart one).
         offline: just a quick one, by itself, for when the online AI can't answer.
         talker: Gemma, by itself, for chats that had another AI until now."""
         if self.job:
             return
-        self.again = lambda: self.start(choice, use, then, offline, talker)
+        self.again = lambda: self.start(choice, use, then, offline, talker, at)
         self.offline, self.hopeless, self.guards, self.talker = offline, False, False, talker
         private = use == "support"
-        where = "this PC" if private else place()
+        where = (at["name"] if at else "this PC") if private else place()
         self.text, self.part, self.error = f"Finding the best AI for {where}…", None, ""
 
         def work(w):
             if private:
-                with remote.here():
+                with remote.at(at):
                     return get(w)
             get(w)
 
@@ -572,37 +573,68 @@ class BrowsersCard(QFrame):
 # --- private chats -----------------------------------------------------------------------------------
 
 class PrivatePage(Page):
-    """Looks the same whether a private chat exists or not, so nobody can tell from it."""
+    """Looks the same whether a saved private chat exists or not, so nobody can tell from it."""
 
     def __init__(self, win):
         super().__init__(480)
         self.win = win
         self.lay.addWidget(lab("Private chat", "head"))
-        self.lay.addWidget(lab("For things nobody else should read. It's saved encrypted with your "
-                               "passphrase and isn't in the list of chats. Only an AI on this PC "
-                               "answers. Nothing you write here is ever sent to Anthropic, "
-                               "OpenAI, any other company or your home PC, and no setting "
-                               "changes that."))
+        self.lay.addWidget(lab("For things nobody else should read. It isn't in the list of chats, and nothing "
+                               "you write here is ever sent to Anthropic, OpenAI or any other company. No "
+                               "setting changes that."))
+        self.where = QComboBox()
+        self.fill_places()
+        self.lay.addWidget(Progress(win.setup))
+        self.note = lab("", "bad")
+        self.lay.addWidget(self.note)
         f, lay = box()
-        self.old = self._secret("Your passphrase", self.open)
-        lay.addWidget(self.old)
-        lay.addLayout(row(btn("Open", self.open, "main")))
+        lay.addWidget(lab("Without a passphrase", "sub"))
+        lay.addWidget(lab("It isn't saved. When you close it, it's gone.", "soft"))
+        self.quick = btn("Start", self.start_unsaved, "main")
+        lay.addLayout(row(self.quick))
         self.lay.addWidget(f)
         f, lay = box()
-        lay.addWidget(lab("Or start a new one", "sub"))
+        lay.addWidget(lab("Come back to one you saved", "sub"))
+        self.old = self._secret("Your passphrase", self.open)
+        lay.addWidget(self.old)
+        lay.addLayout(row(btn("Open", self.open, "line")))
+        self.lay.addWidget(f)
+        f, lay = box()
+        lay.addWidget(lab("Start one you can come back to", "sub"))
         self.a = self._secret("Choose a passphrase", self.create)
         self.b = self._secret("The same passphrase again", self.create)
         lay.addWidget(self.a)
         lay.addWidget(self.b)
-        lay.addWidget(lab("If you forget it, nobody can open the chat again.", "soft"))
-        self.new = btn("Start", self.create, "line")
+        lay.addWidget(lab("It's saved encrypted. If you forget the passphrase, nobody can open it again.", "soft"))
+        self.new = btn("Start and save", self.create, "line")
         lay.addLayout(row(self.new))
-        lay.addWidget(Progress(win.setup))
         self.lay.addWidget(f)
-        self.note = lab("", "bad")
-        self.lay.addWidget(self.note)
         self.lay.addStretch(1)
-        self.old.setFocus()
+        self.quick.setFocus()
+        win.setup.changed.connect(self.setup_changed)
+        self.setup_changed()
+
+    def fill_places(self):
+        """This PC, and the servers of the Server Link network. The last pick stays, also while it's off."""
+        there, last = remote.servers(), config.load().get("private_server") or {}
+        if not there and not last:
+            if shutil.which("server-link"):
+                self.lay.addWidget(lab("It runs on this PC. To run it on your server, turn on the connected AI there "
+                                       "in Server Link.", "soft"))
+            return
+        self.where.addItem("This PC")
+        for r in there:
+            self.where.addItem(r["name"], {"id": r["server"], "name": r["name"]})
+        if last and not any(r["server"] == last["id"] for r in there):
+            self.where.addItem(f"{last['name']} (not on right now)", last)
+        for i in range(1, self.where.count()):
+            if last and self.where.itemData(i)["id"] == last["id"]:
+                self.where.setCurrentIndex(i)
+        self.where.activated.connect(lambda _: config.update(private_server=self.where.currentData()))
+        self.lay.addLayout(row(lab("Runs on", wrap=False), self.where))
+        self.lay.addWidget(lab("On a server, what you write goes there encrypted through Server Link, and nothing "
+                               "is saved there. Only pick a computer you trust: whoever controls it could read along.",
+                               "soft"))
 
     @staticmethod
     def _secret(hint, enter):
@@ -613,7 +645,37 @@ class PrivatePage(Page):
         return x
 
     def setup_changed(self):
-        self.new.setEnabled(self.win.setup.job is None)
+        for b in (self.quick, self.new):
+            b.setEnabled(self.win.setup.job is None)
+
+    def with_ai(self, then, p=None):
+        """then(profile) once there's an AI for private chats where it should run. p: a chat's own profile,
+        which may do already. False when that can't be now."""
+        server = self.where.currentData()
+        sid = server and server["id"]
+        at = remote.server(sid) if sid else None
+        self.note.setText("")
+        if sid and not at:
+            self.note.setText(f"The AI on {server['name']} isn't on right now. Turn it on, or pick This PC.")
+            return False
+        have = [x for x in ([p] if p else []) + config.private() if x.get("ollama_name")
+                and x.get("server") == sid and (sid or not x.get("home"))]
+        if have:
+            then(have[0])
+            return True
+        if self.win.setup.job:
+            self.note.setText("An AI is still downloading. Wait until that's done.")
+            return False
+        self.win.setup.start(use="support", at=at, then=lambda new: then(
+            config.save_profile({"server": sid}, new["id"])))
+        return True
+
+    def here(self):
+        """Whether they're still on this page (a download takes a while)."""
+        return self.win.stack.currentWidget() is self
+
+    def start_unsaved(self):
+        self.with_ai(lambda p: self.here() and self.win.start_private(secure.Unsaved(), {}, p))
 
     def open(self):
         for p in config.private():
@@ -623,26 +685,18 @@ class PrivatePage(Page):
                 vault, data = secure.Vault.open(p["id"], self.old.text())
             except (secure.WrongPassphrase, OSError, ValueError):
                 continue
-            if p.get("home"):             # made when these could run on the home PC
-                return self.bring_here(vault, data, p)
-            return self.win.start_private(vault, data, p)
+
+            def ready(ai, p=p):
+                if not self.here():
+                    return vault.lock()
+                if ai is not p:           # it ran somewhere else until now
+                    p = config.save_profile({k: ai.get(k) for k in AI_KEYS}, p["id"])
+                self.win.start_private(vault, data, p)
+            if not self.with_ai(ready, p):
+                vault.lock()
+            return
         self.old.clear()
         self.note.setText("That passphrase doesn't open a private chat.")
-
-    def bring_here(self, vault, data, old):
-        if self.win.setup.job:
-            vault.lock()
-            return self.note.setText("An AI is still downloading. Wait until that's done.")
-
-        def ready(new):
-            p = config.save_profile({**old, "home": False, **{k: new.get(k) for k in (
-                "model_id", "ollama_name", "model_label", "prefer", "ctx")}}, old["id"])
-            config.delete_profile(new["id"])
-            if self.win.stack.currentWidget() is self:
-                self.win.start_private(vault, data, p)
-            else:
-                vault.lock()
-        self.win.setup.start(use="support", then=ready)
 
     def create(self):
         secret = self.a.text()
@@ -650,26 +704,19 @@ class PrivatePage(Page):
             return self.note.setText("Use at least 6 characters.")
         if secret != self.b.text():
             return self.note.setText("The two passphrases aren't the same.")
-        if self.win.setup.job:
-            return self.note.setText("An AI is still downloading. Wait until that's done.")
-        self.note.setText("")
-        self.new.setEnabled(False)
 
-        def ready(profile):
-            if self.win.stack.currentWidget() is not self:
+        def ready(ai):
+            if not self.here():
                 return                    # they went somewhere else meanwhile
-            vault = secure.Vault.create(profile["id"], secret)
-            self.win.start_private(vault, {}, profile)
-        self.win.setup.changed.connect(self.setup_changed)
-        # one was downloaded for a private chat before: the same model does
-        known = next((p for p in config.private() if p.get("ollama_name")
-                      and not p.get("home")), None)
-        if known:
-            return ready(config.save_profile(
-                {k: known.get(k) for k in ("use", "prefer", "ctx", "model_id", "ollama_name",
-                                           "model_label")},
-                None if secure.exists(known["id"]) else known["id"]))
-        self.win.setup.start(use="support", then=ready)
+            # (one that no saved chat uses can be this chat's)
+            p = config.save_profile({k: ai.get(k) for k in ("use", *AI_KEYS)},
+                                    None if secure.exists(ai["id"]) else ai["id"])
+            self.win.start_private(secure.Vault.create(p["id"], secret), {}, p)
+        self.with_ai(ready)
+
+
+# which AI a private chat uses, and where that runs
+AI_KEYS = ("prefer", "ctx", "model_id", "ollama_name", "model_label", "home", "server")
 
 
 # --- Minecraft ----------------------------------------------------------------------------------------

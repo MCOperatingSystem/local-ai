@@ -31,8 +31,9 @@ What it may do without asking is described at the top of
 `~/.local/share/mcos-local-ai/connections.json`, readable only by you; the AI can't open that
 folder. The file isn't encrypted.
 
-**Private chat** opens a chat that's saved encrypted with a passphrase (see below). Only an AI on
-this computer answers it: never a company, a home PC, a proxy or an Ollama cloud model, and it has
+**Private chat** opens a chat that isn't saved, or, with a passphrase, one that's saved encrypted (see below). Only an AI on
+this computer answers it, or one on a server in your own [Server Link](https://github.com/MCOperatingSystem/Server-Link)
+network when you pick that: never a company, a proxy or an Ollama cloud model, and it has
 no web, files or browser. No setting changes that.
 
 **Passwords and keys** don't reach online AIs. A small AI on this computer, next to fixed rules, looks
@@ -71,12 +72,12 @@ their text and always need your yes and password.
 - **Talking**: dictate, have answers read aloud, or talk back and forth. Speech is turned into text and back on this PC, after
   one download.
 - **Export** (under the answer, or right-click a chat): one file with every step the AI took and the text of every page it
-  opened, to send to someone when something goes wrong. Passwords and keys that are found are taken out; private chats can't be
-  exported. See [`export.py`](src/mcos_local_ai/export.py).
+  opened, to send to someone when something goes wrong. Passwords and keys that are found are taken out. Works in a
+  private chat too, but the file isn't encrypted. See [`export.py`](src/mcos_local_ai/export.py).
 - Change an earlier message, pin chats, save them as a file, and pick how long the AI thinks.
 
 Long chats with your own AI are summed up by it, so they can go on; the chat you see keeps everything. A private chat has
-none of these except talking and changing a message. They aren't in the phone app.
+none of these except talking, exporting and changing a message. They aren't in the phone app.
 
 ## A team of AIs
 
@@ -153,8 +154,7 @@ Files and commands always mean the computer you're sitting at.
 and text files. A phone can't run an AI like this, so there's no "this phone" option: it uses the
 **Connected AI** of the home network through [Server Link](https://github.com/MCOperatingSystem/Server-Link)
 on the phone (it asks once), or a home PC connected with the code from "Share this PC's AI".
-There's no private chat on the phone, because a private chat never leaves the computer it's
-typed on. The code is in [`android/`](android/).
+There's no private chat on the phone. The code is in [`android/`](android/).
 
 ## How it runs
 
@@ -207,9 +207,11 @@ internet, but nothing in your home.
 
 ## Private chat
 
-For talking about things you'd rather not put in a cloud chat. Nothing shows whether one exists;
-Esc locks it. It has no tools, so nothing goes to the web. The chat is saved only encrypted (AES-256-GCM, key from your passphrase with scrypt);
-without the passphrase nobody can read it, not even Local AI. Only mainstream models with
+For talking about things you'd rather not put in a cloud chat. Nothing shows whether one exists.
+It has no tools, so nothing goes to the web. Without a passphrase it's never saved, and Esc closes it for good.
+With one, Esc or minimising locks it, and it's saved only encrypted (AES-256-GCM, key from your passphrase with scrypt);
+without the passphrase nobody can read it, not even Local AI. It runs on this PC, or on a server that's a connected AI in your
+Server Link network ("Runs on"): encrypted on the way and not saved there, but whoever controls that server could read along. Only mainstream models with
 their normal safety training are offered (never "uncensored" or "abliterated" ones, never
 tiny ones): they talk about hard topics, suicide included, with care instead of refusing,
 and never encourage harm. Help lines are behind a small link. It is not a replacement for a therapist or doctor.

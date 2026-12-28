@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
 
 from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, coding, config, connections, crew, export,
                github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
-               projects, providers, ratings, remote, schedule, strengths, support, team, vm, voice, web)
+               projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -882,8 +882,13 @@ class Worker(QThread):
         self._ready.set()
 
     def run(self):
-        if self.chat.get("vault"):        # never anywhere but on this computer
-            with remote.here():
+        if self.chat.get("vault"):        # never anywhere but on this computer or the server they picked
+            sid = self.chat.get("server")
+            at = remote.server(sid) if sid else None
+            if sid and not at:
+                return self.ended.emit(providers.ProviderError(
+                    f"The AI on {self.chat['place']} isn't on right now, so nothing was sent. Turn it on and try again."))
+            with remote.at(at):
                 return self.answer_chat("local", self.chat["model"])
         self.answer_chat(*self.choice)
 
@@ -1193,9 +1198,9 @@ class Conversation(Page):
         r.insertWidget(1, tool("Try again", self.win.retry))
         if last:
             r.insertWidget(1, tool("Read aloud", lambda: self.win.talking.read(last), "small", "Click again to stop"))
-        if not chat.get("vault"):
-            r.insertWidget(r.count() - 1, tool("Export", lambda: self.win.export(chat["id"]), "small",
-                                               "Save this chat with every step and every page the AI opened"))
+        r.insertWidget(r.count() - 1, tool("Export", lambda: self.win.export(chat["id"]), "small",
+                                           "Save this chat as a file" if chat.get("vault") else
+                                           "Save this chat with every step and every page the AI opened"))
         w.setLayout(r)
         self.under = self.add(w)
 
@@ -1217,9 +1222,9 @@ class Conversation(Page):
             buttons.append(btn(e.link_text, lambda: open_link(e.link), "line"))
         if getattr(e, "settings", False):
             buttons.append(btn("Open Settings", self.win.open_settings, "line"))
-        if not self.win.private():
-            buttons.append(btn("Export", lambda: self.win.export(self.win.chat["id"]), "line",
-                               "Save this chat with every step and every page the AI opened"))
+        buttons.append(btn("Export", lambda: self.win.export(self.win.chat["id"]), "line",
+                           "Save this chat as a file" if self.win.private() else
+                           "Save this chat with every step and every page the AI opened"))
         lay.addLayout(row(*buttons))
         if getattr(e, "detail", ""):
             f.setToolTip(e.detail)
@@ -1420,11 +1425,13 @@ class Window(QMainWindow):
         w = QWidget()
         w.setObjectName("private")
         w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        lay = row(lab("🔒 Private chat, encrypted with your passphrase", "soft"),
+        self.lock_text = lab("", "soft")
+        self.delete_btn = btn("Delete", self.delete_private, "line")
+        self.lock_btn = btn("", self.escape, "line")
+        lay = row(self.lock_text,
                   btn(support.HELP_LINK, lambda: QMessageBox.information(
                       self, support.HELP_LINK, support.HELP_NUMBERS), "line"),
-                  btn("Delete", self.delete_private, "line"),
-                  btn("Lock (Esc)", self.new_chat, "line"), stretch=0)
+                  self.delete_btn, self.lock_btn, stretch=0)
         lay.setContentsMargins(24, 8, 24, 8)
         w.setLayout(lay)
         return w
@@ -1521,7 +1528,11 @@ class Window(QMainWindow):
             return self.fill_chats()
         self.note("Getting the export ready…")
 
+        private = bool(chat.get("vault"))
+
         def ready(made):
+            if private and self.chat is not chat:
+                return                    # they closed it meanwhile
             self.note("")
             title, text, checked = made
             path, _ = QFileDialog.getSaveFileName(self, "Export this chat", os.path.join(
@@ -1532,11 +1543,15 @@ class Window(QMainWindow):
                 assistant.save_text(path, text)
             except OSError as e:
                 return QMessageBox.warning(self, NAME, f"This couldn't be saved: {e.strerror or e}")
-            self.note(f"Saved as {assistant.shown(path)}. The files and pages the AI read are in it too."
+            self.note(f"Saved as {assistant.shown(path)}. " + (
+                "It isn't encrypted: whoever has the file can read it." if private else
+                "The files and pages the AI read are in it too.")
                       + ("" if checked else " The small AI that looks for passwords isn't ready, so check it for "
                          "passwords before you send it."))
 
         def failed(why):
+            if private and self.chat is not chat:
+                return
             self.note("")
             QMessageBox.warning(self, NAME, f"This couldn't be exported: {why}")
         background(lambda w: export.make(chat, w.progress.emit), ready, failed, self.note)
@@ -1566,7 +1581,7 @@ class Window(QMainWindow):
 
     def show_page(self, w):
         old = self.stack.currentWidget()
-        if w is not self.chat_page:
+        if w is not self.chat_page and not self.unsaved():       # (that one waits: it would be lost)
             self.lock()
         self.stack.setCurrentWidget(w)
         if self.shelf:
@@ -1780,9 +1795,15 @@ class Window(QMainWindow):
     def private(self):
         return bool(self.chat and self.chat.get("vault"))
 
+    def unsaved(self):
+        """A private chat without a passphrase: closing it is the end of it."""
+        return self.private() and isinstance(self.chat["vault"], secure.Unsaved)
+
     def open_private(self):
         if self.leave_chat():
             self._page(PrivatePage(self))
+        else:
+            self.private_btn.setChecked(self.private())
 
     def start_private(self, vault, data, profile):
         msgs = [{"role": m["role"], "text": m["content"],
@@ -1791,10 +1812,13 @@ class Window(QMainWindow):
                 if m.get("role") in ("user", "assistant") and m.get("content")]
         self.start_chat({"id": None, "title": "Private chat", "messages": msgs, "vault": vault,
                          "system": support.system_for(profile["ollama_name"]),
+                         "server": profile.get("server"),
+                         "place": (remote.server(profile.get("server")) or {}).get("name") or "this PC",
                          "model": profile["ollama_name"], "ctx": int(profile.get("ctx") or 8192)})
 
     def lock(self):
-        """Closes a private chat: what's on the screen and the key are gone."""
+        """Closes a private chat: what's on the screen and the key are gone. One without a passphrase
+        is gone altogether."""
         if not self.private():
             return
         if self.worker:
@@ -1814,13 +1838,14 @@ class Window(QMainWindow):
             self.stop()
         vault = self.chat["vault"]
         vault.lock()
-        from . import secure
         secure.forget(vault.pid)
         config.delete_profile(vault.pid)
         self.new_chat()
 
     def escape(self):
-        if self.private():
+        """At once, without asking: someone may be walking in."""
+        if self.private() and self.stack.currentWidget() is self.chat_page:
+            self.lock()
             self.new_chat()
 
     def save_chat(self):
@@ -1918,6 +1943,11 @@ class Window(QMainWindow):
         self.talk.setVisible(not empty)
         private = self.private()
         self.lockbar.setVisible(private)
+        unsaved = self.unsaved()
+        self.lock_text.setText("🔒 Private chat. It isn't saved: when you close it, it's gone" if unsaved else
+                               "🔒 Private chat, encrypted with your passphrase")
+        self.lock_btn.setText("Close (Esc)" if unsaved else "Lock (Esc)")
+        self.delete_btn.setVisible(not unsaved)
         self.ideas.setVisible(empty and not private)
         away = bool(remote.active())
         self.home_btn.setChecked(away or isinstance(self.stack.currentWidget(), HomePage))
@@ -1930,7 +1960,7 @@ class Window(QMainWindow):
         self.foot.setText(
             self.said or "" if not conn or self.said else "This AI runs on your own server. AI can make mistakes."
             if conn.get("own") else f"What you write and what it looks at is sent to {who}. AI can make mistakes."
-            if who else f"This AI runs on {'this PC' if private else place()}. AI can make mistakes."
+            if who else f"This AI runs on {self.chat['place'] if private else place()}. AI can make mistakes."
             + (" It's slow because it runs on the processor: check the graphics card's driver."
                if self.slow else ""))
 
@@ -1939,7 +1969,10 @@ class Window(QMainWindow):
 
     def leave_chat(self):
         """False when the AI is still working, or messages still wait, and the person wants to
-        stay. A private chat is locked at once, without asking."""
+        stay. A private chat is locked at once, without asking, unless it would be lost."""
+        if self.unsaved() and self.chat["messages"] and QMessageBox.question(
+                self, NAME, "This private chat isn't saved. Close it for good?") != QMessageBox.StandardButton.Yes:
+            return False
         self.lock()
         if self.worker is None and not self.waiting:
             return True
@@ -2418,15 +2451,16 @@ class Window(QMainWindow):
     # --- the window -----------------------------------------------------------------------------------
 
     def changeEvent(self, e):
-        # minimising locks a private chat
-        if e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self.private():
+        # minimising locks a private chat (one that isn't saved would be lost)
+        if e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self.private() and \
+                not self.unsaved():
             later(0, self, self.new_chat)
         if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.chat:
             self.fill_chats()             # a scheduled task may have added one
         super().changeEvent(e)
 
     def closeEvent(self, e):
-        if (self.worker or self.waiting) and not self.leave_chat():
+        if (self.worker or self.waiting or self.unsaved()) and not self.leave_chat():
             return e.ignore()
         self.signing = False
         if self.setup.job:

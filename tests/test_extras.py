@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from mcos_local_ai import (artifacts, assistant, chats, compact, config, connections, connectors, export,  # noqa: E402
-                           extras, guard, localai, memory, office, projects, providers, research, schedule, skills, voice)
+                           extras, guard, localai, memory, office, projects, secure, providers, research, schedule, skills, voice)
 
 LOCAL = connections.LOCAL
 CLAUDE = {"id": "c1", "kind": "anthropic", "name": "Claude"}
@@ -570,9 +570,15 @@ class Rest(Case):
         guard.add(c, "Hunter22!")
         self.assertNotIn("Hunter22", json.dumps(guard.for_disk({**c, "log": [{"text": "Hunter22!"}]})))
 
-    def test_private_chats_are_never_exported(self):
-        with self.assertRaises(ValueError):
-            export.make({"id": None, "title": "Private chat", "messages": [user("hi")], "vault": object()})
+    def test_a_private_chat_can_be_exported_without_its_key(self):
+        chat = {"id": None, "title": "Private chat", "vault": secure.Vault("p", b"the key itself", b"salt"),
+                "messages": [user("a secret feeling"), {"role": "assistant", "text": "tell me", "calls": []}]}
+        title, text, _ = self.exported(chat)
+        self.assertEqual(title, "Private chat")
+        self.assertTrue("a secret feeling" in text and "tell me" in text)
+        self.assertNotIn("the key itself", text)
+        self.assertEqual(chat["vault"].key, b"the key itself")
+        self.assertNotIn("secrets", chat)
         a = self.brain()
         a.private = True
         a.log(what="page", text="x")

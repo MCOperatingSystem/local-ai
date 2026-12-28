@@ -1126,7 +1126,7 @@ class McosStore(Base):
 
 
 class Private(unittest.TestCase):
-    """A private chat never leaves this computer, whatever is set."""
+    """A private chat never leaves this computer, except to the person's server they picked for it."""
 
     def ask(self, conn, model="m"):
         a = assistant.Assistant(lambda r: "always", auto=True)
@@ -1165,6 +1165,41 @@ class Private(unittest.TestCase):
                 with remote.here():
                     self.assertEqual(self.ask(connections.LOCAL), "answered")
                     self.assertEqual(ollama.api(), ollama.API)
+
+    def test_a_picked_server_link_server(self):
+        folder = os.path.join(tempfile.mkdtemp(), "server-link")
+        os.makedirs(folder)
+        row = {"server": "s1", "name": "Rack", "host": "127.0.0.1:4001", "specs": {}}
+
+        def there(*rows):
+            with open(os.path.join(folder, "ai-computers.json"), "w") as f:
+                json.dump({"computers": rows}, f)
+        shown = {}
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(folder)), \
+                mock.patch.object(ollama, "call", lambda *a, **k: shown):
+            self.assertEqual(remote.servers(), [])
+            there(row, {**row, "server": "s2", "host": "8.8.8.8:4001"})
+            self.assertEqual(remote.servers(), [row], "only through Server Link on this computer")
+            with remote.at(remote.server("s1")):
+                self.assertEqual(ollama.api(), "http://127.0.0.1:4001")
+                self.assertEqual(self.ask(connections.LOCAL), "answered")
+                self.assertEqual(self.ask({"id": "c", "kind": "openai", "name": "x", "key": "k"}), "refused")
+                self.assertEqual(self.ask(connections.LOCAL, "x:cloud"), "refused")
+                shown["remote_host"] = "https://ollama.com:443"
+                self.assertEqual(self.ask(connections.LOCAL), "refused", "a server that passes it on")
+                shown.clear()
+                remote.set_foreign(row, True)
+                self.addCleanup(remote.set_foreign, row, False)
+                self.assertEqual(self.ask(connections.LOCAL), "refused", "someone else's computer")
+                remote.set_foreign(row, False)
+                there({**row, "server": "other"})
+                self.assertEqual(self.ask(connections.LOCAL), "refused", "another computer has that address now")
+                there()
+                self.assertEqual(self.ask(connections.LOCAL), "refused")
+            for r in ({**row, "own": True}, {**row, "host": "127.0.0.1:4002"}):
+                there(row)
+                with remote.at(r):
+                    self.assertEqual(self.ask(connections.LOCAL), "refused")
 
     def test_never_through_a_proxy(self):
         f = Fake((200, "application/json", '{"version": "1"}'))

@@ -428,10 +428,10 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         """Answers the last message in messages, adding every step to messages. event(kind,
         data): "text"/"thinking" pieces, ("message", the finished message), ("call", call),
         ("result", tool message), ("status", what it's waiting for)."""
-        if self.private and (conn["kind"] != "local" or remote.active()):
+        if self.private and (conn["kind"] != "local" or not remote.private_ok()):
             # the last line of defence: nothing in the app gets here with a private chat
-            raise providers.ProviderError("A private chat only ever uses the AI on this PC. "
-                                          "Nothing was sent.")
+            raise providers.ProviderError("A private chat only ever uses the AI on this PC or on "
+                                          "your own server. Nothing was sent.")
         self.company = connections.company(conn, model)
         self.status = lambda text: event("status", text)
         self.makers, self.event = overseers.makers(conn, model), event
