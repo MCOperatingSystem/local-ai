@@ -4,7 +4,7 @@ something goes wrong: each step with its result, the text of every page it read,
 and the problems.
 
 The file leaves this computer, so:
-* a private chat can't be exported at all;
+* a private chat is only exported when the person asks for it in that chat. The file isn't encrypted;
 * passwords and keys are taken out: the ones guard.py knows from this chat, the usual forms, and what
   the small AI on this computer finds in the person's messages. Like there, it can miss some;
 * what came out of files that hold passwords or keys isn't in it.
@@ -47,9 +47,8 @@ def forget_after(chat, at):
 
 def make(chat, status=lambda text: None):
     """(name for the file, its text, whether the small AI looked for passwords)"""
-    if chat.get("vault") or not chat.get("id"):
-        raise ValueError("A private chat can't be exported.")
     guard.recall(chat)
+    chat = {k: v for k, v in chat.items() if k != "vault"}      # (its key has no part in this)
     chat = copy.deepcopy(chat)               # (what's found here isn't for the chat itself)
     checked = find_secrets(chat, status)
     hide = lambda t: clean(chat, t)          # noqa: E731

@@ -351,13 +351,13 @@ def is_cloud(name):
 
 
 def check_private(model):
-    """OllamaError unless this model really runs on this computer. For private chats, just before
-    anything is sent."""
+    """OllamaError unless this model really runs on this computer, or on the server in the person's own
+    network that they picked. For private chats, just before anything is sent."""
     host = urllib.parse.urlsplit(api()).hostname
-    if remote.active() or host not in ("127.0.0.1", "localhost", "::1") or is_cloud(model) or \
+    if not remote.private_ok() or host not in ("127.0.0.1", "localhost", "::1") or is_cloud(model) or \
             call("/api/show", {"model": model}).get("remote_host"):
-        raise OllamaError("This AI doesn't run on this PC, so it can't be used for a private "
-                          "chat. Nothing was sent.")
+        raise OllamaError("This AI doesn't run on this PC or your own server, so it can't be used "
+                          "for a private chat. Nothing was sent.")
 
 
 def gpu_share(model):
