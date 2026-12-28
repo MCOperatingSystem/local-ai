@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import artifacts, coding, compact, connections, connectors, github_tools, guard, memory, office, projects, providers, research, schedule, skills
+from . import artifacts, coding, compact, connections, connectors, export, github_tools, guard, memory, office, projects, providers, research, schedule, skills
 
 
 def _tool(name, description, required=(), /, **props):
@@ -86,6 +86,11 @@ class Extras:
 
     def chat(self):
         return self.guard.chat
+
+    def log(self, **row):
+        """Kept with the chat for when the person exports it (export.py). Never for a private one."""
+        if not self.private:
+            export.log(self.chat(), len(self.chat()["messages"]), **row)
 
     def project(self):
         pid = self.chat().get("project")
@@ -253,6 +258,7 @@ class Extras:
                            if m["role"] != "tool" and (m.get("text") or "").strip())
         work = research.Research(question, before, self.tell_ai, self.status, self.cancelled,
                                  f"{datetime.date.today():%-d %B %Y}")
+        work.saw = lambda **page: self.log(what="page", **page)
         report, count = work.run()
         title = re.match(r"\s*#\s+(.+)", report)
         x = artifacts.write((title.group(1) if title else question)[:100], "document", report, self.chat().get("id"))
