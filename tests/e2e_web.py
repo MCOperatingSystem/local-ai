@@ -1,13 +1,17 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The coding helpers' web tools against the real web (CI): a search finds Python's docs and
-the page reads as text."""
+"""Searching and reading on the real web (CI), in the AI's own browser: a search finds Python's docs and
+the page reads as text. Needs a screen: xvfb-run python3 tests/e2e_web.py"""
 
 import os
 import sys
+import tempfile
 
+os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import web  # noqa: E402
+from mcos_local_ai import own_browser, web  # noqa: E402
+
+web.through = own_browser.fetch
 
 for url, key, post in web.ENGINES:        # which engines answer from here (for the log)
     one = list(web.ENGINES)

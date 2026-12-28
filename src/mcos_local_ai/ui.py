@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The MCOS AI window: chats on the left, the conversation in the middle, and a browser on the
-right when the AI uses one."""
+"""The MCOS AI window: chats on the left, the conversation in the middle, and what the
+AI made on the right. Its browser is a window of its own (own_browser.py)."""
 
 import base64
 import getpass
@@ -19,9 +19,9 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, coding, config, connections, guard,
-               hardware, home, localai, machines, office, ollama, overseers, pages, paths, projects, providers, ratings,
-               remote, schedule, support, team, vm, voice)
+from . import (artifact_panel, artifacts, assistant, block, chatgpt, chats, coding, config, connections, guard,
+               hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, projects, providers, ratings,
+               remote, schedule, support, team, vm, voice, web)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -253,7 +253,7 @@ class Answer(QWidget):
                 self.parts[i] = (kind, lang, body, self.parts[i][3])
 
 
-STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web page", "url"),
+STEPS = {"web_search": ("Search the web in the browser", "query"), "open_page": ("Read a web page in the browser", "url"),
          "wikipedia": ("Read offline Wikipedia", "query"),
          "country_facts": ("Look up countries", "countries"),
          "list_folder": ("Look in a folder", "path"),
@@ -823,7 +823,7 @@ class Worker(QThread):
                                          team.full())
         self.brain.faults = faults
         if not chat.get("vault"):
-            chat["system"] = assistant.renewed(chat["system"], browser_panel.AVAILABLE)
+            chat["system"] = assistant.renewed(chat["system"], own_browser.AVAILABLE)
         self.brain.allowed = allowed
         self.brain.guard = guard.Guard(chat)
         self.brain.private = bool(chat.get("vault"))
@@ -1203,9 +1203,11 @@ class Window(QMainWindow):
         self.allowed, self.pending = set(), ""
         self.memory, self.mates = {}, {}  # what teammates remember, and their steps in the chat
         self.waiting = []                 # messages for this chat, sent while the AI was busy
-        self.system = assistant.system_prompt(browser_panel.AVAILABLE)
-        self.browser = browser_panel.Browser(self.show_browser) if browser_panel.AVAILABLE \
-            else None
+        self.system = assistant.system_prompt(own_browser.AVAILABLE)
+        self.browser = own_browser.Browser() if own_browser.AVAILABLE else None
+        if self.browser and mcbrowser.screen():
+            web.through = own_browser.fetch       # the person sees every page an AI reads
+            background(lambda w: mcbrowser.get(fresh=True), failed=lambda e: None)   # so it's there in time
         chats.import_old(self.system)
         self.choice = connections.default_choice()
 
@@ -1223,7 +1225,7 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.setMinimumWidth(420)
         self.splitter.addWidget(self.stack)
-        self.panel = self.shelf = None    # the browser, and what the AI made: one of them at a time
+        self.shelf = None                 # what the AI made
 
         # the chat page: greeting or conversation, with the message box under it
         self.chat_page = QWidget()
@@ -1491,8 +1493,6 @@ class Window(QMainWindow):
         if w is not self.chat_page:
             self.lock()
         self.stack.setCurrentWidget(w)
-        if self.panel:
-            self.panel.setVisible(self.browsing and w is self.chat_page)
         if self.shelf:
             self.shelf.setVisible(self.showing and w is self.chat_page)
         self.projects_btn.setChecked(isinstance(w, (pages.ProjectsPage, pages.ProjectPage)))
@@ -1713,23 +1713,7 @@ class Window(QMainWindow):
                         "shown": [["you" if m["role"] == "user" else "ai", m["text"]]
                                   for m in msgs]})
 
-    def show_browser(self):
-        if self.panel is None:
-            self.panel = browser_panel.Panel(self.close_browser)
-            self.splitter.addWidget(self.panel)
-        self.browsing = True
-        self.close_shelf()
-        if self.panel.isHidden() and self.stack.currentWidget() is self.chat_page:
-            self.panel.show()
-            w = self.splitter.width()
-            self.splitter.setSizes([w // 2, w // 2])
-        return self.panel
-
-    browsing = showing = False
-
-    def close_browser(self):
-        self.browsing = False
-        self.panel.hide()
+    showing = False
 
     def show_artifact(self, aid):
         """Opens what the AI made beside the chat."""
@@ -1739,14 +1723,11 @@ class Window(QMainWindow):
             self.splitter.addWidget(self.shelf)
         if not self.shelf.show_one(aid):
             return
-        if self.panel:
-            self.close_browser()
         self.showing = True
         if self.shelf.isHidden() and self.stack.currentWidget() is self.chat_page:
             self.shelf.show()
             w = self.splitter.width()
-            self.splitter.setSizes([w // 2 if x in (self.stack, self.shelf) else 0
-                                    for x in map(self.splitter.widget, range(self.splitter.count()))])
+            self.splitter.setSizes([w // 2, w // 2])
 
     def close_shelf(self):
         self.showing = False
@@ -1855,7 +1836,7 @@ class Window(QMainWindow):
     def new_chat(self, project=None):
         if not self.leave_chat():
             return
-        self.start_chat(chats.new(assistant.system_prompt(browser_panel.AVAILABLE), project))
+        self.start_chat(chats.new(assistant.system_prompt(own_browser.AVAILABLE), project))
 
     def start_chat(self, chat):
         self.chat, self.allowed, self.memory = chat, set(), {}
@@ -1864,8 +1845,6 @@ class Window(QMainWindow):
         self.said = ""
         if self.composer.editing:
             self.composer.forget_edit()
-        if self.panel:
-            self.close_browser()
         self.close_shelf()
         hour = time.localtime().tm_hour
         part = "morning" if 5 <= hour < 12 else "afternoon" if 12 <= hour < 18 else "evening"
@@ -1942,7 +1921,7 @@ class Window(QMainWindow):
         self.warmed = what, time.monotonic()
         brain = assistant.Assistant(lambda req: None, self.browser)
         brain.guard = guard.Guard(chat)       # (its project and tools are read along)
-        args = (model, assistant.renewed(chat["system"], browser_panel.AVAILABLE),
+        args = (model, assistant.renewed(chat["system"], own_browser.AVAILABLE),
                 list(chat["messages"]), chat.get("ctx") or connections.model_context(model))
         background(lambda w: brain.warm(*args), failed=lambda e: None)
 
@@ -2253,8 +2232,6 @@ class Window(QMainWindow):
         self.talking.end()
         self.talking.stop_download()
         voice.stop()
-        if self.panel:
-            self.panel.view.setPage(None)
         if self.shelf and self.shelf.view:
             self.shelf.view.setPage(None)
         super().closeEvent(e)
@@ -2287,6 +2264,7 @@ def main():
     w = Window()
     w.show()
     code = app.exec()
+    own_browser.close()
     if vm.running():
         vm.stop()
     for t in list(_ending):

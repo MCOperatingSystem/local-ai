@@ -1,27 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Screens the AI can see and use: a browser inside the window that it
-drives with a mouse and keyboard while the person watches (and can take over or stop)."""
+"""Screens the AI can see and use with a mouse and keyboard, while the person watches (and can take over or stop)."""
 
-import json
-import os
 import threading
-import time
 
 from PyQt6.QtCore import (QBuffer, QEvent, QObject, QPoint, QPointF, Qt, QTimer, pyqtSignal)
 from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import (QApplication, QLabel, QSizePolicy)
 
-from . import paths, vm_desktop
+from . import vm_desktop
 
 try:
-    from PyQt6.QtWebEngineCore import QWebEngineProfile
     from PyQt6.QtWebEngineWidgets import QWebEngineView
 except ImportError:          # package not installed: the page says what to install
     QWebEngineView = None
 
-HOME = "https://duckduckgo.com/"
-BROWSER_HINT = ("You can use the browser yourself too. The AI asks you before it sends, buys, "
-                "deletes or signs in anything.")
 VM_HINT = ("This is the AI's own computer. Press Stop, then click and type on it to take over. "
            "The AI asks you before it sends, buys, deletes or signs in anything.")
 SCREEN = (1280, 800)
@@ -56,55 +48,6 @@ DESCRIBE_JS = """(function(x, y) {
 FOCUS_JS = """(function() { var e = document.activeElement; if (!e || !e.getBoundingClientRect)
   return [0, 0]; var r = e.getBoundingClientRect();
   return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()"""
-
-
-_profile = None
-
-
-def shared_profile():
-    """The app's one browser profile (cookies and sign-ins), used by every browser in it: two
-    profiles writing the same files would break them."""
-    global _profile
-    if _profile is None:
-        os.makedirs(os.path.join(paths.root(), "browser"), exist_ok=True)
-        _profile = QWebEngineProfile("mcos-local-ai", QApplication.instance())
-        _profile.setPersistentStoragePath(os.path.join(paths.root(), "browser"))
-        _profile.setCachePath(os.path.join(paths.root(), "browser", "cache"))
-        # keep every login, also "session" cookies, so sites stay signed in for the AI
-        _profile.setPersistentCookiesPolicy(
-            QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
-        _profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
-    return _profile
-
-
-def _history_file():
-    return os.path.join(paths.root(), "browser", "history.json")
-
-
-def load_history():
-    """Pages visited in the app's browser, newest first."""
-    try:
-        with open(_history_file()) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return []
-
-
-def add_history(url, title, keep=500):
-    hist = [h for h in load_history() if h.get("url") != url]
-    hist.insert(0, {"url": url, "title": title, "time": int(time.time())})
-    os.makedirs(os.path.dirname(_history_file()), exist_ok=True)
-    tmp = _history_file() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(hist[:keep], f)
-    os.replace(tmp, _history_file())
-
-
-def clear_history():
-    try:
-        os.remove(_history_file())
-    except FileNotFoundError:
-        pass
 
 
 EDITABLE_JS = """(function() { var e = document.activeElement;

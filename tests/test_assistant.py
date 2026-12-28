@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines, mcbrowser,  # noqa: E402
                            ollama, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -899,6 +899,63 @@ class Permission(Base):
         self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant"])
         kinds = [k for k in kinds if k not in ("status", "checked")]
         self.assertEqual(kinds, ["message", "call", "result", "message"])
+
+
+class OwnBrowser(unittest.TestCase):
+    """The AI's MC-Browser is a copy of its own, and everything on the web goes through it. (The real one:
+    tests/e2e_browser.py)"""
+
+    def setUp(self):
+        self.home, self.theirs = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for p in (mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": self.home}),
+                  mock.patch.object(mcbrowser, "AVAILABLE", True),
+                  mock.patch.object(mcbrowser, "INSTALLED", (self.theirs,))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.install("1")
+
+    def install(self, build):
+        with open(self.theirs + "/application.ini", "w") as f:
+            f.write(f"BuildID={build}")
+        with open(self.theirs + "/mcbrowser", "w") as f:
+            f.write("#!/bin/sh")
+        os.chmod(self.theirs + "/mcbrowser", 0o755)
+
+    def test_a_copy_of_the_installed_one(self):
+        app = mcbrowser.get()
+        self.assertTrue(app.startswith(self.home + "/"))
+        self.assertTrue(os.access(app + "/tor/tor", os.X_OK))      # its Tor stays out of the person's way
+        self.assertFalse(os.path.exists(self.theirs + "/tor"))
+        self.assertEqual(mcbrowser.get(), app)
+        self.install("2")                      # the person's was updated
+        self.assertNotEqual(mcbrowser.get(), app)
+
+    def test_no_internet(self):
+        os.remove(self.theirs + "/application.ini")
+        with mock.patch.object(mcbrowser, "_latest", side_effect=OSError("no route")):
+            with self.assertRaisesRegex(RuntimeError, "Check the internet"):
+                mcbrowser.get()
+        self.assertEqual([n for n in os.listdir(mcbrowser.folder()) if n.startswith("app-")], [])
+
+    def test_a_damaged_download_isnt_used(self):
+        os.remove(self.theirs + "/application.ini")
+        bad = os.path.join(self.theirs, "x")
+        with open(bad, "w") as f:
+            f.write("nonsense")
+        a = {"id": 1, "size": 8, "browser_download_url": "file://" + bad, "digest": "sha256:00"}
+        with mock.patch.object(mcbrowser, "_latest", return_value=a):
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                mcbrowser.get()
+        self.assertFalse(mcbrowser.ready())
+
+    def test_nothing_is_read_out_of_sight(self):
+        shown = []
+        with mock.patch.object(web, "through", lambda url, *a: (shown.append(url), ("text/html", "<p>hello"))[1]), \
+                mock.patch.object(web.urllib.request, "build_opener", side_effect=AssertionError):
+            a = assistant.Assistant(lambda r: "once", auto=True)
+            with mock.patch.object(a, "oversee", lambda *x, **k: None):
+                self.assertIn("hello", a.run("open_page", {"url": "https://1.1.1.1/"})[0])
+        self.assertEqual(shown, ["https://1.1.1.1/"])
 
 
 STORE = '''

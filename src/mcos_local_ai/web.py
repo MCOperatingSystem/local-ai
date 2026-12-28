@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Web access for every coding helper: search the web and read pages as plain text (docs,
 error messages, package pages). Reading only: nothing is sent except the search words and the
-page address, and no sign-ins are used."""
+page address, and no sign-ins are used. The pages load in the AI's browser (own_browser.py)."""
 
 import html
 import html.parser
@@ -19,6 +19,9 @@ MAX_TEXT = 12000
 ENGINES = [("https://html.duckduckgo.com/html/", "q", True),
            ("https://lite.duckduckgo.com/lite/", "q", True),
            ("https://www.mojeek.com/search", "q", False)]
+# How pages are loaded: own_browser.fetch wherever there's a screen, so the person sees every one of
+# them. Without a screen (None) they're read as plain text.
+through = None
 OWN = ("duckduckgo.com", "mojeek.com", "mojeek.co.uk")
 
 TOOLS = [
@@ -111,6 +114,8 @@ class _Guard(urllib.request.HTTPRedirectHandler):
 def _get(url, timeout=30, data=None, allow=lambda url: True):
     if knowledge.is_wikipedia(url):
         raise OSError(knowledge.NOT_ONLINE)
+    if through:
+        return through(url, timeout, data, allow)
     req = urllib.request.Request(url, data=data,
                                  headers={"User-Agent": UA, "Accept-Language": "en"})
     with urllib.request.build_opener(_Guard(allow)).open(req, timeout=timeout) as r:
