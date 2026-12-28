@@ -886,13 +886,14 @@ class Worker(QThread):
     def ask(self, conn, model):
         local = conn["kind"] == "local"
         picks = [] if self.brain.private else self.chat.get("team") or []
-        self.team = self.brain.team = None
+        self.team, system = None, self.chat["system"]
+        self.brain.team = None
         if picks:
             t = team.Team(self.brain, conn, model, picks, self.mate, self.tell, lambda: self.stopped, self.memory)
             self.team = self.brain.team = t if len(t.members) > 1 else None
             system += t.about(t.lead) if self.team else ""
         try:
-            self.brain.ask(conn, model, self.chat["system"], self.messages, self.event.emit,
+            self.brain.ask(conn, model, system, self.messages, self.event.emit,
                            self.chat.get("ctx") or (
                                connections.model_context(model) if local else None))
         finally:
