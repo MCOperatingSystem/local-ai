@@ -213,7 +213,8 @@ def unfinished(messages):
     if said.endswith("?"):
         return None
     if LATER.search(said[-300:]):
-        return "(Note from MCOS AI: you said what you'd do, but didn't do it. Do it now with your tools.)"
+        return ("(Note from MCOS AI: you only said what you'd do, but didn't do it:\n" + said[-600:] +
+                "\nDo it now: answer with the tool call, without announcing it again.)")
     last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})
     if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
         return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "

@@ -102,10 +102,11 @@ class Steps(unittest.TestCase):
     """A made-up AI and safe computer."""
 
     def go(self, *answers, run=lambda c, *more: (0, "fine")):
-        msgs, saw, answers = [said("compile it")], [], list(answers)
+        msgs, saw, answers, self.before = [said("compile it")], [], list(answers), []
 
         def stream(conn, model, system, messages, tools, event, cancelled, ctx):
             saw.append(messages[-1]["text"])
+            self.before.append(messages[-2] if len(messages) > 1 else None)
             a = answers.pop(0)
             return {"role": "assistant", "text": a if isinstance(a, str) else "",
                     "calls": [] if isinstance(a, str) else [{"id": str(len(saw)), "name": a[0], "args": a[1]}]}
@@ -133,6 +134,17 @@ class Steps(unittest.TestCase):
         _, saw = self.go("Let me create the primes.c file with the right code:\n\n", "Done.")
         self.assertIn("Do it now", saw[1])
         self.go("Which compiler do you want? I can also let me pick one?")
+
+    def test_its_announcement_is_not_shown_to_it_again(self):
+        """Seeing it, a small AI said the same again until it was given up on."""
+        later = "Let me fix both and build again:\n\n"
+        msgs, saw = self.go(("safe_computer", {"command": "one"}), later, later,
+                            ("safe_computer", {"command": "two"}), later, later,
+                            ("safe_computer", {"command": "three"}), "Done.")
+        self.assertIn("Let me fix both", saw[2])
+        self.assertEqual(self.before[2]["role"], "tool")       # what stands before the note
+        self.assertEqual(self.before[3]["role"], "tool")
+        self.assertEqual(msgs[-1]["text"], "Done.")            # each step may need its own push
 
     def test_runs_what_it_changed(self):
         with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):

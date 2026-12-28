@@ -480,7 +480,10 @@ class Assistant(extras.Extras):
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
             elif ctx:
-                sent = (system, self.fold(system, messages, ctx) + nudge)
+                seen = list(self.fold(system, messages, ctx))
+                while nudge and seen and seen[-1]["role"] == "assistant" and not seen[-1].get("calls"):
+                    seen.pop()        # a small AI that sees its own announcement only repeats it
+                sent = (system, seen + nudge)
             msg = self.answer(stream, conn, model, sent, event, ctx)
             if not msg["calls"] and self.team and self.team.unfinished(self.me):
                 # its answer would end the work of the others
@@ -506,6 +509,7 @@ class Assistant(extras.Extras):
                 did = json.dumps([call["name"], call["args"], text, hash(pic)], sort_keys=True, default=str)
                 if did not in same and not bad:
                     same.clear()      # something new worked: it's getting on
+                    nudges = 0
                 same[did] = same.get(did, 0) + 1
                 if same[did] >= SAME:
                     text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
