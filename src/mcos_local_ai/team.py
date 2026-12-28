@@ -144,6 +144,10 @@ class Team:
                             "again when you wait for more than one.", [])]
 
     def about(self, me):
+        if me is self.lead:
+            return ("\n\nOther AIs work with you on this chat: " + ", ".join(f'"{m.name}"' for m in self.mates(me)) +
+                    ". When the person wants one of them to do something, don't do it yourself: give it the task with "
+                    "team_send, get its answer with team_wait, and then answer the person.")
         return (f"\n\nYou're \"{me.name}\", one of several AIs that work together. The person talks with "
                 f"\"{self.lead.name}\", not with you. You get messages from the other AIs, and your "
                 "last message goes back to whoever wrote to you: say briefly what you did or found, "
