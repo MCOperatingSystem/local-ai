@@ -390,6 +390,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
+        self.brought = set()          # folders of the safe computer that bring() looked for already
         self.at_work = ""             # the newest project copied into the safe computer: its folder
         self.coding, self.unready = False, ""     # this chat is about code; what the safe computer lacks
         self.output = OWN_OUTPUT
@@ -1061,9 +1062,30 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
                 self.unready = "\n(The safe computer was broken and is a fresh one now: its work folder is empty.)"
         return None
 
+    def bring(self, where):
+        """Small AIs forget to copy the person's project into the safe computer, and then work in a folder with nothing
+        in it. When they do, it's copied now. where: a path or command. Returns what to tell the AI."""
+        if self.company:
+            return ""
+        for name in dict.fromkeys(re.findall(re.escape(vm.WORK) + r"/([\w][\w.-]*)", str(where))):
+            if name in self.brought:
+                continue
+            self.brought.add(name)
+            named = [str(v) for m in self.messages for c in m.get("calls") or [] for k, v in c["args"].items() if k in ("path", "folder")]
+            named += [p for m in self.messages if m["role"] == "user" for p in re.findall(r"(?<![\w/.])[~/][^\s\"'`,;:!?]+", m["text"])]
+            for p in named:
+                p = real(p) if p.startswith(("/", "~")) and not p.startswith(vm.WORK) else ""
+                while len(p) > 1 and os.path.basename(p) != name:
+                    p = os.path.dirname(p)
+                if len(p) > 1 and os.path.isdir(p) and not vm.exists(name):
+                    text, bad = got if isinstance(got := self.do_safe_computer_put({"path": p}), tuple) else (got, False)
+                    return "" if bad else f"\n({text})"
+        return ""
+
     def do_safe_computer(self, a):
         if no := self.start_safe():
             return no, True
+        brought = self.bring(a["command"])
         if knowledge.loads_wikipedia(str(a["command"])):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         most = jobs.limit(a.get("minutes"))
@@ -1072,7 +1094,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
             raise providers.Cancelled()
-        note, self.unready = self.unready, ""
+        note, self.unready = self.unready + brought, ""
         if code and self.at_work and self.at_work not in command:
             note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.at_work}. If it was for the project, start "
                      f"the command with: cd {vm.WORK}/{self.at_work} && )")
@@ -1085,6 +1107,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
             return f"{path} isn't in the safe computer, it's on the person's own. Read it with read_file.", True
         if no := self.start_safe():
             return no, True
+        self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
         lines = vm.read_file(a["path"]).split("\n")
         first = min(len(lines), max(1, int(a.get("line") or 1)))
         out, used, most = [], 0, MAX_TEXT if self.company else self.output
@@ -1098,11 +1121,14 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
     def do_safe_write(self, a):
         if no := self.start_safe():
             return no, True
-        return self.put_safe(a["path"], str(a["content"]), "Saved")
+        brought = self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
+        out = self.put_safe(a["path"], str(a["content"]), "Saved")
+        return out if isinstance(out, tuple) else out + brought
 
     def do_safe_edit(self, a):
         if no := self.start_safe():
             return no, True
+        self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
         text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
         return self.put_safe(a["path"], text, "Changed")
 

@@ -158,6 +158,21 @@ class Steps(unittest.TestCase):
             self.assertEqual(a.run("read_file", {"path": "/home/ai/work/a.c"}), ("1: text", False))
             self.assertTrue(a.run("list_folder", {"path": "/not/there"})[1])
 
+    def test_brings_the_project_along(self):
+        d = tempfile.mkdtemp()
+        os.mkdir(d + "/calc")
+        a = assistant.Assistant(lambda r: "once", auto=True)
+        a.safe, a.messages, there = True, [said(f"My project in {d}/calc doesn't compile.")], []
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "exists", lambda p: p in there), \
+                mock.patch.object(vm, "copy_in", lambda p: there.append(os.path.basename(p))), \
+                mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), \
+                mock.patch.object(vm, "run", lambda c, *m: (0, "")):
+            a.run("safe_computer", {"command": "mkdir /home/ai/work/other"})
+            self.assertEqual(there, [])
+            self.assertIn("is now /home/ai/work/calc", a.run("safe_write", {"path": "calc/a.c", "content": "x"})[0])
+            self.assertNotIn("is now", a.run("safe_computer", {"command": "cd /home/ai/work/calc && make"})[0])
+        self.assertEqual(there, ["calc"])
+
     def test_changes_what_it_says(self):
         with mock.patch.object(vm, "copy_in"), mock.patch.object(vm, "exists", lambda p: False), \
                 mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
