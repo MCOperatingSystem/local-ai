@@ -48,6 +48,7 @@ def go(n):
                  lambda k, d: k in ("call", "result", "message") and tell(k, d), 16384, c.stream(c.lead))
     finally:
         c.close()
+        ollama.stop_crew()            # like the window
     print("answer:", msgs[-1]["text"], "| at a time:", c.runner, flush=True)
     agents = c.members[1:]
     assert len(agents) >= 2 and {m.model for m in agents} == {CODER}, [m.model for m in agents]

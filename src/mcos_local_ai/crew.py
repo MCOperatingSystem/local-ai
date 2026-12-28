@@ -16,6 +16,7 @@ Agents run on this computer and on every other one that shares its AI: as many t
 the memory of each, the others take turns. Everything about who may do and send what is as in team.py."""
 
 import contextlib
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,9 @@ DEEP = 3                      # how often a task is split up again
 CLIP = 3000                   # what's passed on of an agent's answer
 MANAGES = ("write_file", "edit_file", "safe_write", "safe_edit", "make_document")    # what it leaves to them
 CLOSE = 15                    # an AI on another computer may be this much worse than the best one
+
+# a file or folder that somebody writes about: ~/game, "/home/me/My game"
+PLACE = re.compile(r"""(["'`“])((?:~|/)[^"'`”\n]+)["'`”]|(?<![\w/:.~<])((?:~/|/[\w.])[^\s"'`”,;:!?()<>]*)""")
 
 ABOUT = """
 
@@ -265,6 +269,26 @@ class Crew(team.Team):
 
     # --- starting agents ------------------------------------------------------------------------------
 
+    def asked(self):
+        """What the person wrote lately, the newest first."""
+        return [m.get("text") or "" for m in reversed(self.lead.brain.messages) if m["role"] == "user"][:3]
+
+    def places(self, task):
+        """What's added to the task of an agent at home: the folders the person named. A small manager forgets
+        to pass them on, and then everybody works somewhere else."""
+        for text in self.asked():
+            found = [(m[2] or m[3]).rstrip("./ ") for m in PLACE.finditer(text)]
+            found = [p for p in dict.fromkeys(found) if len(p) > 2 and os.path.isdir(os.path.dirname(os.path.expanduser(p)))]
+            if found:
+                new = [p for p in found if p not in task][:5]
+                return f"\n\n(Named by the person, so this is where it belongs: {', '.join(new)})" if new else ""
+        return ""
+
+    def named(self, ai):
+        """Whether the person asked for this AI. A manager also names one just because it's there."""
+        said = " ".join(self.asked()).lower()
+        return any(w in said for w in re.findall(r"[^\W\d_]{3,}", ai.lower()))
+
     def hire(self, a):
         kind = str(a["kind"]).strip().lower()
         if kind not in strengths.KINDS:
@@ -287,6 +311,7 @@ class Crew(team.Team):
         if company and (no := lead.may_tell(picked[0].label, company, task)):
             return no, True
         self.ready(picked)
+        full = task + ("" if company else self.places(task))
         self.groups += 1
         gid, what = self.groups, strengths.KINDS[kind][1]
         group = []
@@ -308,7 +333,7 @@ class Crew(team.Team):
             self.members += group
             self.working[gid] = title
         self.event("crew", (gid, "start", (title, f"{', '.join(labels)} on {', '.join(where)}", task)))
-        threading.Thread(target=self.work_on, args=(gid, group, task), daemon=True).start()
+        threading.Thread(target=self.work_on, args=(gid, group, full), daemon=True).start()
         names = group[0].name + (f" to {group[-1].name}" if len(group) > 1 else "")
         return (f"{names} started, with {', '.join(labels)}." + (f" {note}" if note else "")
                 + " Start others that can work at the same time, then call team_wait.")
@@ -319,8 +344,10 @@ class Crew(team.Team):
         if ai:
             want = re.sub(r"\W+", "", ai).lower()
             hit = [s for s in can if want and want in re.sub(r"\W+", "", f"{s.label} {s.model} {s.conn.get('name')} {s.company}").lower()]
-            if hit:
+            if hit and self.named(ai):
                 can = hit
+            elif hit:
+                note = "The AI that's best at it does it, because the person didn't ask for a certain one."
             else:
                 note = f"There's no AI called {ai} here, so another one does it."
         if not can:

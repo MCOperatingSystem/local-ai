@@ -138,9 +138,33 @@ class Crew(unittest.TestCase):
     def test_a_named_ai(self):
         self.boss = [use("agents_start", kind="code", task="The game", ai="grok"),
                      use("agents_start", kind="code", task="The game", ai="Clippy"), say("ok"), say("ok"), say("ok")]
-        self.talk()
+        self.talk("Make a game, Grok does the code")
         self.assertEqual((self.models()["Coder 1"], self.models()["Coder 2"]), ("grok-5", QWEN))
         self.assertIn("no AI called Clippy", json.dumps(self.chat["messages"]))
+
+    def test_the_manager_does_not_pick_a_worse_one(self):
+        for text, model in (("Make a game", QWEN), ("Have Gemma make a game", GEMMA)):
+            self.chat, self.used = chats.new("s"), []
+            self.boss = [use("agents_start", kind="code", task="The game", ai="Gemma"), say("ok"), say("ok")]
+            self.talk(text)
+            self.assertEqual(self.models()["Coder 1"], model)
+
+    def test_the_folder_gets_to_the_agents(self):
+        """A small manager left it out, and the program ended up in the home folder."""
+        d = tempfile.mkdtemp()
+        os.mkdir(d + "/My game")
+        for text, want in ((f"Make a game in the folder {d}/new: a.py and/or b.py, like https://x.org/a/b.", f"{d}/new)"),
+                           (f'Go on with "{d}/My game/src".', f"{d}/My game/src)"), ("Make a game, 1/2 done", None)):
+            self.chat, self.used = chats.new("s"), []
+            self.boss = [use("agents_start", kind="code", task="The game"), use("agents_start", kind="dark", task="Lines"),
+                         say("ok"), say("ok"), say("ok")]
+            self.talk(text)
+            told = {u[0]: u[4] for u in self.used if u[0] != "boss"}
+            if want:
+                self.assertIn("belongs: " + want, told["Coder 1"])
+            else:
+                self.assertEqual(told["Coder 1"].strip(), "The game")
+            self.assertNotIn(d, told["Writer 1"], "Grok isn't told")
 
     def test_two_that_talk(self):
         self.parts = ["Part A in a.py", "Part B in b.py"]
