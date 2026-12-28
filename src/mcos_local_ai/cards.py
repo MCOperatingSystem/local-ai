@@ -4,13 +4,14 @@
 import json
 import os
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QInputDialog, QLineEdit,
                              QMenu, QMessageBox, QProgressBar, QRadioButton, QToolButton,
                              QVBoxLayout, QWidget)
 
-from . import (brain, browsers, cleanup, config, connections, github, home, localai, mc_team, ollama, overseers, ratings,
-               remote, secure)
+from . import (brain, browsers, cleanup, config, connections, github, home, localai, mc_team, ollama, overseers,
+               own_browser, ratings, remote, secure)
 from .hardware import GB
 from .widgets import NAME, Page, background, box, btn, clear, lab, open_link, row, tool
 
@@ -534,11 +535,24 @@ class BrowsersCard(QFrame):
         lay.setSpacing(8)
         lay.addWidget(lab("Your own browsers", "sub"))
         lay.addWidget(lab("No AI can open them, see their windows or read their cookies, "
-                          "passwords and history. The AI has its own browser with its own "
-                          "cookies.", "soft"))
+                          "passwords and history. The AI has its own MC-Browser with its own "
+                          "cookies, in a window marked \"MCOS AI's browser\". Everything it does on "
+                          "the web happens there.", "soft"))
         found = browsers.names()
         lay.addWidget(lab("✓ " + ", ".join(found) if found else "None found on this PC.",
                           "soft"))
+        if own_browser.AVAILABLE:
+            self.note = lab("To sign in somewhere for the AI, or to see what it did.", "soft")
+            lay.addLayout(row(btn("Open the AI's browser", self.open)))
+            lay.addWidget(self.note)
+
+    def open(self):
+        def say(text):
+            if not sip.isdeleted(self):
+                self.note.setText(text)
+        say("Opening…")
+        background(lambda w: own_browser.window(w.progress.emit) and None, lambda _: say("It's open."),
+                   lambda e: say(f"That didn't work: {e}"), say)
 
 
 # --- private chats -----------------------------------------------------------------------------------

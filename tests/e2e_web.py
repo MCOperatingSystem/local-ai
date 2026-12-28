@@ -1,13 +1,18 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The coding helpers' web tools against the real web (CI): a search finds Python's docs and
-the page reads as text."""
+"""Searching and reading on the real web (CI), in the AI's own browser: a search finds Python's docs and
+the page reads as text. Needs a screen: xvfb-run python3 tests/e2e_web.py"""
 
 import os
 import sys
+import tempfile
+import time
 
+os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import web  # noqa: E402
+from mcos_local_ai import own_browser, web  # noqa: E402
+
+web.through = own_browser.fetch
 
 for url, key, post in web.ENGINES:        # which engines answer from here (for the log)
     one = list(web.ENGINES)
@@ -23,4 +28,13 @@ assert "docs.python.org" in out, out
 page = web.run("open_page", {"url": "https://docs.python.org/3/library/json.html"})
 print(page[:600])
 assert "json.dumps" in page and "<div" not in page, page[:600]
+for i in range(4):                        # (a search engine sometimes refuses the second of two quick searches)
+    found = web.search("number of refugees worldwide", un=True)
+    print([u for _, u, _ in found], flush=True)
+    assert web.is_un(found[0][1]), found
+    if any("un.org" in u for _, u, _ in found):
+        break
+    time.sleep(20)
+else:
+    raise AssertionError("nothing from un.org")
 print("web ok")

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The real MCOS AI window against a fake AI company and a small website: connects a key, chats,
 sets up an own AI, asks before it writes, uses the browser, stops, keeps a private chat locked,
-and connects to a home PC. Needs a display (or
-QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each screen."""
+and connects to a home PC. The AI's browser needs a screen: xvfb-run python3 tests/e2e_ui.py (the window
+itself can do with QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each screen."""
 
 import http.server
 import json
@@ -25,7 +25,7 @@ from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton  # noqa: E402
 
 from mcos_local_ai import (cards, chats, config, connect, connections, home, localai,  # noqa: E402
-                           jobs, ollama, overseers, picker, remote, secure, ui)
+                           jobs, ollama, overseers, own_browser, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
 posted, requests, slow = [], [], threading.Event()
@@ -297,6 +297,7 @@ allow(w, 1)                                # this site for the whole chat
 until(lambda: w.worker is None)
 assert w.chat["messages"][-1]["text"] == "They have it.", w.chat["messages"][-3:]
 shot(w, "4-browser")
+assert w.browser.read()["title"] and own_browser.window().alive()
 
 # a stopped answer keeps what was written, and the chat goes on
 write(w, "wait please")

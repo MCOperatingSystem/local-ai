@@ -10,7 +10,7 @@ Every one is an assistant.Assistant of its own, with its own tools and its own c
 * An own AI that gets work from an online one doesn't have full autonomy for it, and overseers by
   that maker don't count (Assistant.under). Otherwise an online AI could have it do what it may not
   do itself. The answer to something it asked for itself is only information, like a web page.
-* Teammates have no part in private chats and don't use the browser beside the chat."""
+* Teammates have no part in private chats and only read pages in the browser, without clicking."""
 
 import threading
 
@@ -60,7 +60,7 @@ class Member:
         self.name, self.conn, self.model, self.brain = name, conn, model, brain
         self.place, self.away = place, away       # away: `place` says where, not the person's switch
         self.inbox, self.asked_by, self.state = [], [], "idle"
-        self.messages = []
+        self.messages, self.doing = [], None      # doing: the tool call it's at
 
     def makers(self):
         """Who may be behind it. Never empty, so that an unknown one counts too."""
@@ -276,6 +276,11 @@ class Team:
         elif kind in ("stuck", "machine"):
             self.event(kind, data)
         elif kind in ("call", "status", "result"):
+            if kind == "call":
+                me.doing = data
+            elif kind == "result" and me.doing:
+                self.lead.brain.log(what="step", who=me.name, name=me.doing["name"], args=me.doing["args"],
+                                    text=data["text"], error=data["error"])
             self.event("team", (me.name, kind, data))
 
 
