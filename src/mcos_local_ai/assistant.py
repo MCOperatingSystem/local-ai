@@ -55,7 +55,8 @@ import uuid
 from . import (browsers, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
                office, ollama, overseers, paths, providers, remote, store, vm, web)
 
-SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit"}
+SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
+                "run_command": "safe_computer"}
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
 MAX_TEXT = 16000
@@ -488,7 +489,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
-                more = not self.company and ctx and nudges < (coding.OWED if coding.owes(messages) else coding.NUDGES) and (
+                more = not self.company and ctx and nudges < coding.NUDGES and (
                     coding.unreadable(messages) if broken else self.coding and coding.unfinished(messages))
                 if not more:
                     return
@@ -726,8 +727,9 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
         spec = next((t for t in self.tools if t["name"] == name), None)
         if spec is None:
             return f"There is no tool called {name}.", True
-        if self.safe and name in SAME_IN_SAFE and re.match(vm.WORK + r"(/|$)", str(args.get("path") or "").strip()) and \
-                not os.path.isdir(vm.WORK):
+        if self.safe and name in SAME_IN_SAFE and re.search(
+                (r"(^|[\s\"'=])" if name == "run_command" else r"^\s*") + vm.WORK + r"([/\s\"';&]|$)",
+                str(args.get("command" if name == "run_command" else "path") or "")) and not os.path.isdir(vm.WORK):
             # (small AIs mix up which computer a file is on: this one doesn't have that folder)
             if name == "list_folder":
                 return self.run("safe_computer", {"command": "ls -la -- " + shlex.quote(str(args["path"]).strip())})

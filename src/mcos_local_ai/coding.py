@@ -6,6 +6,7 @@ build failed."""
 
 import copy
 import difflib
+import os
 import re
 
 from . import catalog, fit, localai, picker, ratings, remote, vm
@@ -35,8 +36,7 @@ ASIDE = {"country_facts": r"countr|capital|population", "wikipedia": r"wiki|who 
 STEPS = 250                   # building something takes more steps than a question
 OUTPUT = 12000                # what an own AI gets of a command's output when its memory is bigger
 BIGGER = (65536, 49152, 32768, 24576)
-NUDGES = 2
-OWED = 4                      # the same for a pull request that isn't sent yet
+NUDGES = 4
 # they want something done about a GitHub link, not only to know something
 WORK = re.compile(r"\b(fix|work on|solve|resolve|implement|repair|change|add|finish|do (this|it)|look after)\b", re.I)
 
@@ -249,6 +249,21 @@ def unreadable(messages):
             "and write valid JSON: in a text, a new line is \\n and a quotation mark is \\\".)")
 
 
+PATH = re.compile(r"(?<![\w/.:])[~/][^\s\"'`,;:!?*)]+")
+PUT = re.compile(r"\b(copied|saved|created|written|placed|put)\b", re.I)
+
+
+def not_there(messages):
+    """A place the person named and it says it put something, although nothing is there."""
+    said = messages[-1].get("text") or ""
+    asked = next((m.get("text") or "" for m in reversed(messages) if m["role"] == "user"), "")
+    if PUT.search(said):
+        for p in dict.fromkeys(p.rstrip("./") for p in PATH.findall(asked)):
+            if p.count("/") > 1 and p in said and not os.path.exists(os.path.expanduser(p)):
+                return p
+    return None
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
@@ -271,6 +286,9 @@ def unfinished(messages):
     if only_says(messages):
         return ("(Note from MCOS AI: you say something was changed, but none of your tools changed a file. Change it now with "
                 "safe_edit, run it, and copy it again if the person wanted a copy.)")
+    if p := not_there(messages):
+        return (f"(Note from MCOS AI: there's nothing at {p}. Do it now with your tools. What's in the safe computer gets there with "
+                f"safe_computer_copy, folder {p}.)")
     if unbuilt(messages[:-1]):
         return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
                 "tools, and look at what it really prints. Then answer.)")
