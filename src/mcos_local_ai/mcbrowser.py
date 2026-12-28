@@ -12,17 +12,20 @@ import json
 import lzma
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from . import paths
 
 NAME = "MC-Browser"
 LATEST = "https://api.github.com/repos/Kinggregv2/MC-Browser/releases/latest"
+SITE = "https://github.com/Kinggregv2/MC-Browser"
 INSTALLED = ("/opt/mcbrowser", "/usr/lib/mcbrowser", "/usr/lib64/mcbrowser")
 ARCH = platform.machine()
 AVAILABLE = platform.system() == "Linux" and ARCH in ("x86_64", "aarch64")
@@ -106,29 +109,46 @@ def installed():
     return None
 
 
+def _open(url, timeout=30):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "mcos-local-ai"}),
+                                  timeout=timeout)
+
+
 def _latest():
-    req = urllib.request.Request(LATEST, headers={"User-Agent": "mcos-local-ai"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        assets = json.load(r)["assets"]
-    a = next((a for a in assets if a["name"].endswith(f".linux-{ARCH}.tar.xz")), None)
-    if a is None:
+    """(address, sha256) of the newest release's file for this computer."""
+    ending = f".linux-{ARCH}.tar.xz"
+    try:
+        with _open(LATEST) as r:
+            files = [(a["browser_download_url"], (a.get("digest") or "").removeprefix("sha256:"))
+                     for a in json.load(r)["assets"]]
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 429):
+            raise
+        # GitHub only answers so many questions an hour from one address; its website still has it
+        with _open(SITE + "/releases/latest") as r:
+            tag = r.geturl().rpartition("/")[2]
+        with _open(f"{SITE}/releases/expanded_assets/{tag}") as r:
+            page = r.read().decode("utf-8", "replace")
+        files = [("https://github.com" + m[1], m[2]) for m in re.finditer(
+            r'href="(/[^"]+/releases/download/[^"]+)"(?:(?!href=").)*?sha256:([0-9a-f]{64})', page, re.S)]
+    hit = next((f for f in files if f[0].endswith(ending)), None)
+    if hit is None:
         raise RuntimeError(f"there's no {NAME} for this kind of computer")
-    return a
+    return hit
 
 
-def _download(a, dest, status, cancelled):
-    req = urllib.request.Request(a["browser_download_url"], headers={"User-Agent": "mcos-local-ai"})
+def _download(url, want, dest, status, cancelled):
     done, digest = 0, hashlib.sha256()
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+    with _open(url, 60) as r, open(dest, "wb") as f:
+        size = int(r.headers.get("Content-Length") or 0)
         while chunk := r.read(1 << 18):
             if cancelled():
                 raise Stopped()
             f.write(chunk)
             digest.update(chunk)
             done += len(chunk)
-            status(f"Getting the AI's browser ({done * 100 // max(1, a['size'])}%)")
-    want = (a.get("digest") or "").removeprefix("sha256:")
-    if done != a["size"] or (want and want != digest.hexdigest()):
+            status(f"Getting the AI's browser ({min(100, done * 100 // max(1, size))}%)")
+    if (size and done != size) or (want and want != digest.hexdigest()):
         raise OSError("the download came out damaged; try again")
 
 
@@ -178,7 +198,7 @@ def get(status=lambda text: None, cancelled=lambda: False, fresh=False):
                     return os.path.join(folder(), s["dir"])
                 raise RuntimeError(f"the AI's browser couldn't be downloaded ({e}). Check the "
                                    "internet connection and try again") from e
-            if s and s.get("asset") == asset["id"]:
+            if s and s.get("asset") == asset[0]:
                 _save({**s, "looked": time.time()})
                 return os.path.join(folder(), s["dir"])
         name = f"app-{time.time_ns()}"
@@ -190,7 +210,7 @@ def get(status=lambda text: None, cancelled=lambda: False, fresh=False):
             else:
                 pack = os.path.join(folder(), name + ".new.tar.xz")
                 try:
-                    _download(asset, pack, status, cancelled)
+                    _download(*asset, pack, status, cancelled)
                     status("Unpacking the AI's browser")
                     with tarfile.open(pack) as t:
                         t.extractall(new, filter="data")
@@ -212,7 +232,7 @@ def get(status=lambda text: None, cancelled=lambda: False, fresh=False):
             for left in (new, new + ".in"):
                 shutil.rmtree(left, ignore_errors=True)
         _save({"dir": name, "looked": time.time(),
-               **({"build": theirs[1]} if theirs else {"asset": asset["id"]})})
+               **({"build": theirs[1]} if theirs else {"asset": asset[0]})})
         return os.path.join(folder(), name)
     finally:
         _getting.release()

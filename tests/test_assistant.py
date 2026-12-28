@@ -942,11 +942,24 @@ class OwnBrowser(unittest.TestCase):
         bad = os.path.join(self.theirs, "x")
         with open(bad, "w") as f:
             f.write("nonsense")
-        a = {"id": 1, "size": 8, "browser_download_url": "file://" + bad, "digest": "sha256:00"}
-        with mock.patch.object(mcbrowser, "_latest", return_value=a):
+        with mock.patch.object(mcbrowser, "_latest", return_value=("file://" + bad, "00")):
             with self.assertRaisesRegex(RuntimeError, "damaged"):
                 mcbrowser.get()
         self.assertFalse(mcbrowser.ready())
+
+    def test_when_github_answers_no_more_questions(self):
+        links = "".join(f'<a href="/K/B/releases/download/v2/b.linux-{a}.tar.xz">b</a><span>sha256:{d * 64}</span>'
+                        for a, d in (("aarch64", "a"), ("x86_64", "b")))
+
+        def answer(url, timeout=0):
+            if "api." in url:
+                raise mcbrowser.urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+            r = io.BytesIO(links.encode())
+            r.geturl = lambda: "https://github.com/K/B/releases/tag/v2"
+            return r
+        with mock.patch.object(mcbrowser, "_open", answer), mock.patch.object(mcbrowser, "ARCH", "x86_64"):
+            self.assertEqual(mcbrowser._latest(),
+                             ("https://github.com/K/B/releases/download/v2/b.linux-x86_64.tar.xz", "b" * 64))
 
     def test_nothing_is_read_out_of_sight(self):
         shown = []
