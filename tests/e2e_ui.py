@@ -118,7 +118,18 @@ class Site(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
                 slow.wait(20)
             return
-        if "Together" in users[-1]:
+        if "You lead a group" in users[-1]:
+            out = say("Shared out.") if last["role"] == "tool" else call(
+                "share_out", shared="Folder ~/farm, the farm is called Mossy Hill", parts=["The fields", "The animals"])
+        elif "Your part, do only this" in users[-1] or "All parts are done" in users[-1]:
+            out = say("The fields are in fields.py." if "this:\nThe fields" in users[-1] else "The animals are in "
+                      "animals.py." if "this:\nThe animals" in users[-1] else "The farm game is in ~/farm and starts.")
+        elif "Check the result" in users[-1]:
+            out = say("OK")
+        elif "farm game" in users[-1]:
+            out = [call("agents_start", kind="code", count=2, task="Make a small farm game in ~/farm"),
+                   say("I've started them."), say("Your farm game is in the folder farm.")][len(done)]
+        elif "Together" in users[-1]:
             out = [call("team_send", to="This PC", message="Say hi to Matt"), call("team_wait"),
                    say("The other one says hi.")][len(done)]
         elif "library" in users[-1]:
@@ -437,6 +448,30 @@ said = [x.text() for x in w.talk.findChildren(QLabel)]
 assert "💬 Test AI → This PC: Say hi to Matt" in said and any("This PC → Test AI" in x for x in said), said
 shot(w, "12-team")
 w.pick_mate(None)
+assert w.composer.team.text().startswith("Team ▾")
+
+# a manager: its agents share the work out, and the chat shows one line for them
+w.new_chat()
+w.composer.mates.aboutToShow.emit()
+w.composer.mates.actions()[0].trigger()
+assert w.composer.team.text().startswith("Manager ▾") and w.chat["manager"]
+w.composer.mates.aboutToShow.emit()
+assert [a.text() for a in w.composer.mates.actions() if a.isChecked()] == ["A manager that hands out the work", "Test AI"]
+w.composer.mates.popup(w.composer.team.mapToGlobal(w.composer.team.rect().topLeft()))
+shot(w.composer.mates, "12-manager-menu")
+w.composer.mates.hide()
+until(lambda: w.setup.job is None)
+write(w, "Make me a farm game with two coders")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Your farm game is in the folder farm.", w.chat["messages"]
+crew_step = next(x for x in w.talk.findChildren(ui.Step) if x.title.startswith("2 Coders"))
+assert "2 of 2 parts done" in crew_step.title and crew_step.state == "✓", crew_step.title
+for t in ("The fields are in fields.py", "Coder 2 checks the result", "The farm game is in ~/farm"):
+    assert t in crew_step.details, crew_step.details
+crew_step.flip()
+shot(w, "12-manager")
+w.composer.mates.aboutToShow.emit()
+w.composer.mates.actions()[0].trigger()
 assert w.composer.team.text().startswith("Team ▾")
 w.composer.set_mode(False)
 w.pick_model("local", "rabbit:1b")
