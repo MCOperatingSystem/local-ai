@@ -4,33 +4,45 @@ downloads it, without questions. It gets two: a quick one and the smartest one t
 
 import re
 
-from . import catalog, config, fit, hardware, ollama, paths, picker, ratings, remote
+from . import catalog, config, connections, fit, hardware, ollama, paths, picker, ratings, remote
 
 CTX = 16384
 MORE = 32768                  # how much of a chat it remembers when the graphics card has room for it
 
 
-def find(use="chat", ctx=CTX, prefer="smart"):
-    """(specs, models that run well with the best first, models that don't)."""
+def find(use="chat", ctx=CTX, prefer="smart", talk=False):
+    """(specs, models that run well with the best first, models that don't). talk: only those for
+    talking with, unless none of them runs well."""
     specs = hardware.detect(paths.root())
     models = catalog.load()
     if not models:
         raise RuntimeError("Couldn't load the list of AI models. Check the internet.")
-    good, bad = picker.recommend(models, specs, use, prefer, ctx)
+    good, bad = [], []
+    if talk:
+        good, _ = picker.recommend(_talkers(models), specs, use, prefer, ctx)
+    if not good:
+        good, bad = picker.recommend(models, specs, use, prefer, ctx)
     if not good and not bad:
         raise RuntimeError("Couldn't reach Hugging Face, where the AI models are. Check the "
                            "internet.")
     return specs, good, bad
 
 
+def _talkers(models):
+    return [m for m in models if connections.talks(m["id"])]
+
+
 def pair(ctx=CTX):
     """(specs, [(choice, "fast" or "smart")]): the two to download, the quick one first so the
     person can start sooner. Only one when no other is quicker, or the disk is too full."""
-    specs, good, _ = find(ctx=ctx)
+    specs, good, _ = find(ctx=ctx, talk=True)
     if not good:
         return specs, []
     smart = good[0]
-    fast, _ = picker.recommend(catalog.load(refresh=False), specs, "chat", "fast", ctx, want=3)
+    models = catalog.load(refresh=False)
+    if connections.talks(smart.model["id"]):
+        models = _talkers(models)
+    fast, _ = picker.recommend(models, specs, "chat", "fast", ctx, want=3)
     quick = next((c for c in fast if c.model["id"] != smart.model["id"]
                   and c.fit.speed > smart.fit.speed * 1.2), None)
     if quick and quick.size + smart.size + 5 * hardware.GB <= specs.disk_free:
@@ -41,7 +53,7 @@ def pair(ctx=CTX):
 def offline(ctx=CTX):
     """(specs, [(choice, "fast")]): a quick one for when the online AI can't answer. Nothing when
     none runs well, or when it would fill the disk."""
-    specs, good, _ = find(ctx=ctx, prefer="fast")
+    specs, good, _ = find(ctx=ctx, prefer="fast", talk=True)
     return specs, [(c, "fast") for c in good
                    if c.size + 10 * hardware.GB <= specs.disk_free][:1]
 
