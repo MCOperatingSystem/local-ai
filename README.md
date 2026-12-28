@@ -81,6 +81,14 @@ own AI writes to an online one is checked first, and an own AI doesn't have full
 that an online one gave it. All of them work on the files of the PC you're sitting at, or in the safe
 computer and the machines with a screen. See [`team.py`](src/mcos_local_ai/team.py).
 
+**A manager** (at the top of the same menu) does this by itself. Gemma, or the AI you pick, splits what you ask into tasks
+and starts agents for each, with the AI that's best at that kind of work: a coding AI for code, a good writer for texts,
+Grok for dark humour. Your own AIs go first when they're good enough ([`strengths.py`](src/mcos_local_ai/strengths.py));
+of an online one it uses 10 agents at most, and you can untick any. Say how many you want, up to 500: agents
+on one task share it out, write to each other, put it together and check it. One file is only ever changed by one of them at a
+time. They run on this PC, the home PC and every PC that's a Connected AI in Server Link. As many think at the
+same time as fit in this PC's memory, one on each other PC, and the rest take turns. See [`crew.py`](src/mcos_local_ai/crew.py).
+
 ## GitHub
 
 Sign in under Settings → GitHub, and the AIs can copy your repositories, read issues and open pull requests.

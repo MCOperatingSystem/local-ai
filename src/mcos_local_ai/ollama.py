@@ -4,12 +4,16 @@ official Linux build (in Local AI's folder, on its own port), started with every
 backend switched on. A distribution's Ollama package is often built without graphics card
 support (e.g. Arch's plain "ollama"), which makes models crawl on the processor."""
 
+import atexit
+import contextlib
+import contextvars
 import json
 import os
 import platform
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tarfile
 import threading
@@ -22,12 +26,16 @@ from . import paths, remote
 
 HOST = os.environ.get("MCOS_OLLAMA_HOST", "127.0.0.1:11435")
 API = f"http://{HOST}"
+MANUAL = "MCOS_OLLAMA_HOST" in os.environ     # they run their own
+
+
+_crew = contextvars.ContextVar("crew", default="")
 
 
 def api():
     """Where the runner answers: this computer's own, or the home server's (Server Link)."""
     r = remote.active()
-    return (r.get("url") or f"http://{r['host']}") if r else API
+    return (r.get("url") or f"http://{r['host']}") if r else _crew.get() or API
 
 
 def _open(req, timeout):
@@ -240,6 +248,95 @@ def _start_here(progress, amd):
         time.sleep(0.5)
     raise OllamaError("The AI runner didn't start. See " +
                       os.path.join(paths.root(), "ollama.log"))
+
+
+# --- a runner that answers many at once ----------------------------------------------------------------
+#
+# How many answers a runner writes at a time is fixed when it starts, and every one of them takes memory,
+# also when only one is needed. So a team of agents gets a runner of its own for as long as it works.
+
+_many = {"process": None, "at": "", "n": 0}
+
+
+def _crew_note():
+    return os.path.join(paths.root(), "crew-runner.pid")
+
+
+def start_crew(n):
+    """Starts the runner for n answers at a time, and takes the AIs out of the usual one's memory."""
+    with _starting:
+        p = _many["process"]
+        if p and p.poll() is None and _many["n"] == n and up("http://" + _many["at"]):
+            return
+        stop_crew()
+        _end_old_crew()
+        exe = binary()
+        if not exe:
+            raise OllamaError("The AI runner isn't there yet.")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            at = f"127.0.0.1:{s.getsockname()[1]}"
+        env = dict(os.environ, OLLAMA_HOST=at, OLLAMA_MODELS=paths.models(), OLLAMA_VULKAN="1",
+                   OLLAMA_KEEP_ALIVE="5m", OLLAMA_NO_CLOUD="1", OLLAMA_NUM_PARALLEL=str(n))
+        with open(os.path.join(paths.root(), "ollama-crew.log"), "wb") as log:
+            p = subprocess.Popen([exe, "serve"], env=env, stdout=log, stderr=log,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        _many.update(process=p, at=at, n=n)
+        with open(_crew_note(), "w") as f:
+            f.write(str(p.pid))
+        for _ in range(60):
+            if up("http://" + at):
+                break
+            time.sleep(0.5)
+        else:
+            stop_crew()
+            raise OllamaError("The AI runner for the team didn't start.")
+    with remote.here():
+        try:
+            for m in call("/api/ps").get("models", []):      # (it first finishes what it's writing)
+                call("/api/generate", {"model": m["name"], "keep_alive": 0}, timeout=60)
+        except OllamaError:
+            pass
+
+
+def stop_crew():
+    """Frees the memory for the usual runner."""
+    with _starting:
+        p, _many["process"] = _many["process"], None
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        if p:
+            with contextlib.suppress(OSError):
+                os.remove(_crew_note())
+
+
+atexit.register(stop_crew)
+
+
+def _end_old_crew():
+    """One that was left when MCOS AI crashed."""
+    try:
+        with open(_crew_note()) as f:
+            pid = int(f.read())
+        exe = os.readlink(f"/proc/{pid}/exe")
+        if exe.startswith(os.path.realpath(own_dir()) + "/"):
+            os.kill(pid, signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+
+
+@contextlib.contextmanager
+def crew():
+    """Inside this, for this thread, the team's runner answers instead of the usual one."""
+    token = _crew.set("http://" + _many["at"] if _many["process"] else "")
+    try:
+        yield
+    finally:
+        _crew.reset(token)
 
 
 def is_cloud(name):

@@ -50,6 +50,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 
 from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
                paths, providers, pull_requests, remote, store, vm, web)
@@ -370,6 +371,7 @@ class Assistant(extras.Extras):
         self.approve, self.browser, self.auto = approve, browser, auto
         self.full = full            # they switched on full autonomy; only counts for an own AI
         self.team, self.me = None, None      # team.Team and this AI's team.Member
+        self.room = None            # how much it remembers, when a team shares one runner
         self.under = set()          # makers of online AIs that gave it work
         self.person = None          # a teammate's: gives the messages of the chat with the person
         self.makers = set()         # who may be behind the AI that answers: they don't oversee it
@@ -398,6 +400,8 @@ class Assistant(extras.Extras):
         if self.private:
             return []
         tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        if self.team:
+            tools = self.team.only(self.me, tools)
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
 
     def about_code(self, model, messages, ctx):
@@ -405,7 +409,7 @@ class Assistant(extras.Extras):
         self.messages, self.coding = messages, not self.private and coding.about(messages)
         if not self.coding or self.company:
             return ctx
-        ctx = coding.memory(model, ctx)
+        ctx = self.room or coding.memory(model, ctx)
         self.output = coding.OUTPUT if (ctx or 0) >= 32768 else OWN_OUTPUT
         return ctx
 
@@ -459,13 +463,17 @@ class Assistant(extras.Extras):
         nudge, nudges = [], 0
         same = {}                     # what was done and came out -> how often in this answer
         for _ in range(coding.STEPS if self.coding else MAX_STEPS):
-            sent = (system, messages)
+            sent, ctx = (system, messages), self.room or ctx
             if self.company:
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
             elif ctx:
                 sent = (system, self.fold(system, messages, ctx) + nudge)
             msg = self.answer(stream, conn, model, sent, event, ctx)
+            if not msg["calls"] and self.team and self.team.unfinished(self.me):
+                # its answer would end the work of the others
+                msg = {**{k: v for k, v in msg.items() if k != "raw"},
+                       "calls": [{"id": "wait_" + uuid.uuid4().hex[:8], "name": "team_wait", "args": {}}]}
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
@@ -857,6 +865,8 @@ class Assistant(extras.Extras):
         p, content = real(a["path"]), str(a["content"])
         if no := self.may_write(p, content):
             return no, True
+        if no := self.team and self.team.claim(self.me, p):
+            return no, True
         save_text(p, content)
         return f"Saved {p}"
 
@@ -868,6 +878,8 @@ class Assistant(extras.Extras):
             text = f.read()
         changed = coding.replace(text, old, new)
         if no := self.may_write(p, f"Replace:\n{old}\n\nWith:\n{new}"):
+            return no, True
+        if no := self.team and self.team.claim(self.me, p):
             return no, True
         save_text(p, changed)
         return f"Changed {p}"
@@ -1061,9 +1073,11 @@ class Assistant(extras.Extras):
         text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
         return self.put_safe(a["path"], text, "Changed")
 
-    @staticmethod
-    def put_safe(path, text, done):
+    def put_safe(self, path, text, done):
         path = str(path).strip()
+        if no := self.team and self.team.claim(self.me, "safe:" + os.path.normpath(
+                os.path.join(vm.WORK, vm.inside(path)))):
+            return no, True
         code, why = vm.write_file(path, text)
         if code:
             return f"It couldn't be written: {why.strip()}", True
@@ -1123,6 +1137,12 @@ class Assistant(extras.Extras):
 
     def do_team_send(self, a):
         return self.team.send(self.me, str(a["to"]), str(a["message"]))
+
+    def do_agents_start(self, a):
+        return self.team.hire(a)
+
+    def do_share_out(self, a):
+        return self.team.share_out(self.me, a)
 
     def do_team_wait(self, a):
         return self.team.wait(self.me)

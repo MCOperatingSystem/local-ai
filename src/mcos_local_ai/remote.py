@@ -71,6 +71,21 @@ def places():
     return [r for r in (mine, _server_link()) if r]
 
 
+def computers():
+    """places(), and every other computer in the Server Link network that shares its AI: for a team of
+    AIs, which can use them all at once."""
+    out = places()
+    if os.environ.get("MCOS_OLLAMA_HOST"):
+        return out
+    have = {r.get("server") for r in out} - {None}
+    try:
+        with open(os.path.join(os.path.dirname(_path()), "ai-computers.json")) as f:
+            rows = json.load(f)["computers"]
+        return out + [r for r in rows if r["server"] not in have and ":" in r["host"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return out
+
+
 def key(record):
     """What tells one place from the others, also after its address changed."""
     from . import home

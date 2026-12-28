@@ -1,0 +1,352 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A manager and its agents (crew.py, strengths.py): who gets which work, that hundreds can share one task, and that
+nobody overwrites another one's file. The AIs are made up."""
+
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from test_assistant import they_say
+from test_team import GPT, NAS, say, use
+
+from mcos_local_ai import assistant, catalog, chats, connections, crew, fit, guard, hardware, ollama, overseers, providers, remote
+from mcos_local_ai import strengths
+
+GROK = {"id": "grok", "kind": "xai", "name": "xAI Grok", "key": "k", "models": [{"id": "grok-5", "name": "Grok 5"}]}
+CHATGPT = {**GPT, "models": [{"id": "gpt-9", "name": "GPT 9"}, {"id": "gpt-9-mini", "name": "GPT 9 mini"}]}
+GEMMA, QWEN = "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:Q4_K_M", "qwen3.8:27b"
+GB = hardware.GB
+LIST = [m for m in json.load(open(os.path.join(os.path.dirname(__file__), "..", "data", "catalog.json")))["models"]]
+
+
+class Crew(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.chat, self.events, self.used, self.asked = chats.new("s"), [], [], []
+        self.stopped, self.now, self.top, self.lock = False, 0, 0, threading.Lock()
+        self.saved, self.local = [GROK, CHATGPT], [(GEMMA, "Gemma 4 26B", 16384), (QWEN, "Qwen3.8 27B", 16384)]
+        self.there = [{"name": "qwen3.6:35b", "size": 9}, {"name": "qwen3-vl:8b-instruct", "size": 9}]
+        self.checks = they_say(self)
+        for p in (mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": self.home + "/own", "XDG_CONFIG_HOME": self.home + "/config"}),
+                  mock.patch.object(connections, "saved", lambda: self.saved),
+                  mock.patch.object(connections, "local_models", lambda: self.local),
+                  mock.patch.object(catalog, "load", lambda refresh=True: LIST),
+                  mock.patch.object(remote, "computers", lambda: self.pcs),
+                  mock.patch.object(assistant.Assistant, "wake", lambda *a: None),
+                  mock.patch.object(ollama, "call", lambda *a, **k: {"models": self.there}),
+                  mock.patch.object(guard, "small_ai", lambda *a, **k: {"secrets": []}),
+                  mock.patch.object(guard, "_keyring", lambda *a: ""),
+                  mock.patch.object(ollama, "binary", lambda: "/x"),
+                  mock.patch.object(ollama, "start_crew", self.started),
+                  mock.patch.object(crew.Crew, "fits", lambda s: (self.slots, 16384)),
+                  mock.patch.object(providers, "stream", self.stream)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.pcs, self.slots, self.crews = [], 4, []
+        remote.switch(False)
+
+    def started(self, n):
+        self.crews.append(n)
+
+    def stream(self, conn, model, system, messages, tools, event, cancelled, ctx=None):
+        with self.lock:
+            self.now += 1
+            self.top = max(self.top, self.now)
+        try:
+            text = "\n".join(m["text"] for m in messages if m["role"] == "user")
+            me = re.search(r'You\'re the agent "(.+?)"', system)
+            me = me[1] if me else "boss"
+            with self.lock:
+                self.used.append((me, model, ollama.api(), ctx, text, [t["name"] for t in tools]))
+            return self.act(me, messages, text)
+        finally:
+            with self.lock:
+                self.now -= 1
+
+    def act(self, me, messages, text):
+        """The usual agents: the first one shares out self.parts, the others say what they did."""
+        if me == "boss":
+            return self.boss.pop(0)
+        lead = re.search(r"You lead a group of (\d+) agents", text)
+        if lead and self.parts and messages[-1]["role"] == "user" and int(lead[1]) not in range(3, 11):
+            return use("share_out", shared="Folder ~/game", parts=self.parts)
+        if "Check the result" in text:
+            return say("OK")
+        return say(f"{me} is ready")
+
+    boss, parts = (), ()
+
+    def talk(self, text="Make a game", auto=True, model=GEMMA, conn=connections.LOCAL):
+        def approve(req):
+            self.asked.append(req)
+            return "once"
+        lead = assistant.Assistant(approve, auto=auto, cancelled=lambda: self.stopped)
+        lead.guard = guard.Guard(self.chat)
+        self.chat["messages"].append({"role": "user", "text": text, "files": []})
+        self.crew = c = crew.Crew(lead, conn, model, self.chat, lambda name: assistant.Assistant(approve, auto=auto),
+                                  lambda *e: self.events.append(e), lambda: self.stopped)
+        try:
+            lead.ask(conn, model, "s" + c.about(c.lead), self.chat["messages"], lambda *e: None, 16384, c.stream(c.lead))
+        finally:
+            c.close()
+        return self.chat["messages"][-1]["text"]
+
+    def notes(self, what):
+        return [e[1][2] for e in self.events if e[0] == "crew" and e[1][1] == what]
+
+    def models(self):
+        return {me: model for me, model, *_ in self.used}
+
+    def test_everyone_gets_what_it_is_good_at(self):
+        self.boss = [use("agents_start", kind="code", task="The game"), use("agents_start", kind="writing", task="Texts"),
+                     use("agents_start", kind="dark", task="The nasty villain's lines"), use("team_wait"),
+                     say("It's made")]
+        # (it says it's done although two are still working: it gets their results first)
+        self.boss += [say("Really made")] * 3
+        self.talk()
+        self.assertEqual({k: v for k, v in self.models().items() if k != "boss"},
+                         {"Coder 1": QWEN, "Writer 1": GEMMA, "Writer 2": "grok-5"})
+        got = json.dumps(self.chat["messages"])
+        for name in ("Coder 1", "Writer 1", "Writer 2"):
+            self.assertIn(f"{name} is ready", got)
+        self.assertEqual(len(self.checks), 1, "only what goes to Grok is checked")
+        self.assertIn("at xAI", self.checks[0])
+        tools = next(u[5] for u in self.used if u[0] == "boss")
+        self.assertIn("agents_start", tools)
+        self.assertNotIn("write_file", tools)
+        self.assertIn("write_file", next(u[5] for u in self.used if u[0] == "Coder 1"))
+
+    def test_without_a_good_own_one_a_company_does_it(self):
+        self.local = [("hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "Gemma 4 E4B", 16384)]
+        self.boss = [use("agents_start", kind="code", task="The game", count=40), say("ok"), say("ok")]
+        self.talk(model=self.local[0][0])
+        coders = {k: v for k, v in self.models().items() if k != "boss"}
+        self.assertEqual(set(coders.values()), {"gpt-9"})
+        self.assertLessEqual(len(self.crew.members) - 1, crew.ONLINE)
+        self.assertLessEqual(self.top, crew.AT_ONCE)
+        # unless they don't want that
+        self.chat, self.used = {**chats.new("s"), "without": ["gpt", "grok"]}, []
+        self.boss = [use("agents_start", kind="code", task="The game"), say("ok"), say("ok")]
+        self.talk(model=self.local[0][0])
+        self.assertEqual(self.models()["Coder 1"], self.local[0][0])
+
+    def test_a_named_ai(self):
+        self.boss = [use("agents_start", kind="code", task="The game", ai="grok"),
+                     use("agents_start", kind="code", task="The game", ai="Clippy"), say("ok"), say("ok"), say("ok")]
+        self.talk()
+        self.assertEqual((self.models()["Coder 1"], self.models()["Coder 2"]), ("grok-5", QWEN))
+        self.assertIn("no AI called Clippy", json.dumps(self.chat["messages"]))
+
+    def test_two_that_talk(self):
+        self.parts = ["Part A in a.py", "Part B in b.py"]
+        talked = threading.Event()
+
+        def act(me, messages, text):
+            if me == "Coder 1" and "Your part, do only this:\nPart A" in text:
+                if messages[-1]["role"] == "user":
+                    return use("team_send", to="Coder 2", message="What's the function called?")
+                if messages[-1]["name"] == "team_send" and "Message from" not in messages[-1]["text"]:
+                    talked.set()
+                    return use("team_wait")
+                self.assertIn("It's go()", messages[-1]["text"])
+            if me == "Coder 2" and "Your part, do only this:\nPart B" in text:
+                if messages[-1]["role"] == "user":
+                    talked.wait(10)
+                    return use("list_folder", path=self.home)
+                if "function called" in messages[-1]["text"]:
+                    return use("team_send", to="Coder 1", message="It's go()")
+            return Crew.act(self, me, messages, text)
+        self.act = act
+        self.boss = [use("agents_start", kind="code", task="The game", count=2), say("ok"), say("Done")]
+        self.assertEqual(self.talk(), "Done")
+        self.assertTrue(any("Coder 2 → Coder 1: It's go()" in n for n in self.notes("note")), self.notes("note"))
+        self.assertEqual(self.notes("parts"), [(2, self.parts)])
+        joined = next(t for me, *_, t, _ in self.used if me == "Coder 1" and "All parts are done" in t)
+        self.assertIn("Coder 2 is ready", joined)
+        self.assertTrue(any(me == "Coder 2" and "Check the result" in t for me, *_, t, _ in self.used), "the other one checks")
+
+    def test_what_the_check_finds_is_fixed(self):
+        def act(me, messages, text):
+            if "Check the result" in text:
+                return say("The start button does nothing.")
+            if "checked it and found" in text:
+                self.assertIn("start button", text)
+                return say("Now it starts")
+            return Crew.act(self, me, messages, text)
+        self.act, self.parts = act, ["A", "B"]
+        self.boss = [use("agents_start", kind="code", task="The game", count=2), say("ok"), say("ok")]
+        self.talk()
+        self.assertEqual(self.notes("done"), [(True, "Now it starts")])
+
+    def test_five_hundred(self):
+        """They share it out twice, and never more think at a time than fit on the two computers."""
+        self.pcs = [dict(NAS)]
+        self.parts = [f"Part {n}" for n in range(12)]
+        self.boss = [use("agents_start", kind="code", task="An operating system", count=5000), say("ok"), say("Done")]
+        began = time.monotonic()
+        self.assertEqual(self.talk(), "Done")
+        self.assertLess(time.monotonic() - began, 60)
+        self.assertEqual(len(self.crew.members) - 1, 500)
+        worked = {me for me, *_ in self.used} - {"boss"}
+        self.assertGreater(len(worked), 140, "12 groups with 12 parts each")
+        self.assertLessEqual(self.top, 4 + 1)
+        self.assertEqual(self.crews, [4])
+        at = {api for me, _, api, *_ in self.used if me != "boss"}
+        self.assertIn("http://" + NAS["host"], at)
+        self.assertEqual({m.seat.model for m in self.crew.members[1:]}, {QWEN, "qwen3.6:35b"})
+        self.assertEqual(sum(ok for _, ok, _ in self.notes("part")), 12 + 12 * 12)
+
+    def test_only_one_changes_a_file(self):
+        path, hold = os.path.join(self.home, "main.py"), threading.Event()
+        said = []
+
+        def act(me, messages, text):
+            if "Your part, do only this:\nA" in text:
+                if messages[-1]["role"] == "user":
+                    return use("write_file", path=path, content="A")
+                hold.wait(10)
+            if "Your part, do only this:\nB" in text:
+                while not os.path.exists(path):
+                    time.sleep(0.01)
+                if messages[-1]["role"] == "user":
+                    return use("write_file", path=path, content="B")
+                said.append(messages[-1]["text"])
+                hold.set()
+            if "All parts are done" in text and messages[-1]["role"] == "user":
+                return use("write_file", path=path, content="A and B")
+            return Crew.act(self, me, messages, text)
+        self.act, self.parts = act, ["A", "B"]
+        self.boss = [use("agents_start", kind="code", task="The game", count=2), say("ok"), say("ok")]
+        self.talk()
+        self.assertIn("Coder 1 is working on that file", said[0])
+        with open(path) as f:
+            self.assertEqual(f.read(), "A and B")
+
+    def test_a_broken_ai_and_stop(self):
+        fails = []
+
+        def act(me, messages, text):
+            if "Your part, do only this:\nB" in text and not fails:
+                fails.append(1)
+                raise providers.ProviderError("hiccup")
+            return Crew.act(self, me, messages, text)
+        self.act, self.parts = act, ["A", "B"]
+        self.boss = [use("agents_start", kind="code", task="The game", count=2), say("ok"), say("ok")]
+        self.talk()
+        self.assertEqual([ok for _, ok, _ in self.notes("part")], [True, True], "it's tried once more")
+
+        def forever(me, messages, text):
+            if me == "boss":
+                return self.boss.pop(0)
+            while not self.crew.over():
+                time.sleep(0.01)
+            raise providers.Cancelled()
+        self.act = forever
+        self.boss = [use("agents_start", kind="code", task="The game", count=20), use("team_wait")]
+        threading.Timer(0.5, lambda: setattr(self, "stopped", True)).start()
+        with self.assertRaises(providers.Cancelled):
+            self.talk()
+        end = time.monotonic() + 5
+        while any(m.state != "idle" for m in self.crew.members[1:]) and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual({m.state for m in self.crew.members[1:]}, {"idle"})
+
+    def test_more_work_for_an_agent_later(self):
+        self.boss = [use("agents_start", kind="code", task="The game"), use("team_wait"),
+                     use("team_send", to="Coder 1", message="Make it blue"), say("ok"), say("Done")]
+        self.assertEqual(self.talk(), "Done")
+        self.assertIn("Make it blue", self.used[-2][4])
+        self.assertIn("The game", self.used[-2][4], "it still knows what it did")
+
+    def test_an_online_manager_doesnt_give_its_agents_more_rights(self):
+        self.boss = [use("agents_start", kind="code", task="The game"), say("ok"), say("ok")]
+        self.talk(model="gpt-9", conn=CHATGPT)
+        self.assertIn("OpenAI", self.crew.members[1].brain.under)
+        self.assertTrue(any("Coder 1 is ready" in c for c in self.checks), "what goes back to it is checked")
+
+    def test_who_manages_and_who_is_watched(self):
+        self.assertEqual(crew.manager(), GEMMA)
+        self.assertEqual([p[1] for p in crew.pool({"without": ["gpt"]})], [GEMMA, QWEN, "grok-5"])
+        self.local = self.local[1:]
+        self.assertIsNone(crew.manager())
+
+
+class Places(unittest.TestCase):
+    def test_strengths(self):
+        with mock.patch.object(catalog, "load", lambda refresh=True: LIST):
+            self.assertGreater(strengths.own(QWEN, "code"), strengths.own(GEMMA, "code"))
+            self.assertEqual(strengths.own("qwen3-vl:8b-instruct", "general"), 0)
+            self.assertGreater(strengths.online("openrouter", "x-ai/grok-5", "dark"), strengths.own(GEMMA, "dark"))
+            self.assertGreater(strengths.online("openai", "gpt-9", "code"), strengths.online("openai", "gpt-9-mini", "code"))
+            self.assertIn("code", strengths.words(lambda k: strengths.own(QWEN, k)))
+            self.assertEqual(strengths.words(lambda k: strengths.online("xai", "grok-5", k)).split(", ")[0], "dark")
+
+    def test_how_many_fit(self):
+        entry = next(m for m in LIST if m["id"] == "gemma-4-e4b")
+        size = catalog.estimated_size(entry)
+
+        def n(vram, ram=32):
+            gpus = [hardware.Gpu("x", vram * GB, "nvidia", True)] if vram else []
+            return fit.slots(entry, size, hardware.Specs(ram * GB, ram * GB, "", 8, gpus=gpus, disk_free=10 ** 12), 16384)
+        self.assertEqual(n(8), 1)
+        self.assertGreater(n(16), 2)
+        self.assertGreater(n(24), n(16))
+        self.assertLessEqual(n(0), 4)
+
+    def test_every_computer_in_the_network(self):
+        home = tempfile.mkdtemp()
+        os.makedirs(home + "/server-link")
+        rows = [dict(NAS), {"server": "s2", "name": "Cellar PC", "host": "127.0.0.1:2", "specs": {}}]
+        with open(home + "/server-link/ai-computers.json", "w") as f:
+            json.dump({"by": "server-link", "computers": rows}, f)
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": home, "MCOS_LOCAL_AI_HOME": home + "/own"}):
+            self.assertEqual([r["name"] for r in remote.computers()], ["Attic PC", "Cellar PC"])
+            with mock.patch.object(remote, "_server_link", lambda: dict(NAS)):
+                self.assertEqual([r["name"] for r in remote.computers()], ["Attic PC", "Cellar PC"])
+            self.assertEqual(remote.places(), [], "the switch for the home PC knows only the one it had")
+
+    def test_the_runner_for_many(self):
+        """It's started with the number, the usual one forgets its AIs, and it ends with MCOS AI."""
+        home = tempfile.mkdtemp()
+        exe = os.path.join(home, "runner")
+        with open(exe, "w") as f:
+            f.write("""#!/usr/bin/env python3
+import http.server, os
+host, port = os.environ["OLLAMA_HOST"].split(":")
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ('{"version": "%s"}' % os.environ["OLLAMA_NUM_PARALLEL"]).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer((host, int(port)), H).serve_forever()
+""")
+        os.chmod(exe, 0o755)
+        calls, real = [], ollama.call
+        with mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": home}), mock.patch.object(ollama, "binary", lambda: exe), \
+                mock.patch.object(ollama, "call", lambda path, body=None, **k: (
+                    calls.append((path, body)), {"models": [{"name": "gemma"}]})[1]):
+            try:
+                ollama.start_crew(6)
+                with ollama.crew():
+                    self.assertNotEqual(ollama.api(), ollama.API)
+                    self.assertEqual(real("/api/version")["version"], "6")
+                    with remote.at(NAS):
+                        self.assertEqual(ollama.api(), "http://127.0.0.1:1")
+                self.assertEqual(ollama.api(), ollama.API)
+                self.assertEqual(calls[-1], ("/api/generate", {"model": "gemma", "keep_alive": 0}))
+                p = ollama._many["process"]
+            finally:
+                ollama.stop_crew()
+            self.assertIsNotNone(p.poll())
+            with ollama.crew():
+                self.assertEqual(ollama.api(), ollama.API)
+        self.assertIn("Granite", [o.name for o in overseers.OVERSEERS])
+
+
+if __name__ == "__main__":
+    unittest.main()

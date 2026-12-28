@@ -93,6 +93,16 @@ jobs:
       - run: pip install -q numpy
       - run: python3 tests/e2e_team.py
 
+  crew:
+    # a real small manager has two real coders make a program together, both at the same time
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy
+      - run: python3 tests/e2e_crew.py
+
   extras:
     # a real small model makes apps and office files, remembers, plans, researches; the real voice
     if: github.event_name != 'push'
