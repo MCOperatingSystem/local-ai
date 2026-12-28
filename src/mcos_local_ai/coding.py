@@ -36,6 +36,9 @@ STEPS = 250                   # building something takes more steps than a quest
 OUTPUT = 12000                # what an own AI gets of a command's output when its memory is bigger
 BIGGER = (65536, 49152, 32768, 24576)
 NUDGES = 2
+OWED = 4                      # the same for a pull request that isn't sent yet
+# they want something done about a GitHub link, not only to know something
+WORK = re.compile(r"\b(fix|work on|solve|resolve|implement|repair|change|add|finish|do (this|it)|look after)\b", re.I)
 
 
 def about(messages):
@@ -208,6 +211,16 @@ def unbuilt(messages):
     return False
 
 
+def owes(messages):
+    """Whether they asked for work on GitHub and nothing was sent there yet."""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    new = messages[at] if messages else {}
+    if "github_pull_request with folder" not in (new.get("note") or ""):       # (github_tools.copy_ahead)
+        return False
+    sent = {c["id"] for m in messages[at:] for c in m.get("calls") or [] if c["name"] == "github_pull_request"}
+    return not any(m["role"] == "tool" and m["id"] in sent and not m.get("error") for m in messages[at:])
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
@@ -216,6 +229,10 @@ def unfinished(messages):
         return None
     if LATER.search(said[-300:]):
         return "(Note from MCOS AI: you said what you'd do, but didn't do it. Do it now with your tools.)"
+    if owes(messages):
+        return ("(Note from MCOS AI: nothing was sent to GitHub yet, so this isn't done. Change the files in the copy, run "
+                "the tests, and call github_pull_request with that folder. If it really can't be done, ask the person one "
+                "question that ends with a question mark.)")
     last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})
     if last.get("role") == "tool" and last.get("error") and last.get("name") in BUILDS:
         return ("(Note from MCOS AI: the last command failed, so this isn't done. Find the cause and fix it "

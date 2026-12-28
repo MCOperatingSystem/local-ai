@@ -455,7 +455,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
             messages.append(msg)
             event("message", msg)
             if not msg["calls"]:
-                more = self.coding and not self.company and ctx and nudges < coding.NUDGES and \
+                more = self.coding and not self.company and ctx and nudges < (
+                    coding.OWED if coding.owes(messages) else coding.NUDGES) and \
                     coding.unfinished(messages)
                 if not more:
                     return

@@ -291,8 +291,6 @@ class PullRequests(unittest.TestCase):
         self.assertIn("no new commits", self.send()[0])
         with open(self.folder + "/a.txt", "w") as f:
             f.write("two\n")
-        self.assertIn("aren't committed", self.send()[0])
-        self.commit(self.folder, "a.txt", "two\n")
         text, bad = self.send()
         self.assertFalse(bad, text)
         self.assertIn("The pull request is open: https://github.com/anna/game/pull/1", text)

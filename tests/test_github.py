@@ -91,7 +91,8 @@ class Base(unittest.TestCase):
         bare = path.partition("?")[0]
         if path in self.answers or bare in self.answers:
             return self.answers.get(path, self.answers.get(bare))
-        return {"/repos/anna/game": {"default_branch": "main"}, "/repos/anna/game/pulls/7": self.pull,
+        return {"/repos/anna/game": {"default_branch": "main", "full_name": "anna/game"},
+                "/search/code": {"items": []}, "/search/issues": {"items": []}, "/search/repositories": {"items": []}, "/repos/anna/game/pulls/7": self.pull,
                 "/repos/anna/game/issues/7": {**self.pull, "pull_request": {"url": "x"}},
                 f"/repos/anna/game/commits/{self.pull['head']['sha']}/check-runs": {"check_runs": self.checks},
                 "/repos/anna/game/pulls/7/files": [{"filename": "a.txt", "status": "modified", "additions": 2,
@@ -269,6 +270,36 @@ class Working(Base):
         self.assertIn("someone else's copy", self.send(folder, number=7)[0])
         self.assertEqual(self.git("-C", self.origin, "show", "mcos-ai/better:b.txt"), "b\n")
 
+    def test_small_ais_get_a_head_start(self):
+        """What a real one did wrong: it wrote files into nowhere, didn't commit, took the project's name for the folder."""
+        self.on_github()
+        def note(text):
+            m = [{"role": "user", "text": text}]
+            self.a.linked(m)
+            return m
+        self.assertNotIn("Copied", note("What is https://github.com/anna/game/pull/7 about?")[0]["note"])
+        self.assertFalse(os.listdir(self.work))
+        m = note("Fix the checks of https://github.com/anna/game/pull/7")
+        folder = f"{self.work}/game-7"
+        self.assertIn(f"Copied anna/game, pull request 7, to {folder}", m[0]["note"])
+        m += [{"role": "assistant", "text": "I will do that now.", "calls": []}]
+        self.assertIn("nothing was sent", coding.unfinished([*m[:1], {**m[1], "text": "It's fixed."}]))
+        with open(folder + "/b.txt", "w") as f:
+            f.write("fixed\n")
+        with open(folder + "/new.txt", "w") as f:
+            f.write("new\n")
+        text, bad = self.a.run("github_pull_request", {"folder": "anna/game", "title": "Fix b", "number": 7})
+        self.assertFalse(bad, text)
+        self.assertIn("new.txt", text)
+        self.assertEqual(self.git("-C", self.origin, "log", "-1", "--format=%s", "mcos-ai/better").strip(), "Fix b")
+        self.assertEqual(self.git("-C", self.origin, "show", "mcos-ai/better:b.txt"), "fixed\n")
+        done = [*m[:1], {"role": "assistant", "text": "", "calls": [{"id": "1", "name": "github_pull_request", "args": {}}]},
+                {"role": "tool", "id": "1", "name": "github_pull_request", "text": "ok"}, {**m[1], "text": "It's fixed."}]
+        self.assertFalse(coding.owes(done))
+        self.assertIn("github_clone", self.a.run("github_pull_request", {"folder": "ben/else", "title": "T"})[0])
+        os.makedirs(self.work + "/own")
+        self.assertIn("github_clone", self.a.run("github_pull_request", {"folder": self.work + "/own", "title": "T"})[0])
+
     def test_folders(self):
         self.a.safe = False
         with contextlib.suppress(FileExistsError):
@@ -328,6 +359,7 @@ class Doing(Base):
     def test_what_is_missing(self):
         self.assertIn("text", self.act(action="comment", number=7)[0])
         self.assertTrue(self.act(action="delete", number=7)[1])
+        self.assertFalse(self.a.run("github_read", {"what": "anna/game#7", "page": 1, "wait": False})[1])
         self.assertEqual(self.posts, [])
 
     def test_small_ais_get_the_tools_when_they_need_them(self):
