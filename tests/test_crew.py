@@ -363,8 +363,8 @@ http.server.HTTPServer((host, int(port)), H).serve_forever()
         os.chmod(exe, 0o755)
         calls, real = [], ollama.call
         with mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": home}), mock.patch.object(ollama, "binary", lambda: exe), \
-                mock.patch.object(ollama, "call", lambda path, body=None, **k: (
-                    calls.append((path, body)), {"models": [{"name": "gemma"}]})[1]):
+                mock.patch.object(ollama, "call", lambda path, body=None, **k: (       # it takes a moment to forget one
+                    calls.append((path, body)), {"models": [{"name": "gemma"}] if len(calls) < 4 else []})[1]):
             try:
                 ollama.start_crew(6)
                 with ollama.crew():
@@ -373,7 +373,8 @@ http.server.HTTPServer((host, int(port)), H).serve_forever()
                     with remote.at(NAS):
                         self.assertEqual(ollama.api(), "http://127.0.0.1:1")
                 self.assertEqual(ollama.api(), ollama.API)
-                self.assertEqual(calls[-1], ("/api/generate", {"model": "gemma", "keep_alive": 0}))
+                self.assertEqual(calls, [("/api/ps", None), ("/api/generate", {"model": "gemma", "keep_alive": 0}),
+                                         ("/api/ps", None), ("/api/ps", None)])
                 p = ollama._many["process"]
             finally:
                 ollama.stop_crew()
