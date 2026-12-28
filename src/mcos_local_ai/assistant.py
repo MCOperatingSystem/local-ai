@@ -466,6 +466,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
                     coding.unfinished(messages)
                 if not more:
                     return
+                if not (msg.get("text") or "").strip():
+                    messages.pop()        # (small AIs go on saying nothing when they see they did)
                 nudge, nudges = [{"role": "user", "text": more, "files": []}], nudges + 1
                 continue
             nudge = []
@@ -1074,6 +1076,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
 
     def do_safe_computer_put(self, a):
         p = real(a["path"])
+        if not os.path.exists(p) and str(a["path"]).strip().startswith(vm.WORK) and vm.running() and vm.exists(a["path"]):
+            return "That's in the safe computer already. Go on with it there.", True
         if not os.path.exists(p):
             return "There's no such file or folder.", True
         theirs = browsers.folders()
@@ -1089,7 +1093,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools):
                     "was changed there. Go on with that one, or rename or delete it there first to start over."), True
         self.status("Copying it into the safe computer…")
         vm.copy_in(p)
-        return f"{shown(p)} is now {vm.WORK}/{os.path.basename(p)} in the safe computer."
+        return (f"{shown(p)} is now {vm.WORK}/{name} in the safe computer. Change it there, and start commands for it with: "
+                f"cd {vm.WORK}/{name} &&")
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])

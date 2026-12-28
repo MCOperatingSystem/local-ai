@@ -227,6 +227,9 @@ def unfinished(messages):
     said = (messages[-1].get("text") or "").strip()
     if said.endswith("?"):
         return None
+    if not said:
+        return ("(Note from MCOS AI: you stopped without saying anything. If something the person asked for isn't done yet, do "
+                "it now with your tools. When it's all done, say what you did.)")
     if LATER.search(said[-300:]):
         return "(Note from MCOS AI: you said what you'd do, but didn't do it. Do it now with your tools.)"
     if owes(messages):

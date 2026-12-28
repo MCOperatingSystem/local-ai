@@ -134,6 +134,11 @@ class Steps(unittest.TestCase):
         self.assertIn("Do it now", saw[1])
         self.go("Which compiler do you want? I can also let me pick one?")
 
+    def test_goes_on_when_it_says_nothing(self):
+        msgs, saw = self.go(("safe_computer", {"command": "ls"}), "", "There's nothing in there.")
+        self.assertIn("without saying anything", saw[2])
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant"])
+
     def test_runs_what_it_changed(self):
         with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""):
             _, saw = self.go(("safe_write", {"path": "a.c", "content": "x"}), "It works.",
