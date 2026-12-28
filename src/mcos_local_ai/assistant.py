@@ -174,7 +174,8 @@ SAFE_TOOLS = [
           "folder, to work on it there. Theirs stays as it is.", ["path"], path=("string", "The file or folder")),
     _tool("safe_computer_copy", "Copy what's in the safe computer's work folder to a new "
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game"),
+          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game. Or the one you just copied to, to "
+                  "bring it up to date after more changes"),
           path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
 ]
 GITHUB_TOOLS = [
@@ -355,6 +356,16 @@ def shown(path):
     return "~" + path[len(home):] if inside(path, home) else path
 
 
+def files_in(folder):
+    """What's in a folder, to see later whether something changed there."""
+    out = {}
+    for top, dirs, files in os.walk(folder):
+        for n in dirs + files:
+            s = os.lstat(os.path.join(top, n))
+            out[os.path.relpath(os.path.join(top, n), folder)] = (s.st_size if n in files else 0, s.st_mtime_ns)
+    return out
+
+
 def own_folder():
     return os.path.realpath(paths.root())
 
@@ -386,6 +397,7 @@ class Assistant(extras.Extras):
         self.messages, self.settled = [], False
         self.safe = vm.possible()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
+        self.copied = {}            # folders it copied out of the safe computer: what was in them then
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
@@ -1107,14 +1119,26 @@ class Assistant(extras.Extras):
         p = real(a["folder"])
         if inside(p, own_folder()) or SECRET.search(p):
             return "That folder can't be used. Pick another one.", True
-        if os.path.exists(p):
+        again = p in self.copied and self.copied[p] == files_in(p)      # its own copy, and nobody touched it
+        if os.path.exists(p) and not again:
             return "That folder is already there. Pick a new name.", True
         if no := self.start_safe():
             return no, True
-        if not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
+        if not again and not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
             return NO, True
-        vm.copy_out(p, str(a.get("path") or "."))
-        return f"Copied to {p}"
+        if again:
+            os.rename(p, old := tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p)))
+        try:
+            vm.copy_out(p, str(a.get("path") or "."))
+        except BaseException:
+            if again:                     # the one from before stays
+                shutil.rmtree(p, ignore_errors=True)
+                os.rename(old, p)
+            raise
+        if again:
+            shutil.rmtree(old, ignore_errors=True)
+        self.copied[p] = files_in(p)
+        return f"Copied to {p}" + (" again, with your changes" if again else "")
 
     # other AIs in the same chat
 
