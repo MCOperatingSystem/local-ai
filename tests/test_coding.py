@@ -128,6 +128,10 @@ class Steps(unittest.TestCase):
         self.assertFalse(any("Note from MCOS AI" in m["text"] for m in msgs))     # not in the chat
         self.assertEqual(msgs[-1]["text"], "It builds now.")
 
+    def test_two_things_in_turns_are_getting_nowhere_too(self):
+        with self.assertRaisesRegex(assistant.providers.ProviderError, "without getting any further"):
+            self.go(*[("safe_computer", {"command": c}) for _ in range(9) for c in ("one", "two")])
+
     def test_does_what_it_says_but_not_forever(self):
         _, saw = self.go(*["Now I will compile the program."] * (1 + coding.NUDGES))
         self.assertIn("Do it now", saw[1])
@@ -164,6 +168,13 @@ class Steps(unittest.TestCase):
         self.assertTrue(answer("", 40)["broken"])
         for text, tokens, tools in ((said, 12, True), (said, 90, False), ("好的，我来修改文件。" * 9, 100, True), ("", 3, True)):
             self.assertNotIn("broken", answer(text, tokens, tools))
+        long = [json.dumps({"message": {"content": said}, "done": True, "done_reason": "length", "eval_count": 5000}).encode()]
+        with mock.patch.object(ollama, "request", lambda *a, **k: Answer(long)):       # it never stopped in the call
+            msg, thought = providers._ollama_answer({"model": "m", "tools": [1]}, [], lambda *a: None, lambda: False)
+        self.assertEqual((msg["text"], msg["broken"], thought), (said, True, False))
+        tools = [{"name": "x", "description": "", "parameters": {}}]
+        for model, most in (("hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M", 5461), ("something", None)):
+            self.assertEqual(providers._ollama_body(model, "s", [], tools, 16384)["options"].get("num_predict"), most)
         a, saw, turns = assistant.Assistant(lambda r: None, auto=True), [], [
             {"role": "assistant", "text": "Here it comes", "calls": [], "broken": True},
             {"role": "assistant", "text": "Done", "calls": []}]

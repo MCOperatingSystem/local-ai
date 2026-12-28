@@ -482,7 +482,7 @@ class Assistant(extras.Extras):
             messages.append({"role": "assistant", "text": text, "calls": [], "artifact": made})
             return event("message", messages[-1])
         nudge, nudges = [], 0
-        same = {}                     # what was done and came out -> how often in this answer
+        same, ever = {}, set()        # what was done and came out -> how often since it last got on
         for _ in range(coding.STEPS if self.coding else MAX_STEPS):
             sent, ctx = (system, messages), self.room or ctx
             if self.company:
@@ -517,9 +517,10 @@ class Assistant(extras.Extras):
                 pic, self.picture = self.picture, None
                 made, self.made_now = self.made_now, None
                 did = json.dumps([call["name"], call["args"], text, hash(pic)], sort_keys=True, default=str)
-                if did not in same and not bad:
+                if did not in ever and not bad:
                     same.clear()      # something new worked: it's getting on
                     nudges = 0
+                ever.add(did)
                 same[did] = same.get(did, 0) + 1
                 if same[did] >= SAME:
                     text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
@@ -1130,8 +1131,9 @@ class Assistant(extras.Extras):
             return no, True
         name = os.path.basename(p)
         if vm.exists(name):
-            return (f"{vm.WORK}/{name} is already in the safe computer, so nothing was copied: that would undo what "
-                    "was changed there. Go on with that one, or rename or delete it there first to start over."), True
+            return (f"{vm.WORK}/{name} is already in the safe computer, with what was changed there, so nothing was copied "
+                    f"again. Go on there: change files with safe_edit, and build and test it with safe_computer, like "
+                    f"cd {vm.WORK}/{name} && make. (To start over, delete or rename it there first.)"), True
         self.status("Copying it into the safe computer…")
         vm.copy_in(p)
         return f"{shown(p)} is now {vm.WORK}/{os.path.basename(p)} in the safe computer."

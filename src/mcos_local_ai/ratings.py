@@ -96,6 +96,11 @@ def _entry(name, models):
                  or n.startswith(f"hf.co/{m['repo']}:".lower())), None)
 
 
+def known(name):
+    """What the list says about an own AI, or None."""
+    return _entry(name, catalog.load(refresh=False))
+
+
 def _by_size(name):
     """An AI that isn't in the catalog: bigger ones are smarter."""
     m = re.search(r"(?<![\w.])e?(\d+(?:\.\d+)?)b(?![a-z])", name, re.I)

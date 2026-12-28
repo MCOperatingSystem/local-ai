@@ -213,7 +213,7 @@ def unreadable(messages):
     """What to tell an own AI whose tool call got lost."""
     said = (messages[-1].get("text") or "").strip()
     return ("(Note from MCOS AI: " + (f"after this you wrote a tool call:\n{said[-600:]}\nBut it" if said else "you wrote a tool call, but it") +
-            " couldn't be read, so nothing was done. Do it again now. Use only the tools you have, with exactly their names, "
+            " couldn't be read, so nothing was done. Do it again now, and keep it short: change a part of a file instead of writing all of it. Use only the tools you have, with exactly their names, "
             "and write valid JSON: in a text, a new line is \\n and a quotation mark is \\\".)")
 
 
