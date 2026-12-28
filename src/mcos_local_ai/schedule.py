@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from . import connections, paths
+from . import connections, github_watch, paths
 
 REPEAT = ("once", "hourly", "daily", "weekdays", "weekly", "monthly")
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -149,7 +149,7 @@ def watch(start=None, wait=30):
     time.sleep(min(wait, 30))         # (just logged in: the desktop comes first)
     while True:
         try:
-            for t in due():
+            for t in due() + github_watch.due(notify):
                 start(t)
         except Exception as e:  # noqa: BLE001 — one bad task doesn't stop the others
             print(f"A scheduled task failed: {e}", file=sys.stderr, flush=True)

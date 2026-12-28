@@ -14,7 +14,7 @@ How closely it's watched depends on where its model runs (Assistant.company):
   check every file and folder first. It never gets full autonomy, and doesn't get to see what an own
   AI read earlier in the same chat (guard.py).
 
-Several of them can work together (team.py), and open pull requests (pull_requests.py).
+Several of them can work together (team.py), and work on GitHub (github_tools.py).
 
 MCOS AI's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all. A refusal
 or a no is never remembered: the AI may try the same thing again, and is checked again.
@@ -51,8 +51,8 @@ import threading
 import time
 import urllib.parse
 
-from . import (browsers, coding, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
-               paths, providers, pull_requests, remote, store, vm, web)
+from . import (browsers, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, office, ollama, overseers,
+               paths, providers, remote, store, vm, web)
 
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
@@ -175,24 +175,6 @@ SAFE_TOOLS = [
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
           folder=("string", "A folder that doesn't exist yet, e.g. ~/My game"),
           path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
-]
-GITHUB_TOOLS = [
-    _tool("github_clone", "Copy a GitHub repository to a new folder on the person's computer, also a "
-          "private one of theirs. MCOS AI does the signing in, you never need a password or token. "
-          "Then work on it with the other tools and commit with git.", ["repo", "folder"],
-          repo=("string", "owner/name"),
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/Projects/name")),
-    _tool("github_pull_request", "Send the commits in a folder from github_clone to GitHub as a pull "
-          "request, signed in as the person. Commit everything first. It goes to a branch of its "
-          "own, never straight into the project. Call it again with the same branch to add "
-          "commits.", ["folder", "branch", "title", "text"],
-          folder=("string", "The repository's folder"),
-          branch=("string", "A short name for the change, e.g. fix-login"),
-          title=("string", "The pull request's title"),
-          text=("string", "What it changes and why")),
-    _tool("github_read", "Read from GitHub's API as the person: issues, pull requests, comments, "
-          "checks. Only reading.", ["path"],
-          path=("string", "e.g. /repos/owner/name/issues/12/comments")),
 ]
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
 MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
@@ -362,7 +344,7 @@ def host(url):
     return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
 
 
-class Assistant(extras.Extras):
+class Assistant(extras.Extras, github_tools.GitHubTools):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
     window's side. browser: browser_panel.Browser or None."""
 
@@ -397,7 +379,7 @@ class Assistant(extras.Extras):
     def tools(self):
         if self.private:
             return []
-        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
 
     def about_code(self, model, messages, ctx):
@@ -439,6 +421,7 @@ class Assistant(extras.Extras):
         system = self.whole(system)
         remind(messages)
         self.look_ahead(messages)
+        self.linked(messages)
         try:
             self.steps(conn, model, system, messages, event, ctx, stream)
         finally:
@@ -1126,43 +1109,6 @@ class Assistant(extras.Extras):
 
     def do_team_wait(self, a):
         return self.team.wait(self.me)
-
-    # GitHub
-
-    def do_github_clone(self, a):
-        repo, p = pull_requests.name(a["repo"]), real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
-            return "That folder can't be used. Pick another one.", True
-        if os.path.exists(p):
-            return "That folder is already there. Pick a new name.", True
-        if not self.allow(Request(f"Copy {repo} from GitHub?", shown(p)), free=True):
-            return NO, True
-        pull_requests.clone(repo, p, self.status, self.cancelled)
-        return f"Copied {repo} to {p}. Commit your changes there, then use github_pull_request."
-
-    def do_github_pull_request(self, a):
-        p = real(a["folder"])
-        if inside(p, own_folder()) or browsers.private(p):
-            return "That folder is off limits.", True
-        work = pull_requests.prepare(p, str(a["branch"]), self.status, self.cancelled)
-        text = f"{a['title']}\n\n{a['text']}"
-        if self.guard.standin(work.changes) or guard.by_rules(work.changes, written=False):
-            return ("There's something in these commits that looks like a password or key, so nothing "
-                    "was sent. Take it out, also of the earlier commits."), True
-        if not self.allow(Request(f"Open a pull request in {work.repo}?", f"{text}\n\n{work.files}"),
-                          action=f"github_pull_request\nrepository: {work.repo}\n"
-                                 f"title and text: {text}\nchanged files:\n{work.files}"):
-            return NO, True
-        return "The pull request is open: " + pull_requests.publish(
-            work, str(a["title"]), str(a["text"]), self.status, self.cancelled)
-
-    def do_github_read(self, a):
-        path = pull_requests.reading(str(a["path"]))
-        if self.company and (no := self.may_send(f"github_read\npath: {path}", Request(
-                "Read this on GitHub?", path,
-                note=f"What the AI reads is sent to {self.company}."))):
-            return no, True
-        return self.clip(pull_requests.read(path))
 
     # machines with a desktop, on the network's computers
 

@@ -5,6 +5,7 @@ The token stays on this computer, in a file that only the person can read and no
 
 import json
 import os
+import shutil
 import urllib.error
 import urllib.request
 
@@ -12,42 +13,69 @@ from . import paths
 
 
 API = "https://api.github.com"
+SAFE = "https://"
 
 
 class GitHubError(Exception):
-    pass
+    code = 0                  # GitHub's own number for what went wrong
 
 
 def _file():
     return os.path.join(paths.root(), "github.json")
 
 
-def token():
+def _saved():
     try:
         with open(_file()) as f:
-            return json.load(f).get("token") or None
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
     except (OSError, ValueError):
-        return None
+        return {}
+
+
+def token():
+    return _saved().get("token") or None
 
 
 def user():
-    try:
-        with open(_file()) as f:
-            return json.load(f).get("login")
-    except (OSError, ValueError):
-        return None
+    return _saved().get("login")
+
+
+def until():
+    """The day the sign-in runs out ("2027-01-26"), or "" when it doesn't or isn't known."""
+    return _saved().get("until") or ""
+
+
+def email():
+    """The address GitHub knows a commit by without showing the person's own one."""
+    got = _saved()
+    if got.get("login") and not got.get("id"):       # signed in with an older version
+        try:
+            got["id"] = api("/user")["id"]
+            _keep(got)
+        except (GitHubError, OSError, KeyError, TypeError):
+            pass
+    who = got.get("login") or "mcos-ai"
+    return f"{got['id']}+{who}@users.noreply.github.com" if got.get("id") else f"{who}@users.noreply.github.com"
+
+
+def _keep(what):
+    os.makedirs(paths.root(), exist_ok=True)
+    fd = os.open(_file() + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(what, f)
+    os.replace(_file() + ".tmp", _file())
 
 
 def save(tok):
     """Checks the token with GitHub and keeps it. Returns the account name."""
-    login = api("/user", tok=tok).get("login")
+    answer = {}
+    me = api("/user", tok=tok, headers=answer)
+    login = me.get("login") if isinstance(me, dict) else None
     if not login:
         raise GitHubError("GitHub didn't accept that token.")
-    os.makedirs(paths.root(), exist_ok=True)
-    fd = os.open(_file() + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump({"token": tok, "login": login}, f)
-    os.replace(_file() + ".tmp", _file())
+    _keep({"token": tok, "login": login, "id": me.get("id"),
+           "until": str(answer.get("github-authentication-token-expiration") or "")[:10]})
     return login
 
 
@@ -65,7 +93,6 @@ NEW_TOKEN_URL = ("https://github.com/settings/tokens/new?scopes=repo,workflow"
 
 def from_gh_cli():
     """The token of the GitHub command line (gh), if it's installed and signed in."""
-    import shutil
     import subprocess
     if not shutil.which("gh"):
         return None
@@ -78,38 +105,95 @@ def from_gh_cli():
 
 
 class _Redirect(urllib.request.HTTPRedirectHandler):
+    """GitHub keeps logs and files on other servers. The token isn't for those."""
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not newurl.startswith(API + "/"):
-            raise GitHubError("GitHub keeps that on another server, so it can't be read here.")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)      # with the token
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and not newurl.startswith(API + "/"):
+            if not newurl.startswith(SAFE) or req.get_method() != "GET":
+                raise GitHubError("GitHub sent this somewhere else, so it was stopped.")
+            for h in list(new.headers):
+                if h.lower() in ("authorization", "x-github-api-version", "accept"):
+                    del new.headers[h]
+        return new
 
 
 _opener = urllib.request.build_opener(_Redirect)
+MOST = 60_000_000             # bytes of one answer; only logs get that long
 
 
-def api(path, tok=None, method="GET", body=None):
+def api(path, tok=None, method="GET", body=None, accept="application/vnd.github+json", headers=None,
+        raw=None):
+    """GitHub's answer. headers: a dict that gets the answer's headers, in small letters. raw: str for the
+    answer as it is, or an open file that gets it."""
     tok = tok or token()
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "mcos-local-ai",
-               "X-GitHub-Api-Version": "2022-11-28"}
+    send = {"Accept": accept, "User-Agent": "mcos-local-ai", "X-GitHub-Api-Version": "2022-11-28"}
     if tok:
-        headers["Authorization"] = "Bearer " + tok
-    req = urllib.request.Request(API + path, method=method, headers=headers,
+        send["Authorization"] = "Bearer " + tok
+    req = urllib.request.Request(API + path, method=method, headers=send,
                                  data=json.dumps(body).encode() if body is not None else None)
     try:
         with _opener.open(req, timeout=30) as r:
-            text = r.read(5_000_000).decode("utf-8", "replace")
+            if headers is not None:
+                headers.update((k.lower(), v) for k, v in r.headers.items())
+            if raw not in (None, str):
+                shutil.copyfileobj(r, raw)
+                return None
+            text = r.read(MOST).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        try:
-            why = json.loads(e.read(20_000)).get("message") or ""
-        except (OSError, ValueError, AttributeError):
-            why = ""
-        raise GitHubError(f"GitHub said {e.code} for {path}. {why}".strip()) from e
+        raise _problem(e, path, bool(tok)) from e
     except OSError as e:
         raise GitHubError(f"Couldn't reach GitHub: {e}") from e
+    if raw is str:
+        return text
     try:
-        return json.loads(text)
+        return json.loads(text) if text else None
     except ValueError:
         return text
+
+
+def _problem(e, path, signed_in):
+    why = ""
+    try:
+        got = json.loads(e.read(20_000))
+        why = got.get("message") or ""
+        why += "".join(f" {x if isinstance(x, str) else x.get('message') or x.get('code') or ''}"
+                       for x in got.get("errors") or [])
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if e.code == 401 and signed_in:
+        text = "The sign-in for GitHub isn't valid any more. Sign in again in Settings, under GitHub."
+    elif e.code in (403, 429) and e.headers.get("x-ratelimit-remaining") == "0":
+        text = "GitHub wants a break: too much was asked in the last hour. Try again later."
+    elif e.code == 404:
+        text = f"GitHub has nothing at {path}, or the person's account may not see it."
+    else:
+        text = f"GitHub said {e.code} for {path}. {why}".strip()
+    out = GitHubError(text)
+    out.code = e.code
+    return out
+
+
+def pages(path, most=300, key=None):
+    """All rows of a list, page by page. key: where the rows are, if the answer has more than them."""
+    out, n = [], 1
+    while len(out) < most:
+        got = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={n}")
+        rows = (got.get(key) if key else got) or []
+        out += rows
+        if len(rows) < 100:
+            break
+        n += 1
+    return out[:most]
+
+
+def graphql(query, **variables):
+    """For what GitHub's ordinary API doesn't have, like which review comments are settled."""
+    got = api("/graphql", method="POST", body={"query": query, "variables": variables})
+    if not isinstance(got, dict) or got.get("errors") or not got.get("data"):
+        errors = got.get("errors") if isinstance(got, dict) else None
+        raise GitHubError("GitHub said: " + (errors[0].get("message") if errors else "nothing"))
+    return got["data"]
 
 
 def parse_issue(text):

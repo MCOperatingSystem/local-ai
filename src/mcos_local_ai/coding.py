@@ -23,13 +23,15 @@ FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go
 BUILDS = ("safe_computer", "machine_command", "run_command")
 TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command",
          "github_clone", "github_pull_request")
+GITHUB = r"git|\bpr\b|pull|issue|merg|review|comment|releas|repo|check|\bci\b|branch|draft|label"
 # An own AI's memory is small, and the description of every tool takes a part of it. These stay out of a
 # chat about code, unless the newest message sounds like one of them.
 ASIDE = {"country_facts": r"countr|capital|population", "wikipedia": r"wiki|who (is|was)|history",
          "mcos_store_apps": r"store|install", "mcos_store_install": r"store|install",
          "update_computer": r"updat|upgrad", "make_document": r"docx?\b|word|pdf|excel|xlsx|slides|pptx|document",
          "deep_research": r"research", "schedule_task": r"schedul|every|remind|daily|weekly|tomorrow|later",
-         "scheduled_tasks": r"schedul|remind|tasks?\b", "save_skill": r"skill|always|from now on"}
+         "scheduled_tasks": r"schedul|remind|tasks?\b", "save_skill": r"skill|always|from now on",
+         "github_act": GITHUB, "github_search": GITHUB}
 STEPS = 250                   # building something takes more steps than a question
 OUTPUT = 12000                # what an own AI gets of a command's output when its memory is bigger
 BIGGER = (65536, 49152, 32768, 24576)

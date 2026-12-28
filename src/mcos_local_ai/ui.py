@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, coding, config, connections, guard,
+from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, coding, config, connections, github_page, guard,
                hardware, home, localai, machines, office, ollama, overseers, pages, paths, projects, providers, ratings,
                remote, schedule, support, team, vm, voice)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
@@ -279,7 +279,9 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "team_wait": ("Wait for its teammates", ""),
          "github_clone": ("Copy a project from GitHub", "repo"),
          "github_pull_request": ("Open a pull request on GitHub", "title"),
-         "github_read": ("Read on GitHub", "path"),
+         "github_read": ("Read on GitHub", "what"),
+         "github_search": ("Search GitHub", "query"),
+         "github_act": ("Do on GitHub", "action"),
          "machine_new": ("Get a machine to work in", "name"),
          "machine_list": ("Look which machines there are", ""),
          "machine_command": ("Run in its machine", "command"),
@@ -1065,7 +1067,7 @@ class Conversation(Page):
         super().__init__()
         self.win = win
         self.lay.addStretch(1)
-        self.follow, self.made = True, {}
+        self.follow, self.made, self.pulls = True, {}, {}
         bar = self.verticalScrollBar()
         bar.rangeChanged.connect(lambda _, top: bar.setValue(top) if self.follow else None)
         bar.valueChanged.connect(self._moved)
@@ -1080,7 +1082,7 @@ class Conversation(Page):
     def show_chat(self, chat):
         clear(self.lay)
         self.lay.addStretch(1)
-        self.follow, self.made = True, {}
+        self.follow, self.made, self.pulls = True, {}, {}
         steps = {}
         for m in chat["messages"]:
             if m["role"] == "user":
@@ -1095,6 +1097,8 @@ class Conversation(Page):
                 steps[m["id"]].finish(not m.get("error"), m["text"])
             if m.get("artifact"):
                 self.add_made(m["artifact"])
+        for ref in (chat.get("pulls") or [])[-3:]:
+            self.add_pull(ref)
         if chat["messages"] and chat["messages"][-1]["role"] == "assistant":
             self.add_actions(chat)
 
@@ -1138,6 +1142,14 @@ class Conversation(Page):
                 pass
         self.made[aid] = self.add(btn(f"{a['title'].replace('&', '&&')}\n{pages.KINDS.get(a['kind'], '')}, click to open",
                                       lambda: self.win.show_artifact(aid), "card"))
+
+    def add_pull(self, ref):
+        """How a pull request is doing; there's one card for each, where it was last worked on."""
+        old = self.pulls.pop(ref, None)
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self.pulls[ref] = self.add(github_page.PullCard(self.win, ref))
 
     def add_actions(self, chat):
         last = next((m["text"] for m in reversed(chat["messages"])
@@ -1324,7 +1336,8 @@ class Window(QMainWindow):
         self.projects_btn = btn("Projects", self.open_projects, "nav")
         self.made_btn = btn("Artifacts", lambda: self._page(pages.MadePage(self)), "nav",
                             "Apps, charts and documents the AI made for you")
-        for b in (self.projects_btn, self.made_btn):
+        self.github_btn = btn("GitHub", self.open_github, "nav", "Your issues, pull requests and repositories")
+        for b in (self.projects_btn, self.made_btn, self.github_btn):
             b.setCheckable(True)
             lay.addWidget(b)
         self.search = QLineEdit()
@@ -1497,6 +1510,7 @@ class Window(QMainWindow):
             self.shelf.setVisible(self.showing and w is self.chat_page)
         self.projects_btn.setChecked(isinstance(w, (pages.ProjectsPage, pages.ProjectPage)))
         self.made_btn.setChecked(isinstance(w, pages.MadePage))
+        self.github_btn.setChecked(isinstance(w, github_page.GitHubPage))
         if old not in (w, self.chat_page):
             self.stack.removeWidget(old)
             old.deleteLater()
@@ -1515,6 +1529,9 @@ class Window(QMainWindow):
 
     def open_projects(self):
         self._page(pages.ProjectsPage(self))
+
+    def open_github(self):
+        self._page(github_page.GitHubPage(self))
 
     def open_project(self, pid):
         if projects.load(pid):
@@ -1854,7 +1871,7 @@ class Window(QMainWindow):
 
     def new_chat(self, project=None):
         if not self.leave_chat():
-            return
+            return False
         self.start_chat(chats.new(assistant.system_prompt(browser_panel.AVAILABLE), project))
 
     def start_chat(self, chat):
@@ -2091,6 +2108,8 @@ class Window(QMainWindow):
         elif kind == "artifact":
             self.show_artifact(data)
             self.talk.add_made(data)
+        elif kind == "pull":
+            self.talk.add_pull(data)
         elif kind == "declined":
             who, why = data
             self.talk.add(lab(f"✋ {who} said no: {why}", "soft"))
