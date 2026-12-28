@@ -36,10 +36,15 @@ states = github_view.states([p["node_id"] for p in pulls])
 print("states:", states)
 assert states and set(states.values()) & {"ok", "failed", "running"}
 
-runs = github.api(f"/repos/{REPO}/actions/runs?status=failure&per_page=10")["workflow_runs"]
-if runs:
-    text = show(runs[0]["html_url"], "FAILED: ")
+# (a job that was only cancelled has no log)
+for run in github.api(f"/repos/{REPO}/actions/runs?status=failure&per_page=10")["workflow_runs"]:
+    jobs = github.pages(f"/repos/{REPO}/actions/runs/{run['id']}/jobs", key="jobs")
+    if not any(j["conclusion"] == "failure" for j in jobs):
+        continue
+    text = show(run["html_url"], "FAILED: ")
+    print(text[-1500:])
     assert "can't be read" not in text, "the logs come from another server"
+    break
 done = github.api(f"/repos/{REPO}/actions/artifacts?per_page=30")["artifacts"]
 small = sorted((a for a in done if not a["expired"]), key=lambda a: a["size_in_bytes"])
 if small:

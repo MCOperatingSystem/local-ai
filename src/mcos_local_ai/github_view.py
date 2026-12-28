@@ -20,7 +20,8 @@ from . import github
 NAME = r"[\w.-]+/[\w.-]+"
 Link = collections.namedtuple("Link", "kind repo what more")
 IN_TEXT = re.compile(rf"https?://(?:www\.)?github\.com/{NAME}[^\s<>()\[\]\"'`]*|(?<![\w/.-]){NAME}#\d+\b")
-BAD = ("failure", "timed_out", "startup_failure", "action_required", "error")
+# (a job that ran out of time is "cancelled", and GitHub counts it as failed too)
+BAD = ("failure", "cancelled", "timed_out", "startup_failure", "action_required", "error")
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 MARK = "<!-- mcos-ai -->"           # at the end of everything MCOS AI writes on GitHub
 LOG_LINES = 70
@@ -222,7 +223,8 @@ def checks(repo_, sha):
     """[{name, state: "running", "ok" or "failed", id, job, url, about}] of a commit. Only the newest try
     of each counts."""
     r, out = f"/repos/{repo_}/commits/{sha}", []
-    for c in github.pages(f"{r}/check-runs", key="check_runs"):
+    # (the cancelled ones last: they often just followed the one that really failed)
+    for c in sorted(github.pages(f"{r}/check-runs", key="check_runs"), key=lambda c: c["conclusion"] == "cancelled"):
         actions = (c.get("app") or {}).get("slug") == "github-actions"
         o = c.get("output") or {}
         out.append({"name": c["name"], "id": c["id"], "job": c["id"] if actions else None,
@@ -304,7 +306,8 @@ def run(at):
            f"{x['head_sha'][:10]}"]
     jobs = github.pages(f"{r}/jobs", key="jobs")
     out.append("\n".join(f"{j['name']}: {j.get('conclusion') or j['status']}" for j in jobs))
-    for n, j in enumerate(j for j in jobs if j.get("conclusion") in BAD):
+    bad = sorted((j for j in jobs if j.get("conclusion") in BAD), key=lambda j: j["conclusion"] == "cancelled")
+    for n, j in enumerate(bad):
         out.append(f"FAILED: {j['name']} ({j['html_url']})\n" + (_job_log(at.repo, j["id"]) if n < LOGS else ""))
     return "\n\n".join(out)
 
