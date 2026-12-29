@@ -2215,6 +2215,20 @@ class Overseers(Base):
             self.assertFalse(self.asked[1])
             self.assertIn(action, self.asked[0])
 
+    def test_they_know_which_git_commands_only_read(self):
+        o, seen = overseers.OVERSEERS[0], []
+        mock.patch.stopall()
+
+        def chat(tag, messages, **k):
+            seen.append(messages)
+            return {"content": json.dumps({"does": "w", "harm": "none", "vote": "allow"})}
+        with mock.patch.object(overseers.ollama, "chat", chat):
+            for action in ("run_command\ncommand: git fsck", "run_command\ncommand: ls"):
+                overseers.vote(o, overseers._question(["fix my git project"], action))
+        self.assertIn(overseers.GIT, seen[0][0]["content"])
+        self.assertIn("git fsck", seen[0][-1]["content"], "they still decide it themselves")
+        self.assertNotIn(overseers.GIT, seen[1][0]["content"], "everything else is judged as before")
+
     def test_reading_a_vote(self):
         o = overseers.OVERSEERS[0]
         mock.patch.stopall()
