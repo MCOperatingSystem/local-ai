@@ -20,9 +20,6 @@ install -Dm644 "$src/data/mcos-local-ai.desktop" "$dest/usr/share/applications/m
 install -Dm644 "$src/data/mcos-local-ai.svg" "$dest/usr/share/icons/hicolor/scalable/apps/mcos-local-ai.svg"
 install -Dm644 "$src/data/catalog.json" "$dest/usr/share/mcos-local-ai/catalog.json"
 install -Dm644 "$src/data/countries.json" "$dest/usr/share/mcos-local-ai/countries.json"
-# lets the browser extension (extension/) reach MCOS AI. MC-Browser looks here too
-install -Dm755 "$src/src/mcos-ai-browser-link" "$dest/usr/lib/mcos-local-ai/mcos-ai-browser-link"
-install -Dm644 "$src/data/org.mcos.ai.json" "$dest/usr/lib/mozilla/native-messaging-hosts/org.mcos.ai.json"
 install -dm755 "$dest/usr/share/mcos-local-ai/lib"
 install -m644 "$src"/data/lib/* "$dest/usr/share/mcos-local-ai/lib/"
 echo "$version" > "$dest/usr/share/mcos-local-ai/version"
