@@ -169,7 +169,7 @@ class WelcomePage(Page):
         lay.addWidget(self.form)
         lay.addWidget(lab("You pay the company for what you use, separately from a monthly plan. "
                           "A Claude plan can't be used here: Anthropic doesn't allow it in other "
-                          "apps.", "soft"))
+                          "apps. You can hand a chat to Claude instead, with ＋ → Continue in Claude.", "soft"))
         lay.addLayout(row(btn("Back", self.cancel, "line")))
         self.lay.addWidget(self.keys)
 

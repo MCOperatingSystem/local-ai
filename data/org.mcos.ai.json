@@ -1,0 +1,7 @@
+{
+  "name": "org.mcos.ai",
+  "description": "MCOS AI",
+  "path": "/usr/lib/mcos-local-ai/mcos-ai-browser-link",
+  "type": "stdio",
+  "allowed_extensions": ["ai-link@mcos.org"]
+}

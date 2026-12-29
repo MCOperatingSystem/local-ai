@@ -56,6 +56,8 @@ http://127.0.0.1:11450.
 
 %install
 packaging/install.sh %{buildroot} %{version}
+# (Fedora's Firefox looks in lib64)
+install -Dm644 data/org.mcos.ai.json %{buildroot}%{_prefix}/lib64/mozilla/native-messaging-hosts/org.mcos.ai.json
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/mcos-local-ai.desktop
@@ -79,3 +81,5 @@ fi
 %{_datadir}/applications/mcos-local-ai.desktop
 %{_datadir}/icons/hicolor/scalable/apps/mcos-local-ai.svg
 %{_datadir}/mcos-local-ai/
+%{_prefix}/lib/mozilla/native-messaging-hosts/org.mcos.ai.json
+%{_prefix}/lib64/mozilla/native-messaging-hosts/org.mcos.ai.json

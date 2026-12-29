@@ -50,6 +50,8 @@ def delete(cid):
             guard.forget(cid)
     except (OSError, ValueError):
         pass
+    from . import claude_link
+    claude_link.forget(cid)               # (the copy Claude Code could read, if there's one)
     try:
         os.remove(_path(cid))
     except FileNotFoundError:

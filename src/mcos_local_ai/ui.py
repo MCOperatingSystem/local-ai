@@ -7,6 +7,7 @@ import getpass
 import mimetypes
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -19,7 +20,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, coding, config, connections, crew, export,
+from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, claude_link, coding, config, connections, crew, export,
                github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
                projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
@@ -532,6 +533,7 @@ class Composer(QFrame):
         self.setObjectName("composer")
         self.win, self.files = win, []
         self.research, self.editing = False, None     # for the next message; the one that's changed
+        self.elsewhere = []               # other chats Claude gave something back for: [(title, id)]
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 12, 10)
         self.queue = QScrollArea()        # what was sent while the AI was still busy
@@ -668,6 +670,7 @@ class Composer(QFrame):
             a.setToolTip(tip)
             a.setCheckable(True)
             a.setChecked(key == now)
+        self.win.claude_menu(m.addMenu("Continue in Claude"))
         self.win.project_menu(m.addMenu("Project"), self.win.chat)
 
     def set_research(self, on):
@@ -769,7 +772,10 @@ class Composer(QFrame):
             self.chips.addWidget(tool("Research  ✕", lambda: self.set_research(False), "small", "Don't research"))
         if self.editing:
             self.chips.addWidget(tool("Changing an earlier message  ✕", self.forget_edit, "small", "Leave it as it was"))
-        if self.files or self.research or self.editing:
+        for title, cid in self.elsewhere:
+            self.chips.addWidget(btn(f"Claude is done with \"{title[:28]}\"".replace("&", "&&"),
+                                     lambda c=cid: self.win.open_chat(c), "line", "Open that chat"))
+        if self.files or self.research or self.editing or self.elsewhere:
             self.chips.addStretch(1)
         self.refresh()
 
@@ -1009,7 +1015,8 @@ class Settings(Page):
         lay.addWidget(lab("API keys", "sub"))
         lay.addWidget(lab("For Claude, OpenAI, Gemini and others. You pay the company for what "
                           "you use, separately from a monthly plan. A Claude plan can't be used "
-                          "here: Anthropic doesn't allow it in other apps.", "soft"))
+                          "here: Anthropic doesn't allow it in other apps. But you can hand a chat to Claude "
+                          "with ＋ → Continue in Claude, and it works on it there with your plan.", "soft"))
         for c in have:
             if c["kind"] != "chatgpt":
                 lay.addLayout(row(lab("✓ " + c["name"], wrap=False),
@@ -1201,6 +1208,11 @@ class Conversation(Page):
                                       copy.setText("Copied")))
         r.insertWidget(0, copy)
         r.insertWidget(1, tool("Try again", self.win.retry))
+        if not chat.get("vault"):
+            to = tool("Continue in Claude ▾", None, "small", "Work on this chat with your own Claude plan")
+            to.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            to.setMenu(self.win.claude_menu(QMenu(to)))
+            r.insertWidget(1, to)
         if last:
             r.insertWidget(1, tool("Read aloud", lambda: self.win.talking.read(last), "small", "Click again to stop"))
         r.insertWidget(r.count() - 1, tool("Export", lambda: self.win.export(chat["id"]), "small",
@@ -1560,6 +1572,90 @@ class Window(QMainWindow):
             self.note("")
             QMessageBox.warning(self, NAME, f"This couldn't be exported: {why}")
         background(lambda w: export.make(chat, w.progress.emit), ready, failed, self.note)
+
+    # --- Claude (claude_link.py): the person sends it there, and sends here what comes back ---
+
+    def claude_menu(self, menu):
+        menu.setToolTipsVisible(True)
+        menu.addAction("In the browser", lambda: self.to_claude(False)).setToolTip(
+            "Opens Claude Code on claude.ai with this chat filled in. You press send there")
+        menu.addAction("Claude Code on this PC", lambda: self.to_claude(True)).setToolTip(
+            "Opens Anthropic's own program with this chat. It can work on your files, and gives the result back")
+        return menu
+
+    def to_claude(self, program):
+        chat, extra = self.chat, self.composer.box.toPlainText().strip()
+        if self.private() or not chat or self.worker:
+            return self.note("Wait until the AI is done, or stop it first." if self.worker else "")
+        if not chat["messages"] and not extra:
+            return self.note("Write what Claude should do first.")
+        if program and not claude_link.program():
+            return self.claude_missing("Claude Code isn't on this computer yet. Anthropic's page says how to get it.",
+                                       "Open the page", lambda: open_link(claude_link.DOCS))
+        if program and not claude_link.opens_links():
+            start = claude_link.start_command()
+            return self.claude_missing("Claude Code has to be used once before it can open a chat: sign in and say "
+                                       "hello, then try this again.", "Open Claude Code",
+                                       (lambda: subprocess.Popen(start, start_new_session=True)) if start else None)
+        self.note("Getting this chat ready for Claude…")
+
+        def work(w):
+            h = claude_link.hand_over(chat, extra, w.progress.emit)
+            if program:
+                claude_link.connect_program()
+            return h
+
+        def ready(h):
+            if self.chat is not chat:
+                return
+            self.note("")
+            if not h["checked"] and QMessageBox.question(
+                    self, NAME, "This chat may be about a password or key, and the small AI that looks for them isn't "
+                    "ready. Open it in Claude anyway?") != QMessageBox.StandardButton.Yes:
+                return claude_link.forget(h["id"])
+            if program:
+                claude_link.open_program(claude_link.for_program(h))
+                self.note("Claude Code opens with this chat. Press Enter there to start it.")
+            else:
+                open_link(claude_link.for_web(h))
+                self.note("Claude opens in your browser with this chat filled in. Press send there to start it.")
+
+        def failed(why):
+            self.note("")
+            QMessageBox.warning(self, NAME, f"This couldn't be handed to Claude: {why}")
+        background(work, ready, failed, self.note)
+
+    def claude_missing(self, text, name, do):
+        q = QMessageBox(QMessageBox.Icon.Information, NAME, text, QMessageBox.StandardButton.Close, self)
+        go = q.addButton(name, QMessageBox.ButtonRole.AcceptRole) if do else None
+        q.exec()
+        if go and q.clickedButton() is go:
+            do()
+
+    def from_claude(self):
+        """What came back goes into the message box of the chat it belongs to. It's only sent when the
+        person does that."""
+        if not self.chat or self.private() or self.stack.currentWidget() is not self.chat_page:
+            return
+        known, elsewhere = None, []
+        for path, d in claude_link.waiting():
+            if d["chat"] and d["chat"] != self.chat["id"]:
+                known = known or {c["id"]: c["title"] for c in chats.rows()}
+                if d["chat"] in known:
+                    if (known[d["chat"]], d["chat"]) not in elsewhere:
+                        elsewhere.append((known[d["chat"]], d["chat"]))
+                    continue              # (else its chat was deleted: then it goes in this one)
+            try:
+                os.remove(path)
+            except OSError:
+                continue
+            name = "Result from Claude Code" if d["source"] == "Claude Code" else f"From {d['source']}"
+            self.composer.files.append({"name": f"{name}.md", "kind": "text", "data": d["text"]})
+            self.composer.show_files()
+            self.note(f"{name} is in the message box. Write what MCOS AI should do with it, or just send it.")
+        if elsewhere != self.composer.elsewhere:
+            self.composer.elsewhere = elsewhere
+            self.composer.show_files()
 
     def rename_chat(self, cid, old):
         title, ok = QInputDialog.getText(self, "Rename chat", "Name:", text=old)
@@ -2215,6 +2311,11 @@ class Window(QMainWindow):
             self.live.show_text(guard.shown(self.chat, self.pending))
 
     def tick(self):
+        try:
+            claude_link.window_is_open()
+        except OSError:
+            pass                          # (a full disk)
+        self.from_claude()
         if self.worker is not None and self.ask_card is None:
             for step in (self.step, self.thinking, *self.mates.values()):
                 if step is not None:
