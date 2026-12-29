@@ -195,9 +195,32 @@ def origin(folder):
                          "there") from e
 
 
-def commit_all(folder, message):
-    """Commits what's changed in files the project has already: small AIs forget to. Returns the new files that
-    aren't in it yet: they could be left over from a build."""
+BUILT = re.compile(r"(^|/)(build|dist|out|target|made|node_modules|__pycache__|\.gradle|\.venv|venv|\.mcos-pack|released?-\w+|CMakeFiles)/|"
+                   r"\.(class|o|obj|pyc|so|dll|dylib|exe|msi|deb|rpm|dmg|apk|aab|zip|gz|xz|zst|jar|log|bak|AppImage)$", re.I)
+
+
+def adopt(folder, repo, status=lambda t: None, cancelled=lambda: False):
+    """Makes a folder in the safe computer a copy of this repository, with everything that's in it as new changes. Small
+    AIs start a project of their own instead of copying the person's. The folder as it was is kept."""
+    new = Safe(f"{vm.WORK}/{os.path.basename(folder)}.from-github")
+    _run([*vm.ssh_cmd(), "rm -rf -- " + vm._q(new)], None, cancelled)
+    clone(repo, new, status, cancelled)
+    old = f"{os.path.dirname(vm.WORK)}/.before"
+    _run([*vm.ssh_cmd(), "bash -c " + vm._q(
+        f"set -eo pipefail; tar -C {vm._q(folder)} --exclude=./.git -cf - . | tar -C {vm._q(new)} -xf -; mkdir -p {old}; "
+        f"mv {vm._q(folder)} {old}/$(date +%s%N); mv {vm._q(new)} {vm._q(folder)}")], None, cancelled)
+
+
+def commit_all(folder, message, new=False):
+    """Commits what's changed in files the project has already: small AIs forget to. new: also new files, except those that
+    look like a build made them. Returns the new files that aren't in it yet."""
+    if new:
+        there = [f for f in _theirs(folder, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard").split("\n") if f]
+        # (a program with its own Java in it has thousands of files)
+        made = {f.split("/lib/runtime/")[0] + "/" for f in there if "/lib/runtime/" in f}
+        good = [f for f in there if (not BUILT.search(f) or f.endswith("gradle/wrapper/gradle-wrapper.jar")) and not any(f.startswith(m) for m in made)]
+        for i in range(0, min(len(good), 2000), 100):
+            _theirs(folder, "add", "--", *good[i:i + 100])
     if _theirs(folder, "diff", "--name-only", "HEAD").strip():
         _theirs(folder, "commit", "-q", "-a", "-m", message)
     return [f for f in _theirs(folder, "ls-files", "--others", "--exclude-standard").split("\n") if f][:20]

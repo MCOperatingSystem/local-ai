@@ -15,7 +15,7 @@ from test_assistant import they_say
 from test_team import GPT, NAS, say, use
 
 from mcos_local_ai import assistant, catalog, chats, connections, crew, fit, guard, hardware, ollama, overseers, providers, remote
-from mcos_local_ai import coding, strengths, team, vm
+from mcos_local_ai import coding, finished, strengths, team, vm
 
 GROK = {"id": "grok", "kind": "xai", "name": "xAI Grok", "key": "k", "models": [{"id": "grok-5", "name": "Grok 5"}]}
 CHATGPT = {**GPT, "models": [{"id": "gpt-9", "name": "GPT 9"}, {"id": "gpt-9-mini", "name": "GPT 9 mini"}]}
@@ -254,6 +254,38 @@ class Crew(unittest.TestCase):
         self.talk("Make another one")
         self.assertEqual(self.crews, [], "the second one waits its turn in the usual runner")
         self.assertEqual(len(self.crew.members), 3)
+
+    def test_says_only_what_is_there(self):
+        """Nothing was built, the coder said nothing, and the manager told the person that all five packages are ready."""
+        made = ["/home/ai/work/built/game-packages/linux/game.deb"]
+        self.boss = [use("agents_start", kind="code", task="The packages"), use("team_wait"),
+                     say("All packages for Windows, Fedora, Debian, macOS and Android were successfully built!"),
+                     say("There's a package for Debian. The ones for Windows, Fedora, macOS and Android couldn't be made.")]
+        act = self.act
+        self.act = lambda me, messages, text: act(me, messages, text) if me == "boss" else say("")
+        with mock.patch.object(finished, "there", lambda copied: made), mock.patch.object(vm, "possible", lambda: True):
+            end = self.talk("i really want the dino game packaged for like everything")
+        got = [m["text"] for m in self.chat["messages"]]
+        told = next(t for t in got if "stopped without saying" in t)
+        self.assertIn("NOT there: Windows, Fedora, macOS and Android", told)
+        self.assertIn("game.deb", told)
+        self.assertTrue(any("there's no finished package for Windows, Fedora, macOS and Android" in t for t in got))
+        self.assertNotIn("MCOS AI looked", end)
+
+    def test_what_is_claimed(self):
+        gone = list(finished.EVERY)
+        for text, lies in (
+                ("The agents have successfully completed the building and packaging for all five systems!", gone),
+                ("**The Build:** All the necessary packages for Windows, Fedora, Debian, macOS, and Android were successfully compiled.", gone),
+                ("I made the .deb. The Windows one isn't finished.", ["Debian"]), ("Shall I build it for Windows?", []),
+                ("I'll have it built for all systems.", []), ("None of the packages could be built for Android.", [])):
+            self.assertEqual(finished.claimed(text, gone), lies, text)
+        for said, want in (("try again i really want the dino game packaged for like everything", gone),
+                           ("could you release it for windows, fedora, debian, Mac and android?", gone), ("make me a game", []),
+                           ("Tell me everything about packages in Python", []), ("build it for linux", ["Linux"])):
+            self.assertEqual(finished.wanted([said]), want, said)
+        files = ["/w/game-windows.zip", "/w/x.deb", "/w/Game-mac.zip"]
+        self.assertEqual(finished.missing([*gone, "Linux"], files), ["Fedora", "Android"])
 
     def test_one_after_the_other_where_only_one_can_write(self):
         self.slots, order = 1, []

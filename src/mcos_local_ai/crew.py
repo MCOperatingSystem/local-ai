@@ -570,6 +570,7 @@ class Crew(team.Team):
             return
         except Exception as e:  # noqa: BLE001 — the manager is told
             text, failed = f"It didn't work: {e}", True
+        text += self.lead.brain.package_facts()
         head, title = group[0], self.working[gid]
         self.event("crew", (gid, "done", (not failed, text)))
         lead = self.lead.brain

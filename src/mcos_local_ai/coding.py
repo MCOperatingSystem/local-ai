@@ -121,7 +121,7 @@ def replace(text, old, new):
     if n == 1:
         return text.replace(old, new)
     if n > 1:
-        raise ValueError(f"the old text is in the file {n} times. Take more lines around it, so that it's there only once")
+        raise ValueError(f"the old text is in the file {n} times. Take more lines around it, so that it's there only once" + _which(text, old))
     have, want = text.split("\n"), old.strip("\n").split("\n")
     bare = [line.strip() for line in want]
     if any(bare):
@@ -150,6 +150,20 @@ def _indented(text, was, now):
     for line in text.split("\n"):
         out.append(now + line[len(was):] if line.strip() and line.startswith(was) else line)
     return "\n".join(out)
+
+
+def _which(text, old, most=4):
+    """For each place of a text that's there more than once: the lines that are only there. Small AIs otherwise send
+    the same again."""
+    out, at = [], text.find(old)
+    while at >= 0 and len(out) < most:
+        start, end = text.rfind("\n", 0, at) + 1, at + len(old)
+        while start > 0 and (text.count(text[start:end]) > 1 or not text[start:at].strip()):
+            start = text.rfind("\n", 0, start - 1) + 1
+        if text.count(text[start:end]) == 1 and end - start < 600:
+            out.append(f"\nFor the one in line {text.count(chr(10), 0, at) + 1}, old is:\n{text[start:end].rstrip(chr(10))}")
+        at = text.find(old, at + len(old))
+    return "." + "".join(out) if out else ""
 
 
 def _near(have, bare):
@@ -189,6 +203,19 @@ def clip(text, most):
 LATER = re.compile(r"\b(i'll|i will|i'm going to|let me|let's|next,? i|now i)\b(?:[^.!?\n]|\.(?=\S)){0,200}[.:…]?\s*$", re.I)
 ELSEWHERE = ("(This ran in the home folder on the person's computer. If you meant your work in the safe computer, use "
              "safe_computer: neither one sees the other's files.)")
+INSTEAD = "(This ran in the safe computer, because {} is there. It doesn't see the person's files.)"
+INSTALL = re.compile(r"\b(sudo|pkexec|doas|run0)\b.*\b(pacman\s+-S|(apt|apt-get|dnf|yum|zypper|snap|flatpak)\s+(-\S+\s+)*install|make install)", re.S)
+
+
+def both(command, home, work, exists=os.path.exists):
+    """A folder of the person's in a command that also uses the safe computer's work folder, or None. No command can see both."""
+    if not re.search(re.escape(work) + r"(?![\w.-])", command):
+        return None
+    for m in re.finditer(r"(?<![\w/.~])(?:~|" + re.escape(home) + r")/[^\s\"'`;|&)<>]+", command):
+        p = m[0]
+        if not p.startswith(work) and (not p.startswith("~") or exists(os.path.join(home, p[2:].split("/")[0]))):
+            return p
+    return None
 
 
 def in_machine(messages):
@@ -260,6 +287,18 @@ def owes(messages):
             "You changed files already. Check them once more, then call ") + send[0]
 
 
+def did(messages):
+    """What an AI's steps show, when it doesn't say it itself."""
+    names = {c["id"]: c for m in messages for c in m.get("calls") or []}
+    done = [(names[m["id"]], m) for m in messages if m["role"] == "tool" and m["id"] in names]
+    wrote = list(dict.fromkeys(str(c["args"].get("path")) for c, m in done if c["name"] in (
+        "safe_write", "safe_edit", "write_file", "edit_file") and not m.get("error")))
+    last = next(((c, m) for c, m in reversed(done) if c["name"] in BUILDS), None)
+    return (f"Files it changed: {', '.join(wrote[-15:]) or 'none'}." + (
+        f" Its last command {'failed' if last[1].get('error') else 'ran'}: {str(last[0]['args'].get('command') or last[0]['args'].get('path') or '')[:300]}\n"
+        f"{last[1]['text'][-500:]}" if last else ""))
+
+
 FIXED = re.compile(r"\b(fixed|corrected|repaired|changed|replaced|added)\b", re.I)
 CHANGES = re.compile(r"\b(sed|patch|tee|perl|python3?|git|mv|cp)\b|>")
 
@@ -300,6 +339,24 @@ def not_there(messages):
     return None
 
 
+BLOCK = re.compile(r"```(\w*)[^\n]*\n(.*?)(?:```|\Z)", re.S)
+SHELL = ("bash", "sh", "shell", "console", "zsh")
+
+
+def written(said, messages):
+    """What to tell a small AI that writes its change or command into its message, instead of calling a tool with it."""
+    blocks = [(kind.lower(), text.strip("\n")) for kind, text in BLOCK.findall(said) if text.strip()]
+    code = [text for kind, text in blocks if kind and kind not in SHELL]
+    paths = [str(c["args"].get("path") or "") for m in messages for c in m.get("calls") or [] if c["name"] in ("safe_edit", "safe_read", "safe_write")]
+    if code and paths and in_safe(messages):
+        path = next((p for p in reversed(paths) if FILES.search(p)), paths[-1])
+        return (f"code in a message changes no file. Call safe_edit now, for example with path {path}, old: the lines as they are in the file now, "
+                f"new: the right lines. You wrote:\n{code[-1][:600]}\n")
+    if blocks and in_safe(messages):
+        return f"a command in a message isn't run. Call safe_computer now, with command: {blocks[-1][1][:400]}\n"
+    return None
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
@@ -313,6 +370,8 @@ def unfinished(messages):
         return ("(Note from MCOS AI: you stopped without saying anything. If something the person asked for isn't done yet, do "
                 "it now with your tools. When it's all done, say what you did.)")
     if LATER.search(said[-300:]):
+        if do := written(said, messages):
+            return f"(Note from MCOS AI: {do} Answer only with the tool call.)"
         return ("(Note from MCOS AI: you only said what you'd do, but didn't do it:\n" + said[-600:] +
                 "\nDo it now: answer with the tool call, without announcing it again.)")
     last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})

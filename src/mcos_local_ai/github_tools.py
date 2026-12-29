@@ -201,12 +201,32 @@ class GitHubTools:
                 raise ValueError(no)
             return pull_requests.Safe(inside)
         p = real(path)
+        if self.safe and not os.path.isdir(p) and vm.running() and vm.exists(os.path.basename(p)):
+            return pull_requests.Safe(f"{vm.WORK}/{os.path.basename(p)}")        # (it mixed up the two computers)
         if own_folder() == p or p.startswith(own_folder() + "/") or browsers.private(p):
             raise ValueError("that folder is off limits")
         if not os.path.isdir(p):
             raise ValueError(f"there's no folder {path}. First copy the project with github_clone, change the files in that "
                              "copy, and then send the folder it told you")
         return p
+
+    def on_repository(self, folder):
+        """Makes sure that a project in the safe computer is a copy of a GitHub repository. When the AI started it by itself,
+        it becomes one of the person's repository with the same name."""
+        try:
+            return pull_requests.origin(folder)
+        except ValueError:
+            name = os.path.basename(folder)
+            said = [*(self.person() if self.person else []), *self.messages]
+            repo = next((r for r in coding.clones(said) if r.split("/")[1].lower() == name.lower()), None) or f"{github.user()}/{name}"
+            try:
+                repo = github.api(f"/repos/{pull_requests.name(repo)}")["full_name"]
+            except (github.GitHubError, KeyError, TypeError, ValueError):
+                repo = ""
+            if not repo or folder == vm.WORK:
+                raise
+        pull_requests.adopt(folder, repo, self.status, self.cancelled)
+        return repo
 
     def do_github_clone(self, a):
         from .assistant import NO, SECRET, STARTS, Request, inside, own_folder, real, shown
@@ -254,13 +274,21 @@ class GitHubTools:
         number = int(a["number"]) if a.get("number") else None
         title, body = str(a["title"]).strip(), str(a.get("text") or "").strip()
         folder = self.github_folder(a["folder"], number)
-        pull_requests.origin(folder)
-        new = pull_requests.commit_all(folder, title)
-        left = f" These new files aren't in it, because they weren't added with git add: {', '.join(new)}" if new else ""
-        try:
-            work = pull_requests.prepare(folder, str(a.get("branch") or title), self.status, self.cancelled, number)
-        except ValueError as e:
-            raise ValueError(f"{e}.{left}" if left else str(e)) from e
+        beside = pull_requests.Safe(f"{vm.WORK}/{os.path.basename(folder)}")
+        while True:
+            safe = isinstance(folder, pull_requests.Safe)
+            self.on_repository(folder) if safe else pull_requests.origin(folder)
+            new = pull_requests.commit_all(folder, title, new=safe)
+            left = f" These new files aren't in it, because {'a build made them' if safe else 'they were not added with git add'}: {', '.join(new)}" if new else ""
+            try:
+                work = pull_requests.prepare(folder, str(a.get("branch") or title), self.status, self.cancelled, number)
+                break
+            except ValueError as e:
+                # (the person's own copy has nothing new, because the work was done in the safe computer)
+                if "no new commits" in str(e) and not safe and self.safe and vm.running() and vm.exists(beside):
+                    folder = beside
+                    continue
+                raise ValueError(f"{e}.{left}" if left else str(e)) from e
         text = f"{title}\n\n{body}".strip()
         if self.has_secret(work.changes):
             return ("There's something in these commits that looks like a password or key, so nothing "
