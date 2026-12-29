@@ -121,7 +121,7 @@ def replace(text, old, new):
     if n == 1:
         return text.replace(old, new)
     if n > 1:
-        raise ValueError(f"the old text is in the file {n} times. Take more lines around it, so that it's there only once")
+        raise ValueError(f"the old text is in the file {n} times. Take more lines around it, so that it's there only once" + _which(text, old))
     have, want = text.split("\n"), old.strip("\n").split("\n")
     bare = [line.strip() for line in want]
     if any(bare):
@@ -150,6 +150,20 @@ def _indented(text, was, now):
     for line in text.split("\n"):
         out.append(now + line[len(was):] if line.strip() and line.startswith(was) else line)
     return "\n".join(out)
+
+
+def _which(text, old, most=4):
+    """For each place of a text that's there more than once: the lines that are only there. Small AIs otherwise send
+    the same again."""
+    out, at = [], text.find(old)
+    while at >= 0 and len(out) < most:
+        start, end = text.rfind("\n", 0, at) + 1, at + len(old)
+        while start > 0 and (text.count(text[start:end]) > 1 or not text[start:at].strip()):
+            start = text.rfind("\n", 0, start - 1) + 1
+        if text.count(text[start:end]) == 1 and end - start < 600:
+            out.append(f"\nFor the one in line {text.count(chr(10), 0, at) + 1}, old is:\n{text[start:end].rstrip(chr(10))}")
+        at = text.find(old, at + len(old))
+    return "." + "".join(out) if out else ""
 
 
 def _near(have, bare):

@@ -160,6 +160,17 @@ class Steps(unittest.TestCase):
             self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
                 "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
 
+    def test_which_of_the_places(self):
+        """A small AI sent the same edit six times, because it wasn't told what would be the right one."""
+        text = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a + b\n"
+        with self.assertRaises(ValueError) as e:
+            coding.replace(text, "    return a + b\n", "    return a * b\n")
+        self.assertIn("in line 6, old is:\ndef mul(a, b):\n    return a + b", str(e.exception))
+        self.assertIn("in line 2, old is:\ndef add(a, b):\n    return a + b", str(e.exception))
+        self.assertIn("def mul(a, b):\n    return a * b", coding.replace(text, "def mul(a, b):\n    return a + b", "def mul(a, b):\n    return a * b"))
+        with self.assertRaises(ValueError):
+            coding.replace("x\nx\nx\n", "x", "y")
+
     def test_two_computers_in_one_command(self):
         """A coder copied from the safe computer to the person's folders with cp for half an hour."""
         a, home, ran = assistant.Assistant(lambda r: "once", auto=True), os.path.expanduser("~"), []
