@@ -14,7 +14,7 @@ from unittest import mock
 
 from test_assistant import they_say
 
-from mcos_local_ai import assistant, coding, github, github_tools, github_view, github_watch, guard, pull_requests, schedule, vm
+from mcos_local_ai import assistant, coding, github, github_tools, github_view, github_watch, guard, osdep, pull_requests, schedule, vm
 
 LOG = """2026-12-01T10:00:00.0000000Z ##[group]Run make
 2026-12-01T10:00:00.0000000Z ##[endgroup]
@@ -187,6 +187,7 @@ class Reading(Base):
         self.assertEqual((len(naps), len(said)), (2, 1))
 
 
+@unittest.skipIf(osdep.WINDOWS, "the made-up safe computer needs Linux's programs; tests/e2e_vm.py has it with a real one")
 class Working(Base):
     def clone(self, **more):
         text, bad = self.a.run("github_clone", {"repo": "anna/game", **more})

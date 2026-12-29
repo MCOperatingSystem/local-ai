@@ -821,11 +821,12 @@ class Permission(Base):
 
     def test_a_command_that_waits_for_nothing_is_stopped(self):
         why, seen, t = [], [], time.monotonic()
-        code, out = assistant.run_command("echo 'Sure? [y/N]'; sleep 60", quiet=2, tell=seen.append,
+        quiet = 6 if osdep.WINDOWS else 2          # (PowerShell takes a while to start)
+        code, out = assistant.run_command("echo 'Sure? [y/N]'; sleep 60", quiet=quiet, tell=seen.append,
                                           stopped=why.append)
-        self.assertLess(time.monotonic() - t, 10)
+        self.assertLess(time.monotonic() - t, 8 + 3 * quiet if osdep.WINDOWS else 10)
         self.assertEqual((code, why, "".join(seen)), (124, ["stuck"], "Sure? [y/N]\n"))
-        self.assertIn("Sure? [y/N]\n\n(Stopped: for 2 seconds it printed nothing", out)
+        self.assertIn(f"Sure? [y/N]\n\n(Stopped: for {quiet} seconds it printed nothing", out)
 
     def test_a_silent_build_that_works_is_not_stopped(self):
         code, out = assistant.run_command(
@@ -914,6 +915,7 @@ class Permission(Base):
         self.assertEqual(kinds, ["message", "call", "result", "message"])
 
 
+@unittest.skipIf(osdep.WINDOWS, "MC-Browser has no Windows version")
 class OwnBrowser(unittest.TestCase):
     """The AI's MC-Browser is a copy of its own, and everything on the web goes through it. (The real one:
     tests/e2e_browser.py)"""
@@ -2086,6 +2088,7 @@ class Machines(Base):
         self.assertEqual(machines.tip("x", "debian", "Debian", "i", "make", "error: no"), "")
         link.srv.shutdown()
 
+    @unittest.skipIf(osdep.WINDOWS, "a script for the AI's Linux machine")
     def test_opening_a_program_by_its_name(self):
         home = tempfile.mkdtemp()
         apps = os.path.join(home, ".local/share/applications")

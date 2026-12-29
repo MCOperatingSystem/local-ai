@@ -277,6 +277,10 @@ class GitHubTools:
         beside = pull_requests.Safe(f"{vm.WORK}/{os.path.basename(folder)}")
         while True:
             safe = isinstance(folder, pull_requests.Safe)
+            # (Windows has no sandbox, so there only the safe computer's copies can be sent)
+            if osdep.WINDOWS and not safe and self.safe and vm.running() and vm.exists(beside):
+                folder = beside
+                continue
             self.on_repository(folder) if safe else pull_requests.origin(folder)
             new = pull_requests.commit_all(folder, title, new=safe)
             left = f" These new files aren't in it, because {'a build made them' if safe else 'they were not added with git add'}: {', '.join(new)}" if new else ""

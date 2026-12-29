@@ -14,7 +14,7 @@ import threading
 
 os.environ["MCOS_LOCAL_AI_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from mcos_local_ai import agent, osdep, vm  # noqa: E402
+from mcos_local_ai import agent, github, osdep, pull_requests, vm  # noqa: E402
 
 
 def show_logs():
@@ -79,6 +79,39 @@ try:
         got = tempfile.mkdtemp()
         vm.copy_out(got, part)
         assert os.listdir(got) == [name], os.listdir(got)
+    # a project from GitHub (here a folder): it goes in as it is there, and the AI's commits come out again
+    if not osdep.LINUX:
+        site = tempfile.mkdtemp().replace("\\", "/")
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", *args], check=True,
+                                  capture_output=True, text=True).stdout
+        git("init", "-q", "-b", "main", site + "/first")
+        for name, text in (("start.sh", "#!/bin/sh\necho started\n"), ("dos.txt", "one\r\n")):
+            with open(f"{site}/first/{name}", "w", newline="") as f:
+                f.write(text)
+            git("-C", site + "/first", "-c", "core.autocrlf=false", "add", name)
+        git("-C", site + "/first", "update-index", "--chmod=+x", "start.sh")
+        git("-C", site + "/first", "commit", "-qm", "first")
+        os.makedirs(site + "/anna")
+        git("clone", "-q", "--bare", site + "/first", site + "/anna/game.git")
+        pull_requests.SITE = "file://" + ("" if site.startswith("/") else "/") + site + "/"
+        github.token, github.user, github.email = lambda: "x", lambda: "anna", lambda: "a@example.com"
+        github.api = lambda *a, **k: {"default_branch": "main"}
+        github.parse_repo = lambda t: "anna/game"
+        place = pull_requests.Safe(vm.WORK + "/game")
+        about = pull_requests.clone("anna/game", place)
+        assert "start.sh" in about, about
+        code, out = vm.run("cd game && git status --porcelain && ./start.sh && stat -c %a dos.txt start.sh && "
+                           "echo two >> dos.txt && git commit -qam second && echo new > new.txt")
+        print("from GitHub:", code, out)
+        assert code == 0 and out.split() in (["started", "644", "755"], ["started", "664", "775"]), out
+        assert pull_requests.commit_all(place, "third", new=True) == []
+        work = pull_requests.prepare(place, "Better")
+        print(work.files)
+        assert "+two" in work.changes and "new.txt" in work.files, work
+        pull_requests.push(work)
+        assert git("-C", site + "/anna/game.git", "show", "mcos-ai/better:new.txt") == "new\n"
     # a build that's cut off is really over, and doesn't lock out the next one
     code, out = vm.run("flock lock sh -c 'while :; do :; done'", timeout=5)
     print("cut off:", code, out)

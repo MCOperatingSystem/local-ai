@@ -5,6 +5,7 @@ nobody overwrites another one's file. The AIs are made up."""
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -14,7 +15,7 @@ from unittest import mock
 from test_assistant import they_say
 from test_team import GPT, NAS, say, use
 
-from mcos_local_ai import assistant, catalog, chats, connections, crew, fit, guard, hardware, ollama, overseers, providers, remote
+from mcos_local_ai import assistant, catalog, chats, connections, crew, fit, guard, hardware, ollama, osdep, overseers, providers, remote
 from mcos_local_ai import coding, finished, strengths, team, vm
 
 GROK = {"id": "grok", "kind": "xai", "name": "xAI Grok", "key": "k", "models": [{"id": "grok-5", "name": "Grok 5"}]}
@@ -229,7 +230,7 @@ class Crew(unittest.TestCase):
 
         def act(me, messages, text):
             if me != "boss":
-                go.wait(5)
+                go.wait(30)
                 return say("ready")
             if len(self.boss) == 3:
                 go.set()
@@ -256,7 +257,7 @@ class Crew(unittest.TestCase):
                 if len(self.boss) == 3:
                     go.set()
                 return self.boss.pop(0)
-            go.wait(5)
+            go.wait(30)
             return say("ready")
         self.act, self.crews[:] = act, []
         self.boss = [use("agents_start", kind="code", task="A"), use("agents_start", kind="code", task="B"), *[say("ok")] * 3]
@@ -669,6 +670,10 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer((host, int(port)), H).serve_forever()
 """)
         os.chmod(exe, 0o755)
+        if osdep.WINDOWS:
+            exe += ".bat"
+            with open(exe, "w") as f:
+                f.write(f'@"{sys.executable}" "%~dp0runner"\n')
         calls, real = [], ollama.call
         with mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": home}), mock.patch.object(ollama, "binary", lambda: exe), \
                 mock.patch.object(ollama, "call", lambda path, body=None, **k: (       # it takes a moment to forget one

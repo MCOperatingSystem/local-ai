@@ -197,6 +197,8 @@ def _about(folder):
 def origin(folder):
     """Which repository a folder is a copy of."""
     try:
+        if osdep.WINDOWS and not isinstance(folder, Safe):      # (only this one file is read, nothing in it is used)
+            return name(_git("config", "--file", os.path.join(folder, ".git", "config"), "--get", "remote.origin.url").strip())
         return name(_theirs(folder, "config", "--get", "remote.origin.url").strip())
     except ValueError as e:
         raise ValueError(f"{folder} isn't a copy of a GitHub project. Make one with github_clone, and change the files in "

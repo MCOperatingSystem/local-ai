@@ -311,6 +311,7 @@ class Host:
         data = _read(share_file())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
+        import random
         import tempfile
         with tempfile.TemporaryDirectory() as folder:     # (made readable to us only)
             pem = os.path.join(folder, "home.pem")
@@ -319,7 +320,14 @@ class Host:
             context.load_cert_chain(pem)
         # the same number for both; with "any free one" (0) it can be free for only one of them
         for left in range(9 if self.port == 0 else 0, -1, -1):
-            self.server = _Server(self.port, context)
+            # (Windows keeps whole stretches of numbers for itself, so the next free one may not do either)
+            port = self.port or random.randrange(20000, 60000)
+            try:
+                self.server = _Server(port, context)
+            except OSError:
+                if not left:
+                    raise
+                continue
             self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
                 self.udp.bind(("0.0.0.0", self.server.server_port))

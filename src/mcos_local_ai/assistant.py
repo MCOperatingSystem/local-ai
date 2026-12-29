@@ -1289,16 +1289,18 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if not again and not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
             return NO, True
         if again:
-            os.rename(p, old := tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p)))
+            aside = tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p))
+            os.rename(p, old := os.path.join(aside, "old"))
         try:
             vm.copy_out(p, str(a.get("path") or "."))
         except BaseException:
             if again:                     # the one from before stays
                 shutil.rmtree(p, ignore_errors=True)
                 os.rename(old, p)
+                shutil.rmtree(aside, ignore_errors=True)
             raise
         if again:
-            shutil.rmtree(old, ignore_errors=True)
+            shutil.rmtree(aside, ignore_errors=True)
         self.copied[p] = files_in(p)
         return f"Copied to {p}" + (" again, with your changes" if again else "")
 
