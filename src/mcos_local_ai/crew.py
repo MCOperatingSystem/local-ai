@@ -556,6 +556,8 @@ class Crew(team.Team):
         with self.changed:
             if self.closed or not self.working:
                 return False
+            if m.get("taken"):
+                return True           # (it's being answered; the window just hasn't heard so yet)
             self.said.append(m)
             self.changed.notify_all()
             return True

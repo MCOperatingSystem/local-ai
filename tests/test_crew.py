@@ -473,6 +473,7 @@ class Crew(unittest.TestCase):
                         raise providers.Cancelled()
             elif self.crew.aside:
                 seen.append(self.crew.how_far())
+                self.crew.hear(wrote)         # the window offers it again before it knows: still one answer
                 self.used[-1] = (*self.used[-1], providers.beside.get())
                 return self.between.pop(0)
             return real(me, messages, text)
