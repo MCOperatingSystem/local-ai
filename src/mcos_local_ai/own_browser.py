@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from . import knowledge, mcbrowser
+from . import knowledge, mcbrowser, osdep
 
 AVAILABLE = mcbrowser.AVAILABLE
 KEEP = 8                      # tabs with pages it read that stay open
@@ -404,6 +404,8 @@ def close():
 
 def downloads():
     """The person's folder for downloads."""
+    if not osdep.LINUX:
+        return os.path.join(os.path.expanduser("~"), "Downloads")
     try:
         out = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):

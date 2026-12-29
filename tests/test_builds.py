@@ -89,7 +89,7 @@ class Case(unittest.TestCase):
         self.assertIn("on Big PC", said)
         self.assertNotIn("build log", said)
         path, job, _ = next(x for x in self.handler.asked if x[0] == "/work")
-        self.assertEqual((job["target"], job["by"], job["finished"], job["path"]), ("windows", "MCOS AI", True, self.dir + "/game"))
+        self.assertEqual((job["target"], job["by"], job["finished"], job["path"]), ("windows", "MCOS AI", True, os.path.join(self.dir, "game")))
 
     def test_errors_come_back(self):
         self.handler.error = "Main.java:3: error: ';' expected"
@@ -179,9 +179,9 @@ class Case(unittest.TestCase):
         self.assertFalse(bad)
         self.assertEqual(self.sent, [("", ["windows", "linux", "mac", "android"])])
         self.assertIn("Made for windows, linux, mac", text)
-        self.assertIn("windows/game-windows.zip", text)
+        self.assertIn(os.path.join("windows", "game-windows.zip"), text)
         self.assertIn("NOT made for android, the build failed:\nerror: this project has no Android app", text)
-        self.assertIn("linux/game-linux.zip", self.ai.do_build_project({"path": self.dir + "/game", "target": "linux"}))
+        self.assertIn(os.path.join("linux", "game-linux.zip"), self.ai.do_build_project({"path": self.dir + "/game", "target": "linux"}))
 
     def test_nothing_was_made(self):
         self.github({"linux": "failure", "windows": "failure"})
@@ -213,7 +213,9 @@ class Case(unittest.TestCase):
         was = os.getcwd()
         self.addCleanup(os.chdir, was)
         os.chdir(self.dir + "/g")
-        self.assertEqual(packer.mains(), [("src", "Game", "src/Game.java"), ("lib/src", "b.c.Tool", "lib/src/b/c/Tool.java")])
+        self.assertEqual(packer.mains(), [
+            ("src", "Game", os.path.normpath("src/Game.java")),
+            (os.path.normpath("lib/src"), "b.c.Tool", os.path.normpath("lib/src/b/c/Tool.java"))])
         self.assertEqual((packer.title(), packer.version()), ("Dino-Runner", "1.0.0"))
         with self.assertRaisesRegex(packer.No, "no Android app"):
             packer.android("android")

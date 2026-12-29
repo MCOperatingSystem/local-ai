@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-from mcos_local_ai import assistant, catalog, coding, connections, hardware, ollama, picker, providers, ratings, vm  # noqa: E402
+from mcos_local_ai import assistant, catalog, coding, connections, hardware, ollama, osdep, picker, providers, ratings, vm  # noqa: E402
 
 GB = hardware.GB
 QWEN = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M"
@@ -100,6 +100,11 @@ class Edits(unittest.TestCase):
 
 class Steps(unittest.TestCase):
     """A made-up AI and safe computer."""
+
+    def setUp(self):
+        p = mock.patch.object(vm, "possible", lambda: True)
+        p.start()
+        self.addCleanup(p.stop)
 
     def go(self, *answers, run=lambda c, *more: (0, "fine")):
         msgs, saw, answers, self.before = [said("compile it")], [], list(answers), []
@@ -315,8 +320,8 @@ class Steps(unittest.TestCase):
 
     def test_paths_start_at_home_like_commands(self):
         home = os.path.realpath(os.path.expanduser("~"))
-        self.assertEqual(assistant.real("a/b.c"), home + "/a/b.c")
-        self.assertEqual(assistant.real("/etc"), "/etc")
+        self.assertEqual(assistant.real("a/b.c"), os.path.join(home, "a", "b.c"))
+        self.assertEqual(assistant.real("/etc"), os.path.realpath(os.path.join(home, "/etc")))
         self.assertEqual(assistant.real(""), home)
 
     def test_a_project_goes_in_once(self):
@@ -327,6 +332,7 @@ class Steps(unittest.TestCase):
                     self.assertEqual(a.run("safe_computer_put", {"path": d})[1], bad)
             put.assert_called_once()
 
+    @unittest.skipUnless(osdep.LINUX, "Windows and Mac get them in vm.install_tools")
     def test_missing_programs_are_installed(self):
         a = assistant.Assistant(lambda r: "once")
         did, missing = [], ["passt"]

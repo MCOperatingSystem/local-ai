@@ -9,7 +9,7 @@ import difflib
 import os
 import re
 
-from . import catalog, fit, localai, picker, ratings, remote, vm
+from . import catalog, fit, localai, osdep, picker, ratings, remote, vm
 
 ABOUT = re.compile(
     r"(?<!zip )(?<!area )(?<!dress )(?<!qr )\b(source ?code|code(?! (?:word|name|of ))|coding|codebase|"
@@ -211,9 +211,9 @@ def both(command, home, work, exists=os.path.exists):
     """A folder of the person's in a command that also uses the safe computer's work folder, or None. No command can see both."""
     if not re.search(re.escape(work) + r"(?![\w.-])", command):
         return None
-    for m in re.finditer(r"(?<![\w/.~])(?:~|" + re.escape(home) + r")/[^\s\"'`;|&)<>]+", command):
+    for m in re.finditer(r"(?<![\w/.~])(?:~|" + re.escape(home) + ")" + osdep.SEP + r"[^\s\"'`;|&)<>]+", command):
         p = m[0]
-        if not p.startswith(work) and (not p.startswith("~") or exists(os.path.join(home, p[2:].split("/")[0]))):
+        if not p.startswith(work) and (not p.startswith("~") or exists(os.path.join(home, re.split(osdep.SEP, p[2:])[0]))):
             return p
     return None
 
@@ -320,7 +320,7 @@ def unreadable(messages):
             "and write valid JSON: in a text, a new line is \\n and a quotation mark is \\\".)")
 
 
-PATH = re.compile(r"(?<![\w/.:])[~/][^\s\"'`,;:!?*)]+")
+PATH = re.compile(r"(?<![\w/.:])" + osdep.PATH_START + r"[^\s\"'`,;:!?*)]+")
 PUT = re.compile(r"\b(copied|saved|created|written|placed|put)\b", re.I)
 
 
@@ -333,7 +333,7 @@ def not_there(messages):
     asked = next((m.get("text") or "" for m in reversed(messages) if m["role"] == "user"), "")
     for m in PATH.finditer(asked):
         p = m[0].rstrip("./")
-        if p.count("/") > 1 and not os.path.exists(os.path.expanduser(p)) and (
+        if osdep.slashes(p).count("/") > 1 and not os.path.exists(os.path.expanduser(p)) and (
                 WANTED.search(asked[:m.start()]) or p in said and PUT.search(said)):
             return p
     return None

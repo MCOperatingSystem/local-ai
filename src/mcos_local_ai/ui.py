@@ -23,7 +23,7 @@ from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, ch
                github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
                projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
-from . import dark_mode
+from . import dark_mode, osdep
 from .connect import KeyForm, WelcomePage, load_models, sign_in
 from .talk import Talking
 from .widgets import (NAME, WIDTH, Page, background, box, btn, clear, lab, later, open_link, row,
@@ -1244,7 +1244,8 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(NAME)
-        self.setWindowIcon(QIcon.fromTheme("mcos-local-ai", QIcon.fromTheme("applications-science")))
+        self.setWindowIcon(QIcon.fromTheme("mcos-local-ai", QIcon(
+            paths.bundled("icon.png") or paths.bundled("mcos-local-ai.svg") or "")))
         self.resize(1180, 780)
         self.worker = self.chat = self.live = self.thinking = self.step = None
         self.auto, self.signing = config.load().get("works_alone") is not False, False
@@ -2532,7 +2533,7 @@ def person():
     try:
         import pwd
         full = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
-    except (KeyError, ImportError):
+    except (KeyError, ImportError, AttributeError):
         full = ""
     name = (full or getpass.getuser()).split(" ")[0]
     return name[:1].upper() + name[1:]
@@ -2553,6 +2554,7 @@ def main():
     app.styleHints().colorSchemeChanged.connect(lambda _: look(app))
     w = Window()
     w.show()
+    osdep.bridge_at_login()
     code = app.exec()
     own_browser.close()
     if vm.running():

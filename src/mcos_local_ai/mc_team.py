@@ -343,6 +343,8 @@ class Leader:
             return
         self.new_chat = False
         bot = data.get("bot") if data.get("bot") in BOTS else self.s.skill
+        if any(h.startswith("DANGER") for h in hints(self.observation)) and not bot.startswith(("flee", "fight")):
+            bot = "flee"                 # (small models say they have to flee, and then pick what they did before)
         self.reason = " ".join(str(data.get("reason") or "").split())[:120]
         self.history.append(f"{bot} ({self.reason})")
         if bot != self.s.skill:

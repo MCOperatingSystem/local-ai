@@ -36,11 +36,13 @@ The safe computer (vm.py) is a virtual machine that can't reach the person's fil
 the AI does in there is asked about, only making it and copying something out of it. The same goes for
 machines with a desktop on the network's computers that chip in with compute (machines.py)."""
 
+import contextlib
 import datetime
 import fnmatch
 import json
 import os
 import platform
+import posixpath
 import re
 import shlex
 import shutil
@@ -53,7 +55,7 @@ import urllib.parse
 import uuid
 
 from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               office, ollama, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
+               office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -66,11 +68,14 @@ SECRET = re.compile(r"(^|/)(\.ssh|\.gnupg|\.pki|\.password-store|\.aws|\.kube|\.
                     r"\.git-credentials|\.pgpass|\.mozilla|\.librewolf|\.thunderbird|\.env[^/]*|"
                     r"keyrings|kwalletd|chromium|google-chrome|BraveSoftware|shadow|"
                     r"gh/hosts\.yml|\.codex|\.claude[^/]*|prismlauncher|PrismLauncher|"
+                    r"Library/Keychains|Microsoft/(Credentials|Protect|Vault|Crypto)|"
                     r"[^/]*\.(kdbx|pem|p12|key))(/|$)", re.I)
 # starts by itself later or decides what opens, so changing it is always asked about
 STARTS = re.compile(r"/(\.bash\w*|\.zsh\w*|\.profile|\.xprofile|\.xinitrc)$|/\.config/(autostart|"
                     r"systemd|fish|plasma-workspace|environment\.d|mimeapps\.list)(/|$)|"
-                    r"/\.local/(bin|share/(applications|dbus-1|systemd))(/|$)|^/etc/")
+                    r"/\.local/(bin|share/(applications|dbus-1|systemd))(/|$)|^/etc/|"
+                    r"/Library/Launch(Agents|Daemons)(/|$)|/Start Menu/Programs/|"
+                    r"PowerShell/[^/]*profile\.ps1$|/Windows/System32/", re.I if osdep.WINDOWS else 0)
 PAYING = re.compile(r"\b(buy|pay|purchase|order|checkout|check out|donate|transfer|book now|"
                     r"subscribe)\b", re.I)
 
@@ -119,7 +124,8 @@ TOOLS = [
           new=("string", "The new text")),
     _tool("move_to_trash", "Delete a file or folder in a way the person can undo.", ["path"],
           path=("string", "File or folder")),
-    _tool("run_command", "Run one bash command on the person's computer and get its output. "
+    _tool("run_command", f"Run one {'PowerShell' if osdep.WINDOWS else 'bash'} command on the person's "
+          "computer and get its output. "
           "For administrator rights start it with \"sudo \" (the system then asks for the "
           "password itself). Nobody can type into it, so use options like -y. To delete "
           "files use move_to_trash instead. Commands can't open windows, "
@@ -240,7 +246,8 @@ def system_prompt(browser, today=None):
     """Made once per chat and then kept as it is."""
     today = today or datetime.date.today()
     try:
-        system = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
+        system = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux") if osdep.LINUX else \
+            osdep.system_name()
     except OSError:
         system = "Linux"
     beside = (" You have a browser of your own (MC-Browser) in its own window, where the person sees "
@@ -250,7 +257,7 @@ def system_prompt(browser, today=None):
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
                    "build and try programs without touching the person's files.")
     return f"""You are MCOS AI, a friendly assistant on the person's own computer ({system}, home \
-folder {os.path.expanduser("~")}). This chat started on {today:%A %-d %B %Y}.
+folder {os.path.expanduser("~")}). This chat started on {today:%A} {today.day} {today:%B %Y}.
 
 You can search the web, read pages, look at files, change files and run commands with your \
 tools.{beside} Do the work with them instead of explaining to the person how to do it. If a \
@@ -290,6 +297,10 @@ friendly sentence and suggest drawing it themselves or asking an artist."""
 
 def about_store():
     """What small AIs otherwise look up on the web, where "MCOS Store" is a car parts shop."""
+    if not osdep.LINUX:
+        return ("\nCommands are PowerShell here, not bash. Apps come from winget (run_command with sudo)." if
+                osdep.WINDOWS else "\nIt's a Mac: apps come from the App Store or their maker's website, or from "
+                "Homebrew if that's installed.") + "\n"
     linux = ("\nThis computer runs Linux, not Windows: it has no Microsoft Store, and .exe files "
              "aren't for it.")
     if not store.here():
@@ -348,7 +359,8 @@ def real(path):
 
 
 def inside(path, folder):
-    return path == folder or path.startswith(folder.rstrip("/") + "/")
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def shown(path):
@@ -719,7 +731,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         folder = path if is_folder else os.path.dirname(path)
         to = (f"What the AI reads is sent to {self.company}." if self.company else
               "The AI runs on this computer, so nothing leaves it.")
-        if SECRET.search(path):
+        if SECRET.search(osdep.slashes(path)):
             ok = self.allow(Request("Look at something that may hold passwords or keys?",
                                     shown(path), note=to))
         elif not self.company:
@@ -739,7 +751,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if browsers.private(path):
             return browsers.MINE + "Its folders are off limits."
         folder = os.path.dirname(path)
-        secret = bool(SECRET.search(path) or STARTS.search(path))
+        secret = bool(SECRET.search(osdep.slashes(path)) or STARTS.search(osdep.slashes(path)))
         if not secret and any(k[0] == "write" and inside(folder, k[1])
                                            for k in self.allowed):
             return None
@@ -972,6 +984,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return no, True
         with open(p, encoding="utf-8", newline="") as f:
             text = f.read()
+        if "\r\n" in text:                # Windows' line ends, which the AI doesn't see
+            old, new = (re.sub(r"\r?\n", "\r\n", s) for s in (old, new))
         changed = coding.replace(text, old, new)
         if no := self.may_write(p, f"Replace:\n{old}\n\nWith:\n{new}"):
             return no, True
@@ -991,6 +1005,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return "That's off limits: the person's browsers or MCOS AI itself are in there.", True
         if not self.allow(Request("Move this to the trash?", shown(p))):
             return NO, True
+        if not osdep.LINUX:
+            return (f"Moved to the trash: {p}", False) if osdep.trash(p) else ("That didn't work.", True)
         r = subprocess.run(["gio", "trash", p], capture_output=True, text=True, timeout=120)
         return (f"Moved to the trash: {p}", False) if r.returncode == 0 else \
             (f"That didn't work: {r.stderr.strip()}", True)
@@ -1007,11 +1023,12 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 re.search(r"\binstall", m["text"], re.I) for m in self.person() if m["role"] == "user"):
             return ("Nothing was installed: this is the person's own computer. What you need for building goes into the safe computer, "
                     f"with safe_computer: {vm.INSTALL} …"), True
-        if not command.startswith("sudo "):
+        if not command.startswith("sudo ") and not osdep.WINDOWS:
             browsers.sandbox()            # says so if there's none, before the person is asked
-        admin = re.search(r"\b(sudo|pkexec|su|doas|run0)\b", command)
+        # (there's no sandbox on Windows, so there every command is the person's choice)
+        admin = osdep.WINDOWS or re.search(r"\b(sudo|pkexec|su|doas|run0)\b", command)
         # MCOS AI's keys and private chats, or someone's passwords: always the person's choice
-        care = bool(admin or SECRET.search(command) or paths.APP_ID in command)
+        care = bool(admin or SECRET.search(osdep.slashes(command)) or paths.APP_ID in command)
         req = Request("Run this command?", command,
                       "" if care else "Allow this exact command for this chat",
                       None if care else ("command", command), str(a["why"]))
@@ -1035,7 +1052,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if os.path.exists(p):
             if inside(p, own_folder()) or browsers.private(p):
                 return "That folder is off limits.", True
-            if os.path.isfile(p) and (os.access(p, os.X_OK) or p.endswith(".desktop")):
+            if osdep.STARTS_SOMETHING.search(p) if not osdep.LINUX else \
+                    os.path.isfile(p) and (os.access(p, os.X_OK) or p.endswith(".desktop")):
                 return "That's a program. Use run_command to start it.", True
             app, no = browsers.opener(p)
             if no:
@@ -1045,12 +1063,15 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             app, files = find_app(what), []
             if not app:
                 return f"There's no file or installed app called \"{what}\".", True
-            if browsers.is_browser(app):
+            if app in browsers.installed() if not osdep.LINUX else browsers.is_browser(app):
                 return browsers.MINE + browsers.USE_OWN, True
         # exactly the app that was checked, not whatever xdg-open would pick
         argv = ["gio", "launch", app, *files]
         if not self.allow(Request("Open this on your screen?", what)):
             return NO, True
+        if not osdep.LINUX:
+            osdep.open_file(files[0] if files else app)
+            return "Opened."
         subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return "Opened."
@@ -1087,7 +1108,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def _start_safe(self):
         if vm.running() and vm.ready():
             return None
-        if missing := vm.missing_tools():
+        if osdep.LINUX and (missing := vm.missing_tools()):
             command = vm.install_command()
             if not command or not self.allow(Request(
                     "Install what the AI's safe computer needs?", command,
@@ -1102,19 +1123,25 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
                 "Make a safe computer for the AI?", "", note="A virtual machine where MCOS AI can "
                 "build and try things without touching your files. It downloads about 500 MB "
-                "once and takes a few minutes."), free=True):
+                "once and takes a few minutes." + (" It needs the free program QEMU, which gets installed "
+                                                   "too." if vm.missing_tools() else "")), free=True):
             return NO
 
         def progress(text):
             if self.cancelled():
                 raise providers.Cancelled()
             self.status(text)
+        if vm.missing_tools() and vm.installable():
+            vm.install_tools(progress)
         if not vm.kvm():
             self.event("stuck", "This PC doesn't let programs use fast virtual machines (KVM), so the safe "
                        "computer is very slow here. " + (
                            "Your user isn't allowed to: run \"sudo usermod -aG kvm $USER\" once and restart the PC."
                            if os.path.exists("/dev/kvm") else "Turning on virtualization in the PC's "
-                           "start-up settings (BIOS) usually fixes that."))
+                           "start-up settings (BIOS) usually fixes that.") if osdep.LINUX else
+                       "Fast virtual machines are switched off on this computer, so the safe computer is "
+                       "very slow here." + (" Turning on \"Windows Hypervisor Platform\" under \"Turn Windows "
+                                            "features on or off\" usually fixes that." if osdep.WINDOWS else ""))
         specs = hardware.detect(paths.root(), local=True)
         left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
         size = {"memory_mb": int(max(2048, min(4096, left), min(8192, left // 3))),
@@ -1146,12 +1173,12 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 continue
             self.brought.add(name)
             named = [str(v) for m in self.messages for c in m.get("calls") or [] for k, v in c["args"].items() if k in ("path", "folder")]
-            named += [p for m in self.messages if m["role"] == "user" for p in re.findall(r"(?<![\w/.])[~/][^\s\"'`,;:!?]+", m["text"])]
+            named += [p for m in self.messages if m["role"] == "user" for p in re.findall(r"(?<![\w/.])" + osdep.PATH_START + r"[^\s\"'`,;:!?]+", m["text"])]
             for p in named:
-                p = real(p) if p.startswith(("/", "~")) and not p.startswith(vm.WORK) else ""
-                while len(p) > 1 and os.path.basename(p) != name:
+                p = real(p) if osdep.whole(p) and not p.startswith(vm.WORK) else ""
+                while len(p) > 1 and os.path.basename(p) != name and p != os.path.dirname(p):
                     p = os.path.dirname(p)
-                if len(p) > 1 and os.path.isdir(p) and not vm.exists(name):
+                if len(p) > 1 and os.path.basename(p) == name and os.path.isdir(p) and not vm.exists(name):
                     text, bad = got if isinstance(got := self.do_safe_computer_put({"path": p}), tuple) else (got, False)
                     return "" if bad else f"\n({text})"
         return ""
@@ -1181,7 +1208,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return f"{path} isn't in the safe computer, it's on the person's own. Read it with read_file.", True
         if no := self.start_safe():
             return no, True
-        self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
+        self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
         lines = vm.read_file(a["path"]).split("\n")
         out, used, most = [], 0, MAX_TEXT if self.company else self.output
         first = min(len(lines), max(1, int(a.get("line") or 1)))
@@ -1204,21 +1231,21 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def do_safe_write(self, a):
         if no := self.start_safe():
             return no, True
-        brought = self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
+        brought = self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
         out = self.put_safe(a["path"], str(a["content"]), "Saved")
         return out if isinstance(out, tuple) else out + brought
 
     def do_safe_edit(self, a):
         if no := self.start_safe():
             return no, True
-        self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
+        self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
         text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
         return self.put_safe(a["path"], text, "Changed")
 
     def put_safe(self, path, text, done):
         path = str(path).strip()
-        if no := self.team and self.team.claim(self.me, "safe:" + os.path.normpath(
-                os.path.join(vm.WORK, vm.inside(path)))):
+        if no := self.team and self.team.claim(self.me, "safe:" + posixpath.normpath(
+                posixpath.join(vm.WORK, vm.inside(path)))):
             return no, True
         code, why = vm.write_file(path, text)
         if code:
@@ -1252,7 +1279,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p):
+        if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)):
             return "That folder can't be used. Pick another one.", True
         again = p in self.copied and self.copied[p] == files_in(p)      # its own copy, and nobody touched it
         if os.path.exists(p) and not again and not (os.path.isdir(p) and not os.listdir(p)):
@@ -1262,16 +1289,18 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if not again and not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
             return NO, True
         if again:
-            os.rename(p, old := tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p)))
+            aside = tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p))
+            os.rename(p, old := os.path.join(aside, "old"))
         try:
             vm.copy_out(p, str(a.get("path") or "."))
         except BaseException:
             if again:                     # the one from before stays
                 shutil.rmtree(p, ignore_errors=True)
                 os.rename(old, p)
+                shutil.rmtree(aside, ignore_errors=True)
             raise
         if again:
-            shutil.rmtree(old, ignore_errors=True)
+            shutil.rmtree(aside, ignore_errors=True)
         self.copied[p] = files_in(p)
         return f"Copied to {p}" + (" again, with your changes" if again else "")
 
@@ -1512,7 +1541,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
 
     def do_machine_get(self, a):
         p = real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(p) or STARTS.search(p) or browsers.private(p):
+        if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)) or STARTS.search(osdep.slashes(p)) or browsers.private(p):
             return "That folder can't be used. Pick another one.", True
         if os.path.exists(p):
             return "That folder is already there. Pick a new name.", True
@@ -1677,6 +1706,8 @@ def file_text(path, limit=5_000_000):
                          else "that isn't a normal file")
     with open(path, "rb") as f:
         raw = f.read(limit)
+    if raw.startswith(b"%PDF") and not osdep.LINUX:
+        return pdf_text(path)
     if raw.startswith(b"%PDF"):
         if not shutil.which("pdftotext"):
             raise ValueError("reading PDFs needs the program pdftotext (package poppler-utils, "
@@ -1691,6 +1722,18 @@ def file_text(path, limit=5_000_000):
     if b"\0" in raw[:8000]:
         raise ValueError("this isn't a text file")
     return raw.decode("utf-8", "replace")
+
+
+def pdf_text(path):
+    """A PDF's text, read by Qt (the Linux packages use pdftotext, which keeps tables tidier)."""
+    from PyQt6.QtPdf import QPdfDocument
+    doc = QPdfDocument(None)
+    if doc.load(path) != QPdfDocument.Error.None_:
+        raise ValueError("this PDF can't be opened (damaged, or it has a password)")
+    text = "\n\n".join(doc.getAllText(i).text() for i in range(doc.pageCount())).replace("\r\n", "\n")
+    if not text.strip():
+        raise ValueError("this PDF has no text in it (probably scanned pictures)")
+    return text
 
 
 def save_text(path, content):
@@ -1736,6 +1779,29 @@ def admin_command(command, password):
     return None
 
 
+def _run_elsewhere(command, cancelled, timeout, tell, stopped, quiet, status):
+    """run_command for Windows and Mac."""
+    admin = command.startswith("sudo ")
+    if admin:
+        status("Waiting for your yes, in the system's own window")
+    with osdep.output_file() as out, (osdep.admin_shell(command[5:].strip()) if admin else
+                                      contextlib.nullcontext()) as argv:
+        argv = argv or (browsers.sandbox() if osdep.MAC else []) + osdep.shell(command)
+        p = subprocess.Popen(argv, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        # (what an administrator's command does can't be seen, so only the time limit counts for it)
+        reason = jobs.follow(p, out, lambda: None if admin else osdep.used(p.pid), cancelled, tell, timeout,
+                             timeout if admin else quiet)
+        if reason:
+            osdep.end(p.pid)
+            if reason == "cancelled":
+                raise providers.Cancelled()
+            stopped(reason)
+        text = jobs.ends(out)
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
+    return (124, text + jobs.why(reason, timeout, quiet)) if reason else (p.returncode, text)
+
+
 def run_command(command, cancelled=lambda: False, timeout=jobs.LIMIT, guard=None,
                 tell=lambda text: None, stopped=lambda reason: None, quiet=None,
                 status=lambda text: None):
@@ -1743,6 +1809,8 @@ def run_command(command, cancelled=lambda: False, timeout=jobs.LIMIT, guard=None
     (jobs.follow). tell(text) gets the output while it runs. guard: knows the root password if the
     person gave it; else the system asks for it."""
     quiet = quiet or jobs.QUIET
+    if not osdep.LINUX:
+        return _run_elsewhere(command, cancelled, timeout, tell, stopped, quiet, status)
     password = guard.root() if guard and command.startswith("sudo ") else None
     argv = admin_command(command[5:], password) if password else None
     if password and argv is None:
@@ -1809,6 +1877,9 @@ def at_password(pid):
 def find_app(name):
     """The .desktop file of an installed app by its name."""
     want, close = name.lower().strip(), None
+    if not osdep.LINUX:
+        apps = osdep.apps()
+        return apps.get(want) or (want and next((apps[a] for a in sorted(apps, key=len) if want in a), None))
     for folder in browsers.app_dirs():
         for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
             if not f.endswith(".desktop"):

@@ -50,7 +50,7 @@ KEYS = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIV
                   r"AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|xox[abprs]-[\w-]{10,}|hf_\w{20,})", re.S)
 SETTING = re.compile(r"^[ \t]*(?:export[ \t]+)?[\"']?[\w.-]*(?:password|passwd|secret|token|"
                      r"api[_-]?key)[\"']?[ \t]*[=:][ \t]*[\"']?([^\s\"'(){}$<>,;]{6,200})[\"']?"
-                     r"[ \t]*[,;]?[ \t]*$", re.I | re.M)
+                     r"[ \t]*[,;]?[ \t\r]*$", re.I | re.M)
 ROOT = re.compile(r"(?<!\w)(root|sudo|admin\w*|administrator|superuser)(?!\w)", re.I)
 NOT_ONE = {"password", "passwords", "passwort", "geslo", "heslo", "root", "sudo", "admin", "wrong",
            "right", "correct", "incorrect", "not", "the", "same", "too", "short", "long", "weak",

@@ -21,7 +21,7 @@ import tempfile
 import threading
 import urllib.parse
 
-from . import browsers, github, github_view, paths, providers, vm
+from . import browsers, github, github_view, osdep, paths, providers, vm
 
 SITE = "https://github.com/"
 BRANCH = "mcos-ai/"
@@ -30,6 +30,8 @@ Work = collections.namedtuple("Work", "repo mirror branch commit base files chan
 _lock = threading.Lock()
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
         "-c", "protocol.file.allow=always", "-c", "credential.helper=", "-c", "gc.auto=0"]
+if osdep.WINDOWS:             # (Windows' own list of trusted websites, and files exactly as they are in the project)
+    SAFE += ["-c", "http.sslBackend=schannel", "-c", "core.autocrlf=false", "-c", "core.longpaths=true"]
 
 
 def ready():
@@ -94,6 +96,8 @@ def _theirs(folder, *args, cancelled=lambda: False, out=None):
         script = f"cd {vm.WORK} && set -o pipefail && " + " ".join(
             vm._q(a) for a in ("git", "-C", folder, *args)) + f" | head -c {MOST + 1}"
         return _run([*vm.ssh_cmd(), "bash -c " + vm._q(script)], None, cancelled, out)
+    if osdep.WINDOWS:                 # (there's no sandbox to run git of a stranger's project in)
+        raise ValueError("on Windows, only work in the safe computer can be sent to GitHub. Copy the project there with github_clone")
     return _run([*browsers.sandbox(), "git", "-C", folder, *args], _env(False), cancelled, out)
 
 
@@ -148,6 +152,10 @@ def clone(repo, folder, status=lambda t: None, cancelled=lambda: False, number=N
             if isinstance(folder, Safe):
                 status("Copying it into the safe computer…")
                 vm.copy_in(to, skip=())
+                if osdep.WINDOWS:     # (which can't tell programs, links and capital letters apart)
+                    for key, value in (("filemode", "true"), ("symlinks", "true"), ("ignorecase", "false")):
+                        _theirs(folder, "config", "core." + key, value)
+                    _theirs(folder, "reset", "-q", "--hard")
         except BaseException:
             if not isinstance(folder, Safe):
                 shutil.rmtree(folder, ignore_errors=True)       # (it didn't exist before)
@@ -189,6 +197,8 @@ def _about(folder):
 def origin(folder):
     """Which repository a folder is a copy of."""
     try:
+        if osdep.WINDOWS and not isinstance(folder, Safe):      # (only this one file is read, nothing in it is used)
+            return name(_git("config", "--file", os.path.join(folder, ".git", "config"), "--get", "remote.origin.url").strip())
         return name(_theirs(folder, "config", "--get", "remote.origin.url").strip())
     except ValueError as e:
         raise ValueError(f"{folder} isn't a copy of a GitHub project. Make one with github_clone, and change the files in "
@@ -248,17 +258,19 @@ def prepare(folder, branch="", status=lambda t: None, cancelled=lambda: False, n
     ref = f"refs/mcos/{slug or f'pull-{int(number)}'}"
     with _lock:
         mirror = _mirror(repo, status, cancelled, number)
-        with tempfile.NamedTemporaryFile(suffix=".bundle") as f:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = os.path.join(tmp, "new.bundle")
             try:
-                _theirs(folder, "bundle", "create", "-q", "-", "HEAD", "--not", "--remotes=origin",
-                        cancelled=cancelled, out=f)
+                with open(bundle, "wb") as f:
+                    _theirs(folder, "bundle", "create", "-q", "-", "HEAD", "--not", "--remotes=origin",
+                            cancelled=cancelled, out=f)
             except ValueError as e:
                 if "empty bundle" in str(e):
                     raise ValueError("there are no new commits in that folder") from e
                 raise
-            if os.path.getsize(f.name) > MOST:
+            if os.path.getsize(bundle) > MOST:
                 raise ValueError("these commits are too big for GitHub")
-            _git("-C", mirror, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", f.name,
+            _git("-C", mirror, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", bundle,
                  f"+HEAD:{ref}", cancelled=cancelled)
         if _git("-C", mirror, "rev-parse", ref).strip() != commit:
             raise ValueError("the commits changed meanwhile. Try again")

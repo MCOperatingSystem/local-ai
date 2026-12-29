@@ -19,7 +19,7 @@ KINDS = {"app": "App", "diagram": "Diagram", "document": "Document", "code": "Co
 def ago(when):
     days = (time.time() - when) / 86400
     return "today" if days < 1 else "yesterday" if days < 2 else f"{days:.0f} days ago" if days < 30 else \
-        time.strftime("%-d %B %Y", time.localtime(when))
+        time.strftime("%d %B %Y", time.localtime(when)).lstrip("0")
 
 
 def sure(owner, question):

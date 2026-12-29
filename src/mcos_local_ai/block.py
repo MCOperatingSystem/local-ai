@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 
-from . import config, ollama, paths, vm
+from . import config, ollama, osdep, paths, vm
 
 HELPER = os.path.join(paths.LIB, "mcos-local-ai-block")
 
@@ -41,6 +41,8 @@ def uninstall(delete_data=True):
         vm.stop()
     except Exception:  # noqa: BLE001 — never stop the uninstall over this
         pass
+    if not osdep.LINUX:
+        return _uninstall_elsewhere(delete_data)
     subprocess.run(["systemctl", "--user", "stop", "mcos-local-ai-bridge.service"],
                    capture_output=True)
     own = os.path.join(ollama.own_dir(), "bin", "ollama")
@@ -51,6 +53,24 @@ def uninstall(delete_data=True):
     r = subprocess.run(["pkexec", HELPER], capture_output=True, text=True)
     if r.returncode in (126, 127) and not blocked():
         return False, "Uninstalling was cancelled."
+    if delete_data:
+        shutil.rmtree(paths.root(), ignore_errors=True)
+    return True, "Local AI has been uninstalled and can't be installed on this computer again."
+
+
+def _uninstall_elsewhere(delete_data):
+    """The same on Windows and Mac, where the app is the person's own and needs no password."""
+    import psutil
+    own = ollama.binary()
+    for p in psutil.process_iter(["exe"]):
+        # Ollama, and the games' bridge (this program too, but not the window that's open)
+        if p.info["exe"] and p.pid != os.getpid() and p.info["exe"] in (own, os.path.realpath(osdep.program()[0])):
+            osdep.end(p.pid)
+    if not osdep.remove_app():
+        return False, "MCOS AI isn't installed as an app here, so there's nothing to remove."
+    os.makedirs(paths.BLOCK_DIR, exist_ok=True)
+    with open(paths.block_marker(), "w") as f:
+        f.write("AI art was asked for\n")
     if delete_data:
         shutil.rmtree(paths.root(), ignore_errors=True)
     return True, "Local AI has been uninstalled and can't be installed on this computer again."

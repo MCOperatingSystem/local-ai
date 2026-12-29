@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -24,7 +25,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from . import connections, paths
+from . import connections, osdep, paths
 
 NEW, OLD = "2026-07-28", "2025-11-25"
 META = "io.modelcontextprotocol/"
@@ -116,7 +117,7 @@ def understood(text):
     if re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", text) and "." in text.split("/")[0]:
         return [{"name": _host("https://" + text), "url": _address("https://" + text)}]
     try:
-        words = shlex.split(text)
+        words = shlex.split(text) if not osdep.WINDOWS else [w.strip("\"'") for w in shlex.split(text, posix=False)]
     except ValueError as e:
         raise ValueError("A quotation mark is missing in this command.") from e
     if not words:
@@ -230,8 +231,10 @@ class Program(Session):
 
     def start(self):
         env = {**os.environ, **(self.c.get("env") or {})}
+        first, *rest = self.c["command"]
         try:
-            self.p = subprocess.Popen(self.c["command"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            # (Windows finds "npx" only by its whole name, npx.cmd)
+            self.p = subprocess.Popen([osdep.WINDOWS and shutil.which(first) or first, *rest], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, env=env, cwd=os.path.expanduser("~"),
                                       start_new_session=True)
         except OSError as e:

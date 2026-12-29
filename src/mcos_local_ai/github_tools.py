@@ -6,7 +6,7 @@ that can't be taken back. Whatever is sent is looked through for passwords and k
 import os
 import re
 
-from . import browsers, coding, github, github_view, github_watch, guard, providers, pull_requests, vm
+from . import browsers, coding, github, github_view, github_watch, guard, osdep, providers, pull_requests, vm
 
 
 def _tool(name, description, required=(), /, **props):
@@ -196,14 +196,14 @@ class GitHubTools:
             path = next((x for x in (path.split("/")[1] + (f"-{number}" if number else ""), path.split("/")[1])
                          if vm.exists(x)), path)       # (the project's name instead of its folder)
         inside = vm.inside(path)
-        if self.safe and (inside.startswith(vm.WORK) or not path.startswith(("/", "~")) and vm.running() and vm.exists(path)):
+        if self.safe and (inside.startswith(vm.WORK) or not osdep.whole(path) and vm.running() and vm.exists(path)):
             if no := self.start_safe():
                 raise ValueError(no)
             return pull_requests.Safe(inside)
         p = real(path)
         if self.safe and not os.path.isdir(p) and vm.running() and vm.exists(os.path.basename(p)):
             return pull_requests.Safe(f"{vm.WORK}/{os.path.basename(p)}")        # (it mixed up the two computers)
-        if own_folder() == p or p.startswith(own_folder() + "/") or browsers.private(p):
+        if own_folder() == p or p.startswith(own_folder() + os.sep) or browsers.private(p):
             raise ValueError("that folder is off limits")
         if not os.path.isdir(p):
             raise ValueError(f"there's no folder {path}. First copy the project with github_clone, change the files in that "
@@ -235,7 +235,7 @@ class GitHubTools:
         what = repo + (f", pull request {number}," if number else "")
         folder = str(a.get("folder") or "").strip()
         # (only a name, without a place: small AIs mean the safe computer)
-        if self.safe and (not folder or not folder.startswith(("/", "~")) or vm.inside(folder).startswith(vm.WORK)):
+        if self.safe and (not folder or not osdep.whole(folder) or vm.inside(folder).startswith(vm.WORK)):
             if no := self.start_safe():
                 return no, True
             short = os.path.basename(folder.rstrip("/")) if folder and vm.inside(folder).rstrip("/") != vm.WORK else \
@@ -251,7 +251,7 @@ class GitHubTools:
             if not folder:
                 return "Say where to put it: a folder that doesn't exist yet, e.g. ~/Projects/name.", True
             to = real(folder)
-            if inside(to, own_folder()) or SECRET.search(to) or STARTS.search(to) or browsers.private(to):
+            if inside(to, own_folder()) or SECRET.search(osdep.slashes(to)) or STARTS.search(osdep.slashes(to)) or browsers.private(to):
                 return "That folder can't be used. Pick another one.", True
             if os.path.exists(to):
                 return "That folder is already there. Pick a new name.", True
@@ -277,6 +277,10 @@ class GitHubTools:
         beside = pull_requests.Safe(f"{vm.WORK}/{os.path.basename(folder)}")
         while True:
             safe = isinstance(folder, pull_requests.Safe)
+            # (Windows has no sandbox, so there only the safe computer's copies can be sent)
+            if osdep.WINDOWS and not safe and self.safe and vm.running() and vm.exists(beside):
+                folder = beside
+                continue
             self.on_repository(folder) if safe else pull_requests.origin(folder)
             new = pull_requests.commit_all(folder, title, new=safe)
             left = f" These new files aren't in it, because {'a build made them' if safe else 'they were not added with git add'}: {', '.join(new)}" if new else ""

@@ -17,13 +17,12 @@ import platform
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 import threading
 import urllib.request
 import zipfile
 
-from . import config, paths
+from . import config, osdep, paths
 
 VERSION = "1.13.6"
 FILES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
@@ -52,6 +51,8 @@ def root():
 
 
 def language():
+    if not osdep.LINUX:
+        return (osdep.language() or "en").replace("-", "_").split("_")[0].lower()
     return (locale.getlocale()[0] or os.environ.get("LANG") or "en").replace("-", "_").split("_")[0].lower()
 
 
@@ -91,8 +92,9 @@ def _library():
                                  headers={"User-Agent": "mcos-local-ai"})
     with urllib.request.urlopen(req, timeout=30) as r:
         rows = json.load(r)["urls"]
-    hit = next((u for u in rows if "manylinux" in u["filename"] and u["filename"].endswith(
-        platform.machine() + ".whl")), None)
+    system, chip = "manylinux" if osdep.LINUX else "macosx" if osdep.MAC else "win", platform.machine()
+    hit = next((u for u in rows if "-none-" + system in u["filename"] and u["filename"].endswith(
+        (chip.lower() if osdep.WINDOWS else chip) + ".whl")), None)
     if hit is None:
         raise VoiceError("Talking isn't available for this computer's processor yet.")
     return hit["url"], hit["digests"]["sha256"]
@@ -153,7 +155,7 @@ def _ask(**d):
     global _worker
     with _lock:
         if _worker is None or _worker.poll() is not None:
-            _worker = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), "voice_worker.py"), root(), LIB],
+            _worker = subprocess.Popen([*osdep.module("voice_worker"), root(), LIB],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                        start_new_session=True)
         try:
@@ -227,6 +229,8 @@ def sentences(text, most=280):
 # --- microphone and speakers -------------------------------------------------------------------------------
 
 def _recorder():
+    if not osdep.LINUX:
+        return [*osdep.module("sound"), "record", str(RATE)]
     for argv in (["parec", "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1", "--latency-msec=60",
                   "--client-name=MCOS AI"],
                  ["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", str(RATE), "-c", "1"]):
@@ -237,6 +241,8 @@ def _recorder():
 
 
 def _player(rate):
+    if not osdep.LINUX:
+        return [*osdep.module("sound"), "play", str(rate)]
     for argv in (["paplay", "--raw", "--format=s16le", f"--rate={rate}", "--channels=1", "--client-name=MCOS AI"],
                  ["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", str(rate), "-c", "1"]):
         if shutil.which(argv[0]):

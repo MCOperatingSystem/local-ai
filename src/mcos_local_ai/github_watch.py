@@ -7,13 +7,12 @@ It only finds out what there is to do. schedule.py runs it like a scheduled task
 nobody is there to say yes, so nothing gets merged. Comments by strangers don't start anything."""
 
 import datetime
-import fcntl
 import json
 import os
 import threading
 import time
 
-from . import config, connections, github, github_view, paths
+from . import config, connections, github, github_view, osdep, paths
 
 LABEL = "mcos-ai"
 ROUNDS = 5                    # so often in a row without a word from a person, then it's theirs again
@@ -39,12 +38,12 @@ def _change(fn):
     """(The window and the background service both do this: the lock file keeps them apart.)"""
     os.makedirs(paths.root(), exist_ok=True)
     with _lock, open(_file() + ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        d = _load()
-        d.setdefault("pulls", {})
-        out = fn(d)
-        connections.write_private(_file(), d)
-        return out
+        with osdep.locked(lock):
+            d = _load()
+            d.setdefault("pulls", {})
+            out = fn(d)
+            connections.write_private(_file(), d)
+            return out
 
 
 def _key(repo, number):

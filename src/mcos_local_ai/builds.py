@@ -20,7 +20,7 @@ import textwrap
 import threading
 import time
 
-from . import coding, github, github_view, machines, packer, pull_requests, vm
+from . import coding, github, github_view, machines, packer, paths, pull_requests, vm
 
 BY = "MCOS AI"
 TARGETS = ("linux", "windows", "android", "web", "linux-arm64", "device", "mac", "ios")
@@ -258,7 +258,7 @@ def with_workflow(work, command, targets=()):
     makes packages for these systems."""
     new = {".github/workflows/mcos-ai-build.yml": packing(work.branch, targets) if targets else workflow(work.branch, command)}
     if targets:
-        with open(packer.__file__, encoding="utf-8") as f:
+        with open(paths.bundled("packer.py") or packer.__file__, encoding="utf-8") as f:
             new[PACKER] = f.read()
         if command:
             new[COMMANDS] = command + "\n"
@@ -331,7 +331,7 @@ class BuildTools:
         if not safe:
             if not os.path.exists(folder):
                 return "There's no such folder.", True
-            if folder in (os.path.expanduser("~"), "/"):
+            if folder in (os.path.expanduser("~"), os.path.abspath("/")):
                 return "That's not one project. Say its own folder.", True
             if no := self.may_read(folder, is_folder=os.path.isdir(folder)):
                 return no, True
@@ -339,7 +339,7 @@ class BuildTools:
             here = str(folder)
             if safe:
                 self.status("Copying the project out of the safe computer…")
-                here = os.path.join(tmp, os.path.basename(folder.rstrip("/")) or "project")
+                here = os.path.join(tmp, os.path.basename(folder.rstrip("/\\")) or "project")
                 copy_out(folder, here)
             one = link()
             info = look(one, here, target) if one else {}
@@ -374,7 +374,7 @@ class BuildTools:
             return f"{text} But it made no files. Is that the right command?", True
         if not safe:
             return f"{text} The files are in {out}:\n{listed}"
-        name = f"{os.path.basename(folder.rstrip('/'))}-{target or 'build'}"
+        name = f"{os.path.basename(folder.rstrip('/' + os.sep))}-{target or 'build'}"
         with tempfile.TemporaryDirectory() as tmp:
             to = os.path.join(tmp, name)
             shutil.copytree(out, to, symlinks=True)
@@ -389,7 +389,7 @@ class BuildTools:
         if one and not command:
             if isinstance(folder, pull_requests.Safe):
                 with tempfile.TemporaryDirectory(prefix="mcos-build-") as tmp:
-                    here = os.path.join(tmp, os.path.basename(folder.rstrip("/")) or "project")
+                    here = os.path.join(tmp, os.path.basename(folder.rstrip("/\\")) or "project")
                     copy_out(folder, here)
                     info = look(one, here, "")
             else:
@@ -418,7 +418,7 @@ class BuildTools:
         """Finished packages from GitHub's computers."""
         from .assistant import NO, Request
         safe = isinstance(folder, pull_requests.Safe)
-        name = os.path.basename(str(folder).rstrip("/"))
+        name = os.path.basename(str(folder).rstrip("/\\"))
         try:
             if safe:
                 self.on_repository(folder)

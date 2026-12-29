@@ -258,7 +258,7 @@ class Extras:
         before = "\n".join(f"{'Person' if m['role'] == 'user' else 'AI'}: {m['text'][:600]}" for m in self.messages[-7:-1]
                            if m["role"] != "tool" and (m.get("text") or "").strip())
         work = research.Research(question, before, self.tell_ai, self.status, self.cancelled,
-                                 f"{datetime.date.today():%-d %B %Y}")
+                                 f"{datetime.date.today().day} {datetime.date.today():%B %Y}")
         work.saw = lambda **page: self.log(what="page", **page)
         report, count = work.run()
         title = re.match(r"\s*#\s+(.+)", report)

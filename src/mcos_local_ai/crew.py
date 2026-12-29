@@ -24,7 +24,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import assistant, catalog, coding, connections, fit, hardware, localai, ollama, overseers, paths, providers, ratings, remote
+from . import assistant, catalog, coding, connections, fit, hardware, localai, ollama, osdep, overseers, paths, providers, ratings, remote
 from . import strengths, team, vm
 
 MOST = 500                    # agents in one answer
@@ -36,7 +36,7 @@ MANAGES = ("write_file", "edit_file", "safe_write", "safe_edit", "make_document"
 CLOSE = 15                    # an AI on another computer may be this much worse than the best one
 
 # a file or folder that somebody writes about: ~/game, "/home/me/My game"
-PLACE = re.compile(r"""(["'`“])((?:~|/)[^"'`”\n]+)["'`”]|(?<![\w/:.~<])((?:~/|/[\w.])[^\s"'`”,;:!?()<>]*)""")
+PLACE = re.compile(rf"""(["'`“])({osdep.PATH_START}[^"'`”\n]+)["'`”]|(?<![\w/:.~<])((?:~/|/[\w.]{r"|~\\|[A-Za-z]:[\\/]" if osdep.WINDOWS else ""})[^\s"'`”,;:!?()<>]*)""")
 
 NUMBERS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
            "ten": 10, "twenty": 20, "fifty": 50, "hundred": 100}
@@ -139,6 +139,8 @@ STOP = assistant._tool("agents_stop", "Stop agents that are working. Only when t
 
 def free_memory():
     """Bytes of memory that are free now, or could be."""
+    if not osdep.LINUX:
+        return osdep.memory()[1]
     with open("/proc/meminfo") as f:
         return next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable"))
 
@@ -368,8 +370,8 @@ class Crew(team.Team):
 
         def fix(m):
             p = (m[2] or m[3]).rstrip(". ")
-            whole = p.rstrip("/")
-            return m[0].replace(p, want, 1) if whole.count("/") > 0 and want.startswith(whole + "/") else m[0]
+            whole = osdep.slashes(p).rstrip("/")
+            return m[0].replace(p, want, 1) if whole.count("/") > 0 and osdep.slashes(want).startswith(whole + "/") else m[0]
         return PLACE.sub(fix, task)
 
     def named(self, ai):
@@ -554,6 +556,8 @@ class Crew(team.Team):
         with self.changed:
             if self.closed or not self.working:
                 return False
+            if m.get("taken"):
+                return True           # (it's being answered; the window just hasn't heard so yet)
             self.said.append(m)
             self.changed.notify_all()
             return True

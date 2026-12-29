@@ -4,10 +4,13 @@ it's Debian, because Arch Linux has no ready-made ARM system.
 
 The AI gets full (root) access inside it and nothing outside it: no shared folders, and its
 network goes through passt with --no-map-gw, so it can reach the internet (to install
-things) but not this computer's own services. Without passt it gets no network at all.
+things) but not this computer's own services. Without passt it gets no network at all; on
+Windows and Mac, which don't have passt, vm_network.py brings it the internet.
 Files only come out when the person presses "Copy the AI's files here".
 """
 
+import contextlib
+import fnmatch
 import hashlib
 import os
 import platform
@@ -16,12 +19,12 @@ import shutil
 import signal
 import socket
 import subprocess
-import sys
-import tempfile
+import tarfile
+import threading
 import time
 import urllib.request
 
-from . import jobs, paths
+from . import jobs, osdep, paths, vm_network
 
 ARM = platform.machine().lower() in ("aarch64", "arm64")
 if ARM:
@@ -73,8 +76,8 @@ PACKAGES = {
 
 
 def possible():
-    """Whether this computer can have one: what's missing can be installed (install_command)."""
-    return sys.platform == "linux" and (not missing_tools() or install_command() is not None)
+    """Whether this computer can have one: what's missing can be installed (install_command, install_tools)."""
+    return not missing_tools() or (install_command() is not None if osdep.LINUX else installable())
 
 
 def install_command():
@@ -83,6 +86,9 @@ def install_command():
 
 def missing_tools():
     """Programs the AI's computer needs that aren't installed (package names)."""
+    if not osdep.LINUX:
+        missing = [t for t in (QEMU, "qemu-img", "ssh", "ssh-keygen") if not osdep.tool(t)]
+        return missing or ([] if not ARM or arm_firmware() else ["edk2-aarch64"])
     need = {QEMU: QEMU if ARM else "qemu", "qemu-img": "qemu-img", "ssh": "openssh",
             "ssh-keygen": "openssh", "xorriso": "xorriso"}
     missing = {pkg for exe, pkg in need.items() if not shutil.which(exe)}
@@ -91,11 +97,27 @@ def missing_tools():
     return sorted(missing)
 
 
+def installable():
+    """Whether MCOS AI can get what's missing by itself (install_tools)."""
+    return not osdep.LINUX and bool(osdep.qemu_installer()) and bool(osdep.tool("ssh"))
+
+
+def install_tools(progress=lambda s: None):
+    progress("Installing QEMU, which runs the AI's computer…")
+    if why := osdep.install_qemu():
+        raise VmError("QEMU couldn't be installed: " + why)
+
+
 def arm_firmware():
+    if not osdep.LINUX:
+        return osdep.arm_firmware()
     return next((f for f in ARM_FIRMWARE if os.path.exists(f)), None)
 
 
 def kvm():
+    """Whether the AI's computer runs at full speed (Linux calls that KVM)."""
+    if not osdep.LINUX:
+        return osdep.fast_machines(osdep.tool(QEMU))
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
@@ -141,6 +163,8 @@ def download_image(progress=lambda s: None):
     return base
 
 
+# (time-wait-sync: without a network of its own it would wait for a time server forever, and the
+# last part of the first start, runcmd, waits for that)
 USER_DATA = """#cloud-config
 hostname: ai-computer
 users:
@@ -156,6 +180,7 @@ bootcmd:
   - mkdir -p /etc/systemd/resolved.conf.d
   - printf '[Resolve]\\nFallbackDNS={dns}\\n' > /etc/systemd/resolved.conf.d/local-ai.conf
   - systemctl try-restart systemd-resolved || true
+  - systemctl mask --now --no-block systemd-time-wait-sync.service || true
 runcmd:
   - [mkdir, -p, {work}]
   - [chown, "{user}:{user}", {work}]
@@ -172,19 +197,24 @@ def create(progress=lambda s: None):
     progress("Setting up the AI's computer…")
     key = d("key")
     if not os.path.exists(key):
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "local-ai",
+        subprocess.run([osdep.tool("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "local-ai",
                         "-f", key], check=True)
     seed = d("seed")
     os.makedirs(seed, exist_ok=True)
     with open(key + ".pub") as f:
         pub = f.read().strip()
-    with open(os.path.join(seed, "user-data"), "w") as f:
+    with open(os.path.join(seed, "user-data"), "w", newline="\n") as f:
         f.write(USER_DATA.format(user=USER, key=pub, work=WORK, dns=DNS))
-    with open(os.path.join(seed, "meta-data"), "w") as f:
+        if not osdep.LINUX:
+            f.write(vm_network.SETUP)
+    with open(os.path.join(seed, "meta-data"), "w", newline="\n") as f:
         f.write("instance-id: local-ai-1\nlocal-hostname: ai-computer\n")
-    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-o", d("seed.iso"), "-V", "cidata",
-                    "-J", "-R", seed], check=True, capture_output=True)
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base,
+    if osdep.LINUX:
+        subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-o", d("seed.iso"), "-V", "cidata",
+                        "-J", "-R", seed], check=True, capture_output=True)
+    else:
+        osdep.seed_disc(seed, d("seed.iso"))
+    subprocess.run([osdep.tool("qemu-img"), "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base,
                     d("disk.qcow2.new"), DISK_SIZE], check=True)
     os.replace(d("disk.qcow2.new"), d("disk.qcow2"))
 
@@ -212,6 +242,8 @@ def _pid(name):
     try:
         with open(d(name)) as f:
             pid = int(f.read().strip())
+        if not osdep.LINUX:
+            return pid if name.split(".")[0] in osdep.command_line(pid) else None
         os.kill(pid, 0)
         # after a restart of this computer the number may belong to another program
         with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -233,12 +265,18 @@ def port():
 
 
 def network_mode():
-    return "internet" if shutil.which("passt") else "none"
+    return "internet" if not osdep.LINUX or shutil.which("passt") else "none"
+
+
+def _screen_link():
+    """Whether the running one has a control link (older versions started it without). On Windows and
+    Mac that's a port, because Windows' Python has no such files and a Mac's name gets too long."""
+    return os.path.exists(d("qmp.socket" if osdep.LINUX else "qmp-port"))
 
 
 def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     if running() and ready():
-        if os.path.exists(d("qmp.socket")):
+        if _screen_link():
             return
         stop()      # started by an older version without a screen link: restart once
     elif running():
@@ -253,7 +291,7 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
     p = _free_port()
     with open(d("ssh-port"), "w") as f:
         f.write(str(p))
-    if network_mode() == "internet":
+    if osdep.LINUX and network_mode() == "internet":
         sock = d("passt.socket")
         if os.path.exists(sock):
             os.remove(sock)
@@ -273,7 +311,10 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
         net = ["-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{p}-:22"]
     if os.path.exists(d("qmp.socket")):
         os.remove(d("qmp.socket"))
-    accel = ["-enable-kvm", "-cpu", "host"] if kvm() else ["-accel", "tcg"]
+    fast = ["-enable-kvm"] if osdep.LINUX else ["-accel", "hvf"] if osdep.MAC else \
+        ["-accel", "whpx,kernel-irqchip=off", "-accel", "tcg"]
+    fast += ["-cpu", "host"] if not osdep.WINDOWS else []
+    accel = fast if kvm() else ["-accel", "tcg"]
     if ARM:
         accel = ["-machine", "virt,gic-version=max", "-bios", arm_firmware() or "", *accel]
         if not kvm():
@@ -282,8 +323,14 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
         screen = ["-device", "virtio-gpu-pci", "-device", "qemu-xhci", "-device", "usb-kbd"]
     else:
         screen = ["-vga", "std", "-device", "qemu-xhci"]
-    cmd = [QEMU, *accel, "-m", str(memory_mb), "-smp", str(cpus),
-           "-name", "Local AI computer", "-display", "none", "-daemonize",
+    link, back = f"unix:{d('qmp.socket')}", ["-daemonize"]
+    if not osdep.LINUX:
+        q, back = _free_port(), []
+        link = f"tcp:127.0.0.1:{q}"
+        with open(d("qmp-port"), "w") as f:
+            f.write(str(q))
+    cmd = [QEMU if osdep.LINUX else osdep.tool(QEMU), *accel, "-m", str(memory_mb), "-smp", str(cpus),
+           "-name", "Local AI computer", "-display", "none", *back,
            "-pidfile", d("qemu.pid"), "-serial", f"file:{d('console.log')}",
            "-drive", f"file={d('disk.qcow2')},if=virtio,format=qcow2",
            "-drive", f"file={d('seed.iso')},if=virtio,format=raw,media=cdrom,readonly=on",
@@ -291,11 +338,32 @@ def start(memory_mb=4096, cpus=2, progress=lambda s: None):
            "-device", "virtio-rng-pci",
            # its screen and a mouse that goes exactly where it's told (for "use a computer")
            *screen, "-device", "usb-tablet",
-           "-qmp", f"unix:{d('qmp.socket')},server=on,wait=off"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode:
-        raise VmError("The AI's computer didn't start: " + (r.stderr.strip() or "unknown"))
+           "-qmp", f"{link},server=on,wait=off"]
+    why = _launch(cmd)
+    if why is not None:
+        raise VmError("The AI's computer didn't start: " + (why.strip() or "unknown"))
     wait_ready(600 if kvm() else 1200, progress)
+
+
+def _launch(cmd):
+    """Starts QEMU in the background. None when it runs, else what it says is wrong."""
+    if osdep.LINUX:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return r.stderr if r.returncode else None
+    # (elsewhere it can't go into the background by itself)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(d("qemu.pid"))
+    with open(d("qemu.log"), "wb") as log:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    for _ in range(150):
+        if p.poll() is not None or os.path.exists(d("qemu.pid")):
+            break
+        time.sleep(0.1)
+    time.sleep(1)
+    if p.poll() is None:
+        return None
+    with open(d("qemu.log"), errors="replace") as f:
+        return f.read()[-1000:]
 
 
 def login_time():
@@ -305,8 +373,8 @@ def login_time():
 
 def ssh_cmd(*extra):
     # (-F: the person's own settings for ssh aren't meant for this one)
-    return ["ssh", "-F", "/dev/null", "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
-            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+    return ["ssh" if osdep.LINUX else osdep.tool("ssh"), "-F", os.devnull, "-i", d("key"), "-p", str(port()),
+            "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={os.devnull}", "-o", "LogLevel=ERROR",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
             "-o", f"ConnectTimeout={login_time()}", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
 
@@ -327,6 +395,8 @@ def wait_ready(timeout, progress=lambda s: None):
         if not running():
             raise VmHangs("The AI's computer stopped while starting. See " + d("console.log"))
         if ready():
+            if not osdep.LINUX:
+                vm_network.ensure(ssh_cmd)
             return
         progress(f"Starting the AI's computer… ({int(time.time() - t0)} s)")
         time.sleep(3)
@@ -388,12 +458,14 @@ def run(command, timeout=300, quiet=None, cancelled=lambda: False, tell=lambda t
     tell(text) gets the output while it runs. quiet: seconds without any sign of life after which
     it's ended. stopped(reason): it was ended, see jobs.follow."""
     script = JOB.format(work=WORK, command=_q(command))
+    if not osdep.LINUX:
+        vm_network.ensure(ssh_cmd)
     quiet = quiet or timeout + 1
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with osdep.output_file() as out, osdep.output_file() as err:
         p = subprocess.Popen(ssh_cmd() + [script], stdout=out, stderr=err, stdin=subprocess.DEVNULL)
 
         def first():
-            m = re.search(rb"mcos-job (\d+)", os.pread(err.fileno(), 65536, 0))
+            m = re.search(rb"mcos-job (\d+)", osdep.pread(err, 65536, 0))
             return int(m[1]) if m else None
         reason = jobs.follow(p, out, lambda: _used(first()), cancelled, tell, timeout, quiet)
         if reason:
@@ -478,6 +550,8 @@ MADE = ("node_modules", "__pycache__", ".gradle", ".venv", "venv")
 
 def copy_in(path, skip=MADE, into="."):
     """Copies a file or folder of this computer into the work folder (or a folder in it), without what a build makes again."""
+    if not osdep.LINUX:
+        return _copy_in(path, skip, f"tar -C {_q(f'{WORK}/{into}')} -xf - --no-same-owner")
     ssh = " ".join(_q(a) for a in ssh_cmd())
     r = subprocess.run(["bash", "-c", "set -o pipefail; tar " + " ".join(f"--exclude={s}" for s in skip)
                         + f" -C {_q(os.path.dirname(path))} -cf - -- {_q(os.path.basename(path))} | "
@@ -487,12 +561,42 @@ def copy_in(path, skip=MADE, into="."):
         raise VmError("Copying failed: " + r.stderr.strip()[-500:])
 
 
+def _copy_in(path, skip, command):
+    """(Windows and Mac: a tar program can't be counted on there.)"""
+    def one(m):
+        if any(fnmatch.fnmatchcase(part, s) for part in m.name.split("/")[1:] or [m.name] for s in skip):
+            return None
+        m.uid = m.gid = 1000
+        m.uname = m.gname = ""
+        if osdep.WINDOWS and m.isfile():
+            m.mode = 0o755               # Windows doesn't know which files are programs
+        return m
+    with subprocess.Popen(ssh_cmd() + [command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE) as p:
+        ends = threading.Timer(1800, p.kill)
+        ends.start()
+        why = None
+        try:
+            with tarfile.open(fileobj=p.stdin, mode="w|", format=tarfile.GNU_FORMAT) as t:
+                t.add(path, os.path.basename(path), filter=one)
+            p.stdin.close()
+        except (tarfile.TarError, OSError) as e:
+            why = e
+            with contextlib.suppress(OSError):
+                p.stdin.close()
+        said = p.stderr.read().decode("utf-8", "replace").strip()
+        code = p.wait()
+        ends.cancel()
+    if code or why:
+        raise VmError("Copying failed: " + (said[-500:] or str(why or code)))
+
+
 def write_file(path, content):
     path = inside(path)
     r = subprocess.run(ssh_cmd() + [f"cd {WORK} && mkdir -p \"$(dirname -- {_q(path)})\" && "
                                     f"cat > {_q(path)}"],
-                       input=content, capture_output=True, text=True, timeout=55 + login_time())
-    return r.returncode, r.stderr
+                       input=content.encode(), capture_output=True, timeout=55 + login_time())
+    return r.returncode, r.stderr.decode("utf-8", "replace")
 
 
 def _q(s):
@@ -511,12 +615,27 @@ def copy_out(dest, path=".", skip=()):
     else:
         source, what = WORK, "."
     os.makedirs(dest, exist_ok=True)
+    pack = f"cd {WORK} && tar {' '.join('--exclude=' + _q(s) for s in skip)} -C {_q(source)} -cf - -- {_q(what)}"
+    if not osdep.LINUX:
+        return _copy_out(dest, pack)
     ssh = " ".join(_q(a) for a in ssh_cmd()[:-1])
-    r = subprocess.run(["bash", "-c", f"set -o pipefail; {ssh} {USER}@127.0.0.1 {_q(f'cd {WORK} && tar {' '.join('--exclude=' + _q(s) for s in skip)} -C {_q(source)} -cf - -- {_q(what)}')} | "
+    r = subprocess.run(["bash", "-c", f"set -o pipefail; {ssh} {USER}@127.0.0.1 {_q(pack)} | "
                         f"tar -C {_q(dest)} -xf - --no-same-owner"],
                        capture_output=True, text=True, timeout=600)
     if r.returncode:
         raise VmError("Copying failed: " + r.stderr.strip())
+
+
+def _copy_out(dest, pack):
+    with subprocess.Popen(ssh_cmd() + [pack], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        try:
+            with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+                t.extractall(dest, filter="data")
+        except (tarfile.TarError, OSError) as e:
+            p.kill()
+            raise VmError(f"Copying failed: {e}") from e
+        p.stdout.read()
 
 
 def terminal_command():
@@ -531,6 +650,8 @@ def terminal_command():
 
 
 def stop():
+    if not osdep.LINUX:
+        vm_network.stop()
     if port() and running():
         try:
             subprocess.run(ssh_cmd() + ["sudo poweroff"], capture_output=True, timeout=15 + login_time())
@@ -542,7 +663,9 @@ def stop():
             time.sleep(0.5)
     for name in ("qemu.pid", "passt.pid"):
         pid = _pid(name)
-        if pid:
+        if pid and not osdep.LINUX:
+            osdep.kill(pid)
+        elif pid:
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:

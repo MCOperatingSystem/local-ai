@@ -6,7 +6,7 @@ folder, another profile (cookies, history), and a look that shows whose window i
 own_browser.py drives it. That works over a port on this computer which takes one visitor at a time,
 and MCOS AI is always that one, so no other program or command can use the AI's browser."""
 
-import fcntl
+import contextlib
 import hashlib
 import json
 import lzma
@@ -22,6 +22,9 @@ import urllib.error
 import urllib.request
 
 from . import paths
+
+with contextlib.suppress(ImportError):      # (Windows has none, and no MC-Browser yet)
+    import fcntl
 
 NAME = "MC-Browser"
 LATEST = "https://api.github.com/repos/Kinggregv2/MC-Browser/releases/latest"

@@ -4,3 +4,7 @@ android/.gradle/
 android/.kotlin/
 build/
 local.properties
+
+/data/version
+/dist/
+/build-win/
