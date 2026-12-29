@@ -46,8 +46,9 @@ MANY = re.compile(rf"\b(\d{{1,3}}|{'|'.join(NUMBERS)})\s+(?:[a-z]+\s+)?({'|'.joi
 
 ASIDE = """You're MCOS AI, the manager of a team of AI agents, and you talk with the person. Your agents are working right now and \
 go on while you talk. The person just wrote something. Answer that right away, in a few sentences, in the person's language.
+- A question, like how it's going: answer it in words, without a tool. The agents know their tasks, so never send them again.
 - How far the agents are is below, from their real steps. Say only what's there. Never say that something is finished when it isn't.
-- If the person wants something changed or added in what the agents make, tell the agent with team_send.
+- Only if the person now wants something changed or added in what the agents make: tell the agent that with team_send.
 - Only if the person wants the work to stop: agents_stop.
 - Anything else you can't do right now, like searching the web, opening files or starting other agents: say that you do it as \
 soon as the agents are done.
@@ -615,14 +616,17 @@ class Crew(team.Team):
             if vm.running():
                 specs = copy.copy(specs)
                 specs.ram_total -= 4 * hardware.GB
-            return fit.beside(*entry(self.lead.model), READS, others, specs, free_memory())
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            # (once it's loaded, what it needs isn't free any more, it has it)
+            there = self.lead.model in {m.get("name") for m in ollama.call("/api/ps").get("models") or []}
+            return fit.beside(*entry(self.lead.model), READS, others, specs, specs.ram_total if there else free_memory())
+        except (ollama.OllamaError, OSError, ValueError, TypeError, AttributeError, KeyError):
             return False
 
     def answer_aside(self, messages, event, cancelled):
         """The manager's answer to what the person wrote in between, or the tool call it makes for it."""
         lead = self.lead
-        tools = [t for t in self.tools(lead) if t["name"] in ("team_send", "agents_stop")]
+        tools = [{**t, "description": "Pass on to a working agent what the person just wants changed or added. Not for questions."}
+                 if t["name"] == "team_send" else t for t in self.tools(lead) if t["name"] in ("team_send", "agents_stop")]
         at = max(i for i, m in enumerate(messages) if m["role"] == "user")
         view = self.short(messages[:at + 1]) + [           # (and what a tool said to it in this answer)
             {**m, "calls": m.get("calls") or []} if m["role"] == "assistant" else m for m in messages[at + 1:]]
@@ -665,10 +669,18 @@ class Crew(team.Team):
         if m is None:
             return f"There's no one called that, so nobody got this. You can only write to: {self.team_text(me)}." + (
                 " If it's still to be done, tell one of them, or start another one with agents_start." if me is self.lead else ""), True
+        if self.aside and me is self.lead and m.group in self.working and self.has(m, text):
+            return f"{m.name} has that task already and is working on it, so nothing was sent. Answer the person in words.", True
         out = super().send(me, m.name, text)
         if isinstance(out, str):
             me.wrote.add(m)
         return out
+
+    def has(self, m, text):
+        """Whether this only says again what the agent is working on."""
+        words = lambda t: set(re.findall(r"\w{3,}", t.lower()))  # noqa: E731
+        new, task = words(text), words(" ".join(x["text"] for x in m.messages if x["role"] == "user"))
+        return len(new) >= 8 and len(new & task) >= 0.85 * len(new)
 
     @property
     def most(self):

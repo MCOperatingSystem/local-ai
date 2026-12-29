@@ -114,10 +114,12 @@ def between():
         crew.providers.stream = stream
     print("in between:", seen, flush=True)
     assert seen.get("beside"), "it didn't answer beside the coder"
+    assert "answered" in seen, "it didn't say anything while the coder worked"
     print(f"answered after {seen['answered'] - seen['asked']:.0f} s", flush=True)
     assert seen["at work"], "the coder was done or stopped before the answer came"
     assert {BOSS, CODER} <= seen["loaded"], "one threw the other out of the memory"
     assert not any(m.halt for m in c.members), "it stopped the coder"
+    assert "coder" in seen["text"].lower(), "it said something else"
     return os.path.exists(os.path.join(folder, "texts.py"))
 
 

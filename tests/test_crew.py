@@ -507,6 +507,25 @@ class Crew(unittest.TestCase):
         self.assertIn("It was stopped, because the person wanted that", json.dumps(self.chat["messages"]))
         self.assertFalse(self.crew.working)
 
+    def test_room_when_its_there_already(self):
+        self.boss = [use("agents_start", kind="code", task="Make a game in Java with a menu, a score, sounds and three levels"),
+                     say("ok"), say("ok")]
+        self.talk()
+        c, coder = self.crew, self.crew.members[1]
+        c.runner, c.working = None, {coder.group: "Coder 1"}
+        big = hardware.Specs(64 * GB, 64 * GB, "x", 8)
+        with mock.patch.object(hardware, "detect", lambda *a, **k: big), mock.patch.object(crew, "free_memory", lambda: 1 * GB), \
+                mock.patch.object(vm, "running", lambda: False):
+            with mock.patch.object(ollama, "call", lambda *a, **k: {"models": [{"name": QWEN}]}):
+                self.assertFalse(c.own_place(), "too little is free")
+            with mock.patch.object(ollama, "call", lambda *a, **k: {"models": [{"name": QWEN}, {"name": GEMMA}]}):
+                self.assertTrue(c.own_place(), "it's what takes the memory")
+        # asked how it's going, a small one sent the same task again
+        c.aside = True
+        text, wrong = c.send(c.lead, "Coder 1", "Make the game in Java with a menu, a score, sounds and three levels")
+        self.assertTrue(wrong and "nothing was sent" in text)
+        self.assertFalse(c.has(coder, "The person wants the dinosaur to be purple and jump twice as high, with music"))
+
     def test_it_only_writes_to_agents_that_are_there(self):
         self.boss = [use("agents_start", kind="code", task="The game"), use("team_send", to="Coder 2", message="The menu"),
                      use("team_wait"), say("ok"), say("ok")]
