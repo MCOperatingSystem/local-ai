@@ -40,6 +40,16 @@ def slashes(path):
     return path.replace("\\", "/") if WINDOWS else path
 
 
+# How a path in a sentence or command starts, and what's between its folders (for patterns)
+PATH_START = r"(?:[~/]|[A-Za-z]:[\\/])" if WINDOWS else r"[~/]"
+SEP = r"[\\/]" if WINDOWS else "/"
+
+
+def whole(path):
+    """Whether a path says where it starts: at the top or in the home folder."""
+    return re.match(PATH_START + (r"|\\\\" if WINDOWS else ""), path) is not None
+
+
 def program():
     """How to start MCOS AI itself."""
     if getattr(sys, "frozen", False):
@@ -155,6 +165,19 @@ def end(pid):
         family = psutil.wait_procs(family, timeout=3)[1]
         if not family:
             break
+
+
+def end_programs(folder):
+    """Ends every program that was started from a folder."""
+    import psutil
+    folder = os.path.normcase(os.path.realpath(folder)) + os.sep
+    for p in psutil.process_iter():
+        try:
+            if os.path.normcase(os.path.realpath(p.exe())).startswith(folder):
+                p.kill()
+                p.wait(5)
+        except (psutil.Error, OSError):
+            continue
 
 
 class _Shared:

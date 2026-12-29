@@ -19,6 +19,9 @@ Requires:       tar
 Requires:       zstd
 Requires:       python3-cryptography
 Requires:       python3-numpy
+# the AI's own MC-Browser, which it copies or downloads
+Requires:       gtk3
+Requires:       alsa-lib
 Recommends:     python3-pyqt6-webengine
 Recommends:     poppler-utils
 # talking, and saying that a scheduled task is done
@@ -26,13 +29,13 @@ Recommends:     pulseaudio-utils
 Recommends:     libnotify
 Recommends:     xdg-utils
 # the coding helper's own computer
-Recommends:     (qemu-system-x86 if glibc(x86-64))
-Recommends:     (qemu-system-aarch64 if glibc(aarch-64))
-Recommends:     (edk2-aarch64 if glibc(aarch-64))
-Recommends:     qemu-img
-Recommends:     passt
-Recommends:     xorriso
-Recommends:     openssh-clients
+Requires:       (qemu-system-x86 if glibc(x86-64))
+Requires:       (qemu-system-aarch64 if glibc(aarch-64))
+Requires:       (edk2-aarch64 if glibc(aarch-64))
+Requires:       qemu-img
+Requires:       passt
+Requires:       xorriso
+Requires:       openssh-clients
 Recommends:     ollama
 
 %description
@@ -74,4 +77,5 @@ fi
 %{_userunitdir}/default.target.wants/mcos-local-ai-bridge.service
 %{_datadir}/polkit-1/actions/org.mcos.local-ai.block.policy
 %{_datadir}/applications/mcos-local-ai.desktop
+%{_datadir}/icons/hicolor/scalable/apps/mcos-local-ai.svg
 %{_datadir}/mcos-local-ai/

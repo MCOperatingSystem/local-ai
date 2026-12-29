@@ -10,6 +10,7 @@ Files only come out when the person presses "Copy the AI's files here".
 """
 
 import contextlib
+import fnmatch
 import hashlib
 import os
 import platform
@@ -19,6 +20,7 @@ import signal
 import socket
 import subprocess
 import tarfile
+import threading
 import time
 import urllib.request
 
@@ -34,6 +36,8 @@ if ARM:
     REFRESH = "sudo apt-get update -qq"
     INSTALL = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y"
     GITHUB_CLI = "gh"
+    BUILD_TOOLS = ("build-essential git cmake ninja-build gdb python3-pip python3-venv nodejs npm ripgrep "
+                   "zip unzip wget")
 else:
     IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
     SUMS = IMAGE + ".SHA256"
@@ -43,6 +47,7 @@ else:
     REFRESH = "sudo pacman -Syu --noconfirm"
     INSTALL = "sudo pacman -S --noconfirm --needed"
     GITHUB_CLI = "github-cli"
+    BUILD_TOOLS = "base-devel git cmake ninja gdb python python-pip nodejs npm ripgrep zip unzip wget"
 # The start-up program (UEFI) an ARM virtual machine needs: Fedora and Arch, then Debian
 ARM_FIRMWARE = ("/usr/share/edk2/aarch64/QEMU_EFI.fd", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")
 DISK_SIZE = "30G"
@@ -53,6 +58,30 @@ DNS = "169.254.1.1"      # where the VM asks for names (passt answers, see start
 
 class VmError(Exception):
     pass
+
+
+class VmHangs(VmError):
+    """It was started, but nobody can log in."""
+
+
+# What the AI's computer needs here, by the system's package manager
+PACKAGES = {
+    "pacman": "pacman -S --noconfirm --needed " + (
+        "qemu-system-aarch64 qemu-img edk2-aarch64" if ARM else "qemu-base") + " passt libisoburn openssh",
+    "apt-get": "apt-get install -y " + ("qemu-system-arm qemu-efi-aarch64" if ARM else "qemu-system-x86")
+               + " qemu-utils passt xorriso openssh-client",
+    "dnf": "dnf install -y " + ("qemu-system-aarch64 edk2-aarch64" if ARM else "qemu-system-x86")
+           + " qemu-img passt xorriso openssh-clients",
+}
+
+
+def possible():
+    """Whether this computer can have one: what's missing can be installed (install_command, install_tools)."""
+    return not missing_tools() or (install_command() is not None if osdep.LINUX else installable())
+
+
+def install_command():
+    return next((c for exe, c in PACKAGES.items() if shutil.which(exe)), None)
 
 
 def missing_tools():
@@ -200,6 +229,15 @@ def reset():
             pass
 
 
+def set_aside():
+    """Its disk is broken: the next start makes a fresh one. The old one is kept, once."""
+    stop()
+    for pid in filter(None, (_pid("qemu.pid"),)):
+        os.kill(pid, signal.SIGKILL)
+    if os.path.exists(d("disk.qcow2")):
+        os.replace(d("disk.qcow2"), d("disk-old.qcow2"))
+
+
 def _pid(name):
     try:
         with open(d(name)) as f:
@@ -334,10 +372,9 @@ def login_time():
 
 
 def ssh_cmd(*extra):
-    return ["ssh" if osdep.LINUX else osdep.tool("ssh"),
-            # (a Mac's own settings hand its language on, which the AI's computer doesn't have)
-            *(["-F", os.devnull] if osdep.MAC else []), "-i", d("key"), "-p", str(port()), "-o", "StrictHostKeyChecking=no",
-            "-o", f"UserKnownHostsFile={os.devnull}", "-o", "LogLevel=ERROR",
+    # (-F: the person's own settings for ssh aren't meant for this one)
+    return ["ssh" if osdep.LINUX else osdep.tool("ssh"), "-F", os.devnull, "-i", d("key"), "-p", str(port()),
+            "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={os.devnull}", "-o", "LogLevel=ERROR",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
             "-o", f"ConnectTimeout={login_time()}", "-o", "BatchMode=yes", *extra, f"{USER}@127.0.0.1"]
 
@@ -356,19 +393,21 @@ def wait_ready(timeout, progress=lambda s: None):
     t0 = time.time()
     while time.time() - t0 < timeout:
         if not running():
-            raise VmError("The AI's computer stopped while starting. See " + d("console.log"))
+            raise VmHangs("The AI's computer stopped while starting. See " + d("console.log"))
         if ready():
             if not osdep.LINUX:
                 vm_network.ensure(ssh_cmd)
             return
         progress(f"Starting the AI's computer… ({int(time.time() - t0)} s)")
         time.sleep(3)
-    raise VmError("The AI's computer took too long to start.")
+    raise VmHangs("The AI's computer took too long to start.")
 
 
 # Runs a command as a session of its own. Its output goes through a file, so that something it
 # leaves running in the background (a server to try out) doesn't keep us waiting.
-JOB = """cd {work} 2>/dev/null
+JOB = """. /etc/profile >/dev/null 2>&1
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" PIP_BREAK_SYSTEM_PACKAGES=1 DEBIAN_FRONTEND=noninteractive
+cd {work} 2>/dev/null
 L=$(mktemp -p /var/tmp) || exit 1
 setsid bash -c {command} </dev/null >"$L" 2>&1 &
 P=$!
@@ -446,7 +485,114 @@ def run(command, timeout=300, quiet=None, cancelled=lambda: False, tell=lambda t
     return p.returncode, text
 
 
+# The compilers are there from the start: small AIs often don't get any further than installing them.
+# (Not the kernel: the running one would lose its drivers. The keys have to be new, or nothing installs.)
+PREPARE = ("""set -e
+sudo cloud-init status --wait >/dev/null 2>&1 || true
+""" + (f"""sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {BUILD_TOOLS}
+""" if ARM else f"""sudo systemctl start pacman-init >/dev/null 2>&1 || true
+pgrep -x pacman >/dev/null || sudo rm -f /var/lib/pacman/db.lck
+sudo pacman -Sy --noconfirm --needed archlinux-keyring
+sudo pacman -Su --noconfirm --needed --ignore linux {BUILD_TOOLS}
+""") + "sudo touch /var/lib/mcos-tools-1")
+
+
+def prepare(cancelled=lambda: False, tell=lambda text: None):
+    """Installs what programs are built with, once. None when it's all there, else why not."""
+    if _quick("test -e /var/lib/mcos-tools-1 && echo yes") == "yes\n":
+        return None
+    code, out = run(PREPARE, jobs.LIMIT, jobs.QUIET, cancelled, tell)
+    return None if code == 0 else out[-600:].strip() or "no answer"
+
+
+def inside(path):
+    """A path in the AI's computer, as its tools need it."""
+    path = str(path).strip() or "."
+    return "/home/ai" + path[1:] if path == "~" or path.startswith("~/") else path
+
+
+def read_file(path, most=2_000_000):
+    r = subprocess.run(ssh_cmd() + [f"cd {WORK} && head -c {most} -- {_q(inside(path))}"],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=55 + login_time())
+    if r.returncode:
+        raise VmError(r.stderr.decode("utf-8", "replace").strip() or "it can't be read")
+    if b"\0" in r.stdout[:8000]:
+        raise VmError("this isn't a text file")
+    return r.stdout.decode("utf-8", "replace")
+
+
+# Whether a file that was just written can be read by its own language
+CHECKS = {
+    ".py": "python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' {}",
+    ".json": "python3 -m json.tool {} /dev/null", ".sh": "bash -n {}", ".js": "node --check {}",
+    ".mjs": "node --check {}", ".cjs": "node --check {}",
+}
+
+
+def mistakes(path):
+    """What's wrong with the way a file is written, or ""."""
+    check = CHECKS.get(os.path.splitext(path)[1].lower())
+    if not check:
+        return ""
+    check = check.replace("{}", _q(inside(path)))
+    out = _quick(f"cd {WORK}; command -v {check.split()[0]} >/dev/null || exit 0; "
+                 f"timeout 10 {check} 2>&1 >/dev/null || true")
+    return "\n".join((out or "").strip().splitlines()[-6:])[:1500]
+
+
+def exists(path):
+    return _quick(f"cd {WORK} && test -e {_q(inside(path))} && echo yes") == "yes\n"
+
+
+MADE = ("node_modules", "__pycache__", ".gradle", ".venv", "venv")
+
+
+def copy_in(path, skip=MADE, into="."):
+    """Copies a file or folder of this computer into the work folder (or a folder in it), without what a build makes again."""
+    if not osdep.LINUX:
+        return _copy_in(path, skip, f"tar -C {_q(f'{WORK}/{into}')} -xf - --no-same-owner")
+    ssh = " ".join(_q(a) for a in ssh_cmd())
+    r = subprocess.run(["bash", "-c", "set -o pipefail; tar " + " ".join(f"--exclude={s}" for s in skip)
+                        + f" -C {_q(os.path.dirname(path))} -cf - -- {_q(os.path.basename(path))} | "
+                        f"{ssh} {_q(f'tar -C {WORK}/{into} -xf - --no-same-owner')}"],
+                       capture_output=True, text=True, timeout=1800)
+    if r.returncode:
+        raise VmError("Copying failed: " + r.stderr.strip()[-500:])
+
+
+def _copy_in(path, skip, command):
+    """(Windows and Mac: a tar program can't be counted on there.)"""
+    def one(m):
+        if any(fnmatch.fnmatchcase(part, s) for part in m.name.split("/")[1:] or [m.name] for s in skip):
+            return None
+        m.uid = m.gid = 1000
+        m.uname = m.gname = ""
+        if osdep.WINDOWS and m.isfile():
+            m.mode = 0o755               # Windows doesn't know which files are programs
+        return m
+    with subprocess.Popen(ssh_cmd() + [command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE) as p:
+        ends = threading.Timer(1800, p.kill)
+        ends.start()
+        why = None
+        try:
+            with tarfile.open(fileobj=p.stdin, mode="w|", format=tarfile.GNU_FORMAT) as t:
+                t.add(path, os.path.basename(path), filter=one)
+            p.stdin.close()
+        except (tarfile.TarError, OSError) as e:
+            why = e
+            with contextlib.suppress(OSError):
+                p.stdin.close()
+        said = p.stderr.read().decode("utf-8", "replace").strip()
+        code = p.wait()
+        ends.cancel()
+    if code or why:
+        raise VmError("Copying failed: " + (said[-500:] or str(why or code)))
+
+
 def write_file(path, content):
+    path = inside(path)
     r = subprocess.run(ssh_cmd() + [f"cd {WORK} && mkdir -p \"$(dirname -- {_q(path)})\" && "
                                     f"cat > {_q(path)}"],
                        input=content.encode(), capture_output=True, timeout=55 + login_time())
@@ -457,21 +603,31 @@ def _q(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def copy_out(dest):
-    """Copies the AI's work folder to dest on this computer."""
+def copy_out(dest, path=".", skip=()):
+    """Copies the AI's work folder, or a file or folder in it, to the folder dest on this computer."""
+    path = inside(path)
+    if path != ".":
+        kind = _quick(f"cd {WORK}; test -d {_q(path)} && echo folder || {{ test -e {_q(path)} && echo file; }}")
+        if not (kind or "").strip():
+            raise VmError(f"There's no {path} in the safe computer.")
+        source, what = (path, ".") if kind.strip() == "folder" else (os.path.dirname(path) or ".",
+                                                                      os.path.basename(path))
+    else:
+        source, what = WORK, "."
     os.makedirs(dest, exist_ok=True)
+    pack = f"cd {WORK} && tar {' '.join('--exclude=' + _q(s) for s in skip)} -C {_q(source)} -cf - -- {_q(what)}"
     if not osdep.LINUX:
-        return _copy_out(dest)
+        return _copy_out(dest, pack)
     ssh = " ".join(_q(a) for a in ssh_cmd()[:-1])
-    r = subprocess.run(["bash", "-c", f"{ssh} {USER}@127.0.0.1 'tar -C {WORK} -cf - .' | "
+    r = subprocess.run(["bash", "-c", f"set -o pipefail; {ssh} {USER}@127.0.0.1 {_q(pack)} | "
                         f"tar -C {_q(dest)} -xf - --no-same-owner"],
                        capture_output=True, text=True, timeout=600)
     if r.returncode:
         raise VmError("Copying failed: " + r.stderr.strip())
 
 
-def _copy_out(dest):
-    with subprocess.Popen(ssh_cmd() + [f"tar -C {WORK} -cf - ."], stdin=subprocess.DEVNULL,
+def _copy_out(dest, pack):
+    with subprocess.Popen(ssh_cmd() + [pack], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
         try:
             with tarfile.open(fileobj=p.stdout, mode="r|") as t:

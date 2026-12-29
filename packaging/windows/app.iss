@@ -31,6 +31,9 @@ PrivilegesRequired=lowest
 WizardStyle=modern
 UninstallDisplayName=MCOS AI
 CloseApplications=force
+#ifdef Sign
+SignTool=mcos
+#endif
 RestartApplications=no
 
 [Tasks]

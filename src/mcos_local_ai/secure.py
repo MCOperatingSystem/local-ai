@@ -3,8 +3,8 @@
 
 The chat is stored only encrypted (AES-256-GCM) with a key made from the person's passphrase
 (scrypt). Without the passphrase nobody can read it, not even Local AI: a forgotten
-passphrase means the chat is gone. The model itself runs on this computer, so nothing of the
-conversation leaves it."""
+passphrase means the chat is gone. Without a passphrase nothing is stored at all. The model runs
+on this computer, or on a server of the person's own Server Link network when they pick one."""
 
 import base64
 import hashlib
@@ -80,6 +80,14 @@ class Vault:
 
     def lock(self):
         self.key = None
+
+
+class Unsaved:
+    """In place of a Vault for a private chat without a passphrase: it's only in memory."""
+    pid = key = None
+
+    def lock(self):
+        pass
 
 
 def forget(pid):

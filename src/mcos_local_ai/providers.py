@@ -12,12 +12,14 @@ back only to the same connection and model; every other model gets the plain ver
 Plain HTTP from Python's standard library, because the app ships as a .deb, .rpm and Arch
 package and the companies' SDKs aren't packaged for all three."""
 
+import contextvars
 import http.client
 import json
 import re
 import threading
 import urllib.error
 import urllib.request
+import uuid
 
 from . import chatgpt, config, connections, ollama, ratings
 
@@ -45,6 +47,16 @@ class ProviderError(Exception):
 
 class Cancelled(Exception):
     pass
+
+
+LONGEST = 8192                # tokens an own AI writes at once, about ten minutes on a slow computer
+# In a team everybody waits for the one that's writing, so there it also counts for AIs that think first:
+# on a home PC some of them think for hours when nothing stops them. A dict: "lost" once one never got to an
+# answer, from then on it doesn't think any more.
+hurried = contextvars.ContextVar("hurried", default=None)
+# An own AI answers on the processor, beside another one that's at work on the graphics card. Ollama would have to
+# throw that one out of the card's memory first, and only when it's done with its answer.
+beside = contextvars.ContextVar("beside", default=False)
 
 
 # --- how long an AI thinks before it answers ------------------------------------------------------
@@ -566,7 +578,7 @@ def _chat(conn, model, system, messages, tools, event, cancelled, key, ctx):
     if finish == "length":
         return {"text": text + _cut(True), "calls": []}
     for i, tc in enumerate(calls):
-        tc["id"] = tc.get("id") or f"call_{len(messages)}_{i}"
+        tc["id"] = tc.get("id") or "call_" + uuid.uuid4().hex[:12]
         tc.setdefault("type", "function")
     out = [{"id": tc["id"], "name": tc["function"]["name"],
             "args": args_of(tc["function"]["arguments"])} for tc in calls]
@@ -600,8 +612,16 @@ def letters(m):
 
 def room(system, tools, ctx):
     """How many letters of a chat fit into an own AI's memory. About 3 letters are one token; a third
-    stays free for thinking and the answer."""
-    return max(3000, (ctx or 8192) * 2 - len(system) - len(json.dumps(tools or [])))
+    stays free for thinking and the answer. The rules and the tools are plain English, with about 4
+    letters in a token."""
+    return max(3000, (ctx or 8192) * 2 - (len(system) + len(json.dumps(tools or []))) * 3 // 4)
+
+
+LONG = 500                        # a tool's result with more letters than this can be shortened
+
+
+def shorter(text):
+    return text[:200] + "\n…(older result, shortened)…\n" + text[-200:] if len(text) > LONG else text
 
 
 def fitted(messages, room):
@@ -618,8 +638,8 @@ def fitted(messages, room):
             if total <= room * 0.6:
                 break
             text = old.get("text") or ""
-            if old["role"] == "tool" and len(text) > 500:
-                out[i] = {**old, "text": text[:200] + "\n…(older result, shortened)…\n" + text[-200:]}
+            if old["role"] == "tool" and len(text) > LONG:
+                out[i] = {**old, "text": shorter(text)}
                 total -= len(text) - len(out[i]["text"])
     return out
 
@@ -667,9 +687,30 @@ def _ollama_body(model, system, messages, tools, ctx):
             body["think"] = "low" if level() == "quick" else "high"
         elif level() == "quick":
             body["think"] = False
+    if beside.get():
+        body["options"]["num_gpu"] = 0
+        body["options"]["num_predict"] = 1024
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
+        entry = ratings.known(model)
+        if hurried.get() is not None:
+            body["options"]["num_predict"] = LONGEST
+            if hurried.get().get("lost"):
+                body["think"] = False
+        elif ctx and entry and not entry.get("thinks"):
+            # a small one can repeat itself inside a tool call until its memory is full, and nobody sees it
+            body["options"]["num_predict"] = min(LONGEST, max(4096, ctx // 3))
     return body
+
+
+def _no_more_thinking():
+    if hurried.get() is not None:
+        hurried.get()["lost"] = True
+
+
+def _unfinished(text):
+    _no_more_thinking()               # what it thought took the room that the call needed
+    return {"text": text, "calls": [], "broken": True}, False
 
 
 def warm(model, system, messages, tools, ctx):
@@ -691,14 +732,21 @@ def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
         del body["think"]             # this one doesn't think at all, or can't leave it
         msg, lost = _ollama_answer(body, messages, event, cancelled)
     if lost:                          # it thought until its memory was full: once more without
+        _no_more_thinking()
         try:
             msg, lost = _ollama_answer({**body, "think": False}, messages, event, cancelled)
         except ollama.OllamaError:
             pass                      # this one can't answer without thinking
     if lost:
+        if hurried.get() is not None:
+            raise ProviderError("It only thought and never got to an answer.")
         raise ProviderError("The AI thought until its memory was full and never got to an answer. Ask "
                             "for a smaller step, start a new chat, or pick another AI below.")
     return msg
+
+
+# llama-server's words for a tool call that stopped in the middle, mostly because the memory was full
+UNFINISHED = "invalid tool call arguments"
 
 
 def _ollama_answer(body, messages, event, cancelled):
@@ -707,6 +755,8 @@ def _ollama_answer(body, messages, event, cancelled):
         resp = ollama.request("/api/chat", body, timeout=1800)
     except urllib.error.HTTPError as e:
         why = ollama._error_text(e)
+        if UNFINISHED in why:
+            return _unfinished("")
         if "does not support tools" in why:
             del body["tools"]
             resp = ollama.request("/api/chat", body, timeout=1800)
@@ -725,15 +775,19 @@ def _ollama_answer(body, messages, event, cancelled):
         else:
             raise ollama.OllamaError(why) from e
     text, calls, done, cut = "", [], False, False
+    thought = wrote = 0
     with resp as r:
         for line in r:
             if cancelled():
                 raise Cancelled()
             d = json.loads(line)
             if d.get("error"):
+                if UNFINISHED in d["error"]:
+                    return _unfinished(text)
                 raise ollama.OllamaError(d["error"])
             m = d.get("message") or {}
             if m.get("thinking"):
+                thought += len(m["thinking"].encode())
                 event("thinking", m["thinking"])
             if m.get("content"):
                 text += m["content"]
@@ -741,13 +795,18 @@ def _ollama_answer(body, messages, event, cancelled):
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 a = fn.get("arguments")
-                calls.append({"id": f"local_{len(messages)}_{len(calls)}",
+                calls.append({"id": "local_" + uuid.uuid4().hex[:12],
                               "name": fn.get("name") or "",
                               "args": a if isinstance(a, dict) else args_of(a)})
             if d.get("done"):
-                done, cut = True, d.get("done_reason") == "length"
+                done, cut, wrote = True, d.get("done_reason") == "length", d.get("eval_count") or 0
                 ratings.note(body["model"], d)
     if not done:
         raise OSError("the answer was cut off")
-    return {"text": text + _cut(cut), "calls": [] if cut else calls}, \
-        cut and not text.strip() and not calls
+    # Ollama says nothing about a tool call it can't read (a mistake in its JSON, a tool that isn't there) and
+    # leaves it out. It only shows in how much more was written than arrived.
+    broken = "tools" in body and not calls and wrote > 20 + (thought + len(text.encode())) / 2
+    if broken and cut:
+        _no_more_thinking()
+    return {"text": text + _cut(cut and not broken), "calls": [] if cut else calls, **({"broken": True} if broken else {})}, \
+        cut and not text.strip() and not calls and not (broken and not thought)

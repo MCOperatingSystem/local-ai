@@ -1,6 +1,6 @@
 # MCOS AI (Local AI)
 
-One chat with an AI that can search the web, use a browser beside the chat, look at and change
+One chat with an AI that can search the web, use its own browser, look at and change
 your files, and run commands. It just does what you ask. Small AIs decide
 what it may do (see Security), and it only asks you before it uses administrator rights, buys
 something or types your password into a website. "Asks first" under the message box makes it ask
@@ -31,8 +31,9 @@ What it may do without asking is described at the top of
 `~/.local/share/mcos-local-ai/connections.json`, readable only by you; the AI can't open that
 folder. The file isn't encrypted.
 
-**Private chat** opens a chat that's saved encrypted with a passphrase (see below). Only an AI on
-this computer answers it: never a company, a home PC, a proxy or an Ollama cloud model, and it has
+**Private chat** opens a chat that isn't saved, or, with a passphrase, one that's saved encrypted (see below). Only an AI on
+this computer answers it, or one on a server in your own [Server Link](https://github.com/MCOperatingSystem/Server-Link)
+network when you pick that: never a company, a proxy or an Ollama cloud model, and it has
 no web, files or browser. No setting changes that.
 
 **Passwords and keys** don't reach online AIs. A small AI on this computer, next to fixed rules, looks
@@ -47,7 +48,10 @@ See [`overseers.py`](src/mcos_local_ai/overseers.py). They can be wrong: what mu
 blocked by code, not by them.
 
 **Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own
-browser with its own cookies. [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
+[MC-Browser](https://github.com/Kinggregv2/MC-Browser), with its own cookies, in a window marked "MCOS AI's browser".
+Every search and every page it reads or uses opens there, so you see all of it: there is no second, hidden way
+([`own_browser.py`](src/mcos_local_ai/own_browser.py)). Pages it only reads open without your sign-ins.
+It's copied from the installed MC-Browser, or downloaded the first time (about 100 MB). [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
 Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs
 and folders, the screen and the message bus. `sudo` commands can't be sandboxed: they're checked by
 their text and always need your yes and password.
@@ -67,10 +71,13 @@ their text and always need your yes and password.
 - **Scheduled tasks**: "Every morning at 8, …" in any chat. They run while the computer is on, and can't do what needs your yes.
 - **Talking**: dictate, have answers read aloud, or talk back and forth. Speech is turned into text and back on this PC, after
   one download.
+- **Export** (under the answer, or right-click a chat): one file with every step the AI took and the text of every page it
+  opened, to send to someone when something goes wrong. Passwords and keys that are found are taken out. Works in a
+  private chat too, but the file isn't encrypted. See [`export.py`](src/mcos_local_ai/export.py).
 - Change an earlier message, pin chats, save them as a file, and pick how long the AI thinks.
 
 Long chats with your own AI are summed up by it, so they can go on; the chat you see keeps everything. A private chat has
-none of these except talking and changing a message. They aren't in the phone app.
+none of these except talking, exporting and changing a message. They aren't in the phone app.
 
 ## A team of AIs
 
@@ -81,11 +88,36 @@ own AI writes to an online one is checked first, and an own AI doesn't have full
 that an online one gave it. All of them work on the files of the PC you're sitting at, or in the safe
 computer and the machines with a screen. See [`team.py`](src/mcos_local_ai/team.py).
 
+**A manager** (at the top of the same menu) does this by itself. Gemma, or the AI you pick, splits what you ask into tasks
+and starts agents for each, with the AI that's best at that kind of work: a coding AI for code, a good writer for texts,
+Grok for dark humour. Your own AIs go first when they're good enough ([`strengths.py`](src/mcos_local_ai/strengths.py));
+of an online one it uses 10 agents at most, and you can untick any. Say how many you want, up to 500: agents
+on one task share it out, write to each other, put it together and check it. One file is only ever changed by one of them at a
+time. They run on this PC, the home PC and every PC that's a Connected AI in Server Link. As many think at the
+same time as fit in this PC's memory, one on each other PC, and the rest take turns. See [`crew.py`](src/mcos_local_ai/crew.py).
+You can write to the manager while its agents work: it answers you and says how far they are, and they go on. They only stop
+when you ask for that or press stop.
+
 ## GitHub
 
-Sign in under Settings → GitHub, and the AIs can copy your repositories, read issues and open pull requests.
-They never see the sign-in: MCOS AI sends their commits itself, always to a new `mcos-ai/…` branch, after the small AIs
-allowed it and no key or password was found in them. See [`pull_requests.py`](src/mcos_local_ai/pull_requests.py).
+Sign in under GitHub on the left (or in Settings). The page there lists your open pull requests, issues and repositories, and
+one click puts an AI on them. In a chat, paste a link or say what you want:
+
+- **Read** anything: a pull request comes with its checks, the end of the logs of failed ones, the review comments that
+  aren't settled and its changes ([`github_view.py`](src/mcos_local_ai/github_view.py)). Also issues, files, runs, search.
+- **Work**: projects are copied straight into the AI's safe computer, where it builds and tests them, and go back as a pull
+  request. It can also add commits to one that's open: fix its checks, solve conflicts, do what a review asks.
+- **Everything around it**: comment, review with remarks on lines, open and close issues, label, run failed checks again, make
+  private repositories, merge and release. Merging and releasing need your yes, unless your own AI has full autonomy.
+- **Looking after it** ([`github_watch.py`](src/mcos_local_ai/github_watch.py)): while the computer is on, a pull request your
+  own AI opened is watched. When a check fails or somebody who works on the project comments, an AI deals with it in a new
+  chat, at most 5 times in a row. For an online AI you switch it on under the pull request. Comments by strangers don't start
+  anything. An issue with the label `mcos-ai` is worked on too, so you can hand out work from your phone. Both can be switched off
+  in Settings.
+
+The AIs never see the sign-in: MCOS AI sends their commits itself, to a new `mcos-ai/…` branch or on top of an open pull request,
+never to a main branch, after the small AIs allowed it and no key or password was found in them. See
+[`pull_requests.py`](src/mcos_local_ai/pull_requests.py).
 
 ## An AI on this computer
 
@@ -124,8 +156,7 @@ Files and commands always mean the computer you're sitting at.
 and text files. A phone can't run an AI like this, so there's no "this phone" option: it uses the
 **Connected AI** of the home network through [Server Link](https://github.com/MCOperatingSystem/Server-Link)
 on the phone (it asks once), or a home PC connected with the code from "Share this PC's AI".
-There's no private chat on the phone, because a private chat never leaves the computer it's
-typed on. The code is in [`android/`](android/).
+There's no private chat on the phone. The code is in [`android/`](android/).
 
 ## How it runs
 
@@ -156,7 +187,20 @@ can't see your files, and its network (through passt with `--no-map-gw`) reaches
 not your computer's own services. What it made is copied to a new folder of yours when you say
 yes.
 
-Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. Fast with KVM.
+Needs: `qemu`, `qemu-img`, `xorriso`, `openssh` and (for internet) `passt`. The packages bring them along,
+and MCOS AI installs what's missing. Fast with KVM. Compilers are installed in it the first time it's used.
+What makes the AI good at programming is in `coding.py`.
+
+## Compiling on your other computers
+
+With Server Link installed, the AI and all agents of a team compile on the computers that chip in with compute
+(`build_project`, [`builds.py`](src/mcos_local_ai/builds.py)): Minecraft mods, Android, Windows, Linux packages, web, games,
+microcontrollers and more, many builds at once. Only what changed is compiled again. Apps for Mac and iPhone are built only when
+you ask for them: on a Mac that chips in, otherwise on GitHub's Macs with your GitHub sign-in (it asks first; the branch it
+uses is deleted afterwards). Nobody has tested the Mac part on a real Mac, and iPhone apps come out unsigned.
+Finished packages for several systems at once, and everything when no computer chips in, come from GitHub's Windows,
+Mac and Linux computers ([`packer.py`](src/mcos_local_ai/packer.py)). What an AI says about packages is checked against
+the files that are really there ([`finished.py`](src/mcos_local_ai/finished.py)).
 
 ## Machines with a screen
 
@@ -168,9 +212,11 @@ internet, but nothing in your home.
 
 ## Private chat
 
-For talking about things you'd rather not put in a cloud chat. Nothing shows whether one exists;
-Esc locks it. It has no tools, so nothing goes to the web. The chat is saved only encrypted (AES-256-GCM, key from your passphrase with scrypt);
-without the passphrase nobody can read it, not even Local AI. Only mainstream models with
+For talking about things you'd rather not put in a cloud chat. Nothing shows whether one exists.
+It has no tools, so nothing goes to the web. Without a passphrase it's never saved, and Esc closes it for good.
+With one, Esc or minimising locks it, and it's saved only encrypted (AES-256-GCM, key from your passphrase with scrypt);
+without the passphrase nobody can read it, not even Local AI. It runs on this PC, or on a server that's a connected AI in your
+Server Link network ("Runs on"): encrypted on the way and not saved there, but whoever controls that server could read along. Only mainstream models with
 their normal safety training are offered (never "uncensored" or "abliterated" ones, never
 tiny ones): they talk about hard topics, suicide included, with care instead of refusing,
 and never encourage harm. Help lines are behind a small link. It is not a replacement for a therapist or doctor.
@@ -209,10 +255,13 @@ with an ARM processor. **Mac** (macOS 14 or newer): `-mac-apple-silicon-untested
 Different there:
 
 - Windows has no sandbox that keeps commands away from your browsers, so the AI can't run a single command on
-  your PC without your yes, and it can't open pull requests. On a Mac, macOS' own sandbox does that.
+  your PC without your yes,
+  and only work from the safe computer can become a pull request. On a Mac, macOS' own sandbox does that.
 - The safe computer needs QEMU. MCOS AI installs it when you allow the safe computer (with winget, or with
   Homebrew on a Mac that has it). Homebrew has no ready-made QEMU for Intel Macs, so there the safe computer
   only works when QEMU is already installed.
+- There's no MC-Browser for them yet, so the AI reads web pages as text and has no browser of its own there.
+- Git for Windows (GPL-2.0, from [git-for-windows](https://github.com/git-for-windows/git)) comes along in the Windows version.
 - The MCOS Store tools and offline Wikipedia aren't there.
 
-The app icon is a theme icon (`applications-science`) for now.
+The app icon (`data/mcos-local-ai.svg`) was drawn by the MC OS maintainer; the phone app uses the same drawing.

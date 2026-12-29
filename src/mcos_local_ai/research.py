@@ -46,6 +46,7 @@ class Research:
         self.question, self.before, self.tell, self.status = question, before, tell, status
         self.cancelled, self.today, self.search = cancelled, today, search
         self.look = look or page
+        self.saw = lambda **page: None       # gets every page it opened
         self.sources, self.notes, self.seen = [], [], set()
 
     def stop(self):
@@ -61,7 +62,9 @@ class Research:
         todo = _lines(self.tell(
             "You plan web research. Split the question into what has to be found out, and write one web search for "
             f"each: up to {PARTS}, short, different from each other, with the names and years that matter. "
-            "Answer only with a JSON list of the searches.", about), PARTS) or [self.question[:150]]
+            "If the question is about something the United Nations works on (countries and their people, human rights, "
+            "refugees, health, climate, food, poverty, peace, international law), start one or two of them with \"UN: \" to "
+            "look in UN documents; otherwise none. Answer only with a JSON list of the searches.", about), PARTS) or [self.question[:150]]
         for turn in range(ROUNDS):
             self.gather(todo)
             if turn == ROUNDS - 1 or not self.notes:
@@ -84,7 +87,8 @@ class Research:
             self.seen.add(words.lower())
             self.status(f"Research: {words[:70]} ({len(self.sources)} sources so far)")
             try:
-                found = self.search(words)
+                plain = re.sub(r"^UN:\s*", "", words)
+                found = self.search(plain, un=True) if plain != words else self.search(words)
             except Exception:  # noqa: BLE001 — the next search may work
                 continue
             pages, hosts = [], set()
@@ -105,6 +109,9 @@ class Research:
                 while j.is_alive():
                     j.join(0.2)
                     self.stop()
+            for title, url, text in pages:
+                if not text:
+                    self.saw(words=words, title=title, url=url, text="")
             for title, url, text in [p for p in pages if p[2]][:PAGES]:
                 self.stop()
                 self.status(f"Research: reading {urllib.parse.urlparse(url).hostname}")
@@ -122,6 +129,7 @@ class Research:
         from .projects import best
         if len(text) > PAGE:                      # the parts of a long page that are about it
             text = "\n…\n".join(t for _, t in best([("", text)], f"{self.question} {words}", PAGE)) or text[:PAGE]
+        self.saw(words=words, title=title, url=url, text=text)
         got = self.tell(
             "You take notes for research. Write down the facts in this text that help to answer the question, one per "
             "line, each starting with \"- \", with exact numbers, names and dates, in your own words. At most 8. If "

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Web access for every coding helper: search the web and read pages as plain text (docs,
 error messages, package pages). Reading only: nothing is sent except the search words and the
-page address, and no sign-ins are used."""
+page address, and no sign-ins are used. The pages load in the AI's browser (own_browser.py)."""
 
 import html
 import html.parser
@@ -19,6 +19,9 @@ MAX_TEXT = 12000
 ENGINES = [("https://html.duckduckgo.com/html/", "q", True),
            ("https://lite.duckduckgo.com/lite/", "q", True),
            ("https://www.mojeek.com/search", "q", False)]
+# How pages are loaded: own_browser.fetch wherever there's a screen, so the person sees every one of
+# them. Without a screen (None) they're read as plain text.
+through = None
 OWN = ("duckduckgo.com", "mojeek.com", "mojeek.co.uk")
 
 TOOLS = [
@@ -111,6 +114,8 @@ class _Guard(urllib.request.HTTPRedirectHandler):
 def _get(url, timeout=30, data=None, allow=lambda url: True):
     if knowledge.is_wikipedia(url):
         raise OSError(knowledge.NOT_ONLINE)
+    if through:
+        return through(url, timeout, data, allow)
     req = urllib.request.Request(url, data=data,
                                  headers={"User-Agent": UA, "Accept-Language": "en"})
     with urllib.request.build_opener(_Guard(allow)).open(req, timeout=timeout) as r:
@@ -162,10 +167,59 @@ def any_links(markup, limit=8):
     return out
 
 
-def search(q, get=None):
+# The United Nations and its agencies: their documents come first where they turn up.
+UN = ("un.org", "who.int", "unhcr.org", "unicef.org", "unesco.org", "fao.org", "ilo.org", "undp.org", "unep.org",
+      "wfp.org", "ohchr.org", "unctad.org", "unodc.org", "unwomen.org", "unfpa.org", "unaids.org", "unece.org",
+      "unicri.org", "unhabitat.org", "unfccc.int", "ipcc.ch", "wmo.int", "itu.int", "icj-cij.org", "ifad.org",
+      "iom.int", "reliefweb.int")
+
+# Small AIs don't think of asking for UN documents, so searches about what the UN works on always do.
+UN_TOPICS = re.compile(
+    r"\b(refugees?|asylum|displaced people|human rights|genocide|war crimes?|humanitarian|peacekeep\w*|"
+    r"famines?|malnutrition|undernourish\w*|world hunger|extreme poverty|child labou?r|human trafficking|"
+    r"world population|population (of|growth|density)|life expectancy|(infant|child|maternal) mortality|birth rates?|"
+    r"climate change|global warming|greenhouse gas(es)?|sustainable development|"
+    r"pandemics?|epidemics?|measles|malaria|tuberculosis|cholera|polio|"
+    r"international law|united nations|security council|general assembly|geneva conventions?)\b", re.I)
+
+
+def is_un(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in UN)
+
+
+def search(q, get=None, un=False):
+    """[(title, url, snippet)]. UN documents among the results come first; un: also looks for some at un.org,
+    for questions they fit (UN_TOPICS always do)."""
+    un = un or bool(UN_TOPICS.search(q))
+    try:
+        found = _search(q, get)
+    except RuntimeError:
+        if not un:
+            raise
+        found = []
+    if un:
+        why = None
+        for more in (q + " site:un.org", "un.org United Nations " + q):     # (engines often refuse "site:")
+            try:
+                there = [r for r in _search(more, get) if is_un(r[1])][:4]
+            except RuntimeError as e:
+                why = e
+                continue
+            if there:
+                found = there + found
+                break
+        if not found and why:
+            raise why
+    found = list({r[1]: r for r in reversed(found)}.values())[::-1]
+    return sorted(found, key=lambda r: not is_un(r[1]))
+
+
+def _search(q, get=None):
     get = get or _get
     errors = []
-    for url, key, post in ENGINES:
+    for engine in list(ENGINES):
+        url, key, post = engine
         try:
             if post:
                 _, markup = get(url, data=urllib.parse.urlencode({key: q}).encode())
@@ -176,6 +230,9 @@ def search(q, get=None):
             continue
         res = search_results(markup) or any_links(markup)
         if res:
+            if engine in ENGINES and ENGINES[0] != engine:      # the others don't answer here: this one first
+                ENGINES.remove(engine)
+                ENGINES.insert(0, engine)
             return res
         errors.append(f"{url}: no results")
     raise RuntimeError("; ".join(errors))

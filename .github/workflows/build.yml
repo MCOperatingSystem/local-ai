@@ -93,6 +93,16 @@ jobs:
       - run: pip install -q numpy
       - run: python3 tests/e2e_team.py
 
+  crew:
+    # a real small manager has two real coders make a program together, both at the same time
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy
+      - run: python3 tests/e2e_crew.py
+
   extras:
     # a real small model makes apps and office files, remembers, plans, researches; the real voice
     if: github.event_name != 'push'
@@ -110,7 +120,7 @@ jobs:
     # the real small AIs that decide what the assistant may do, at each security level
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc && df -h /
@@ -118,7 +128,7 @@ jobs:
       - run: python3 tests/e2e_overseers.py
 
   computer:
-    # a real vision model drives the window's browser on a test page
+    # the window with the AI's own MC-Browser, and a real vision model that uses a test page
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -129,12 +139,16 @@ jobs:
           python-version: "3.12"
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libegl1 libxkbcommon0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2t64 libgbm1 > /dev/null
+          sudo apt-get install -y -qq libegl1 libxkbcommon0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2t64 libgbm1 libgtk-3-0t64 xvfb imagemagick bubblewrap > /dev/null
           pip install -q "PyQt6==6.11.*" "PyQt6-WebEngine==6.11.*" cryptography numpy
-      - run: python3 tests/e2e_ui.py
+      - run: xvfb-run -a -s "-screen 0 1400x900x24" python3 tests/e2e_browser.py
+      - run: xvfb-run -a -s "-screen 0 1400x900x24" python3 tests/e2e_ui.py
         env:
           QT_QPA_PLATFORM: offscreen
       - run: python3 tests/e2e_extras.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: python3 tests/e2e_github.py
         env:
           QT_QPA_PLATFORM: offscreen
       - run: python3 tests/e2e_computer.py
@@ -161,12 +175,110 @@ jobs:
           ls -l /dev/kvm || true
       - run: python3 tests/e2e_vm.py
 
+  coding:
+    # a real small model writes, compiles and repairs programs in its real safe computer
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools and KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils xorriso passt openssh-client bubblewrap
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          pip install -q numpy
+      - run: python3 tests/e2e_coding.py
+
+  machines:
+    # a real small model is asked for a PC with Firefox open, and gets it from the newest Server Link:
+    # a real Debian machine with KDE
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools, Server Link and KVM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R MCOperatingSystem/Server-Link -p 'server-link_*_all.deb' -D /tmp
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq /tmp/server-link_*_all.deb bubblewrap > /dev/null
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          pip install -q numpy
+      - run: python3 -u tests/e2e_machines.py shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: machine-pictures
+          path: shots
+
+  github:
+    # reads the real GitHub; a real small model fixes an issue and a failed check from its real safe computer
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q numpy && python3 tests/e2e_github_real.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Tools and KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils xorriso passt openssh-client bubblewrap
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+      - run: python3 tests/e2e_github_model.py
+
   web:
-    # the coding helpers' web search and page reading, on the real web
+    # searching and reading pages on the real web, in the AI's own browser
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tests/e2e_web.py
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-3-0t64 libasound2t64 xvfb > /dev/null
+      - run: xvfb-run -a -s "-screen 0 1400x900x24" python3 tests/e2e_web.py
+
+  # what GitHub's computers do for a person's program (builds.packing)
+  packer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: linux, on: ubuntu-latest}
+          - {system: windows, on: windows-latest}
+          - {system: mac, on: macos-latest}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q rpm fakeroot xvfb
+          xvfb-run -a python3 tests/e2e_packer.py linux
+      - if: matrix.system != 'linux'
+        shell: bash
+        run: $(command -v python3 || command -v python) tests/e2e_packer.py ${{ matrix.system }}
 
   vm-desktop:
     # the AI's own computer with a desktop, used by mouse and keyboard through QEMU
@@ -297,8 +409,13 @@ jobs:
       - name: A real small AI model
         if: github.event_name != 'push'
         run: python tests/e2e_ollama.py
+      - uses: Kinggregv2/MCOS-store/windows-kit@main  # the MCOS signature
+        with:
+          key: ${{ github.event_name != 'pull_request' && secrets.MCOS_SIGNING_KEY || '' }}
       - name: Build the installer
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: packaging/windows/build.ps1 -Version ${{ needs.version.outputs.version }}
       - name: Talk to the built app
         if: github.event_name != 'push'

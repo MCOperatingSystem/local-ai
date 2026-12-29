@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from . import connections, osdep, paths
+from . import connections, github_watch, osdep, paths
 
 REPEAT = ("once", "hourly", "daily", "weekdays", "weekly", "monthly")
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -149,7 +149,7 @@ def watch(start=None, wait=30):
     time.sleep(min(wait, 30))         # (just logged in: the desktop comes first)
     while True:
         try:
-            for t in due():
+            for t in due() + github_watch.due(notify):
                 start(t)
         except Exception as e:  # noqa: BLE001 — one bad task doesn't stop the others
             print(f"A scheduled task failed: {e}", file=sys.stderr, flush=True)
@@ -164,9 +164,10 @@ task as well as you can and write what they should read later. What needs their 
 
 def run(t):
     """Does one task now and saves it as a chat. Returns the chat."""
-    from . import assistant, block, chats, guard, home, providers  # noqa: F401
+    from . import assistant, block, chats, guard, home, mcbrowser, own_browser, providers, web  # noqa: F401
     if block.blocked():
         return None
+    web.through = own_browser.fetch if own_browser.AVAILABLE and mcbrowser.screen() else None
     chat = chats.new(assistant.system_prompt(False), t.get("project"))
     now = datetime.datetime.now()
     chat.update(title=f"{t['name']} ({now.day} {now:%b, %H:%M})", new=True)

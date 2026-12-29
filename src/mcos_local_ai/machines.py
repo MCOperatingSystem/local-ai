@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -191,6 +192,93 @@ def all_machines():
     for link in links():
         out += [Machine(link, m) for m in link.call("GET", "/machines", timeout=40)["machines"]]
     return out
+
+
+# --- programs in a machine -------------------------------------------------------------------------------
+
+NOT_THERE = 44                # opening() found no such program
+SEARCH = {"debian": "Find the package's name with `apt-cache search --names-only WORD`.",
+          "fedora": "Find the package's name with `dnf search WORD`.",
+          "cachyos": "Find the package's name with `pacman -Ss WORD`."}
+
+# Runs in the machine: finds a program by the name people call it, like the desktop's menu, and starts it
+# so that it stays open.
+OPENER = r"""
+import configparser, glob, os, re, shlex, shutil, subprocess, sys, time
+want, what = sys.argv[1].strip(), sys.argv[2:]
+q = re.sub(r"\.desktop$", "", want.lower())
+found, names = [], []
+for d in (os.path.expanduser("~/.local/share"), "/var/lib/flatpak/exports/share", "/usr/local/share", "/usr/share"):
+    for p in sorted(glob.glob(d + "/applications/**/*.desktop", recursive=True)):
+        c = configparser.RawConfigParser(strict=False, interpolation=None)
+        c.optionxform = str
+        try:
+            c.read(p, "utf-8")
+            e = c["Desktop Entry"]
+            run = [x for x in shlex.split(e["Exec"]) if not re.fullmatch("%[a-zA-Z]", x) or x in ("%f", "%F", "%u", "%U")]
+        except (configparser.Error, KeyError, ValueError, UnicodeDecodeError):
+            continue
+        hidden = e.get("NoDisplay", "").lower() == "true" or e.get("Hidden", "").lower() == "true"
+        name, base = e.get("Name", ""), os.path.basename(p)[:-8].lower()
+        if not run or e.get("Type", "Application") != "Application":
+            continue
+        if not hidden:
+            names.append(name)
+        for rank, kinds in enumerate(((name.lower(), base, base.split(".")[-1], os.path.basename(run[0]).lower()),
+                                      (e.get("GenericName", "").lower(),))):
+            for k in kinds:
+                fit = 0 if k == q else 1 if re.match(re.escape(q) + r"\b", k) else 2 if re.search(r"\b" + re.escape(q) + r"\b", k) else None
+                if fit is not None:
+                    found.append((fit, rank, hidden, len(found), name, run, e.get("Terminal", "").lower() == "true"))
+if found:
+    *_, name, run, terminal = min(found)
+    argv = [y for x in run for y in (what if x in ("%f", "%F", "%u", "%U") else [x])]
+    argv += [x for x in what if x not in argv]
+    if terminal:
+        argv = ["konsole", "-e", *argv]
+elif shutil.which(want.split()[0]):
+    argv, name = shlex.split(want) + what, want
+else:
+    print("Programs that are there: " + ", ".join(sorted(set(names))))
+    sys.exit(44)
+with open(os.path.expanduser("~/.jobs/opened.log"), "w+") as log:
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    end = time.time() + 2
+    while time.time() < end and p.poll() is None:
+        time.sleep(0.1)
+    if p.poll():
+        log.seek(0)
+        print(log.read()[-1500:])
+        sys.exit(1)
+print(name + " is open.")
+"""
+
+
+def opening(program, what=""):
+    """The command that opens a program with a window in a machine."""
+    return shlex.join(["python3", "-c", OPENER, program, *([what] if what else [])])
+
+
+MANAGERS = {"debian": r"apt|apt-get|dpkg", "fedora": r"dnf|yum", "cachyos": r"pacman|paru|yay"}
+
+
+def tip(name, system, system_name, install, command, out):
+    """What helps after a command failed in a machine: small AIs otherwise use the commands of another
+    Linux, or look on the web for what's there already."""
+    said = []
+    theirs = next((s for s, words in MANAGERS.items() if re.search(rf"(^|[\s;&|])({words})\s", command)), None)
+    firefox = re.search("firefox", command, re.I)
+    if system and theirs and theirs != system:
+        said.append(f"{name} runs {system_name}: install programs there with `{install} ...`.")
+    elif firefox:
+        pass
+    elif missing := re.search(r"([\w.+-]+): command not found", out):
+        said.append(f"{missing[1]} isn't installed on {name}, which runs {system_name}. Install it with `{install} ...`.")
+    elif re.search(r"no installation candidate|unable to locate package|target not found|no match for argument", out, re.I):
+        said.append(f"That package has another name on {system_name}. {SEARCH.get(system, '')}".strip())
+    if firefox:
+        said.append("Firefox is already installed on it: don't download or install it. Use machine_open with program Firefox.")
+    return "\n(Note from MCOS AI: " + " ".join(said) + ")" if said else ""
 
 
 def open_window(where):

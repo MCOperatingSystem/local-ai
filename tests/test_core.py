@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.parse import parse_qs
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 TMP = tempfile.mkdtemp()
@@ -864,6 +865,29 @@ class WebForCoding(unittest.TestCase):
                                  'href="https://docs.python.org/3/">Python docs</a>')
         self.assertEqual(web.search("x", get), [("Python docs", "https://docs.python.org/3/", "")])
         self.assertEqual(len(calls), 3)
+
+    def test_un_documents_come_first(self):
+        asked = []
+
+        def get(url, data=None):
+            asked.append(q := parse_qs((data or b"").decode() or url.partition("?")[2])["q"][0])
+            un = "site:un.org" in q
+            return "text/html", "".join(f'<a href="{u}">{t} page</a>' for u, t in (
+                [("https://digitallibrary.un.org/record/1", "Resolution"), ("https://un.org.example/", "Fake")] if un else
+                [("https://blog.example/", "Blog"), ("https://www.who.int/data", "Health"), ("https://notun.org/", "Other")]))
+        hits = lambda **k: [u for _, u, _ in web.search(k.pop("q", "shoes"), get, **k)]  # noqa: E731
+        self.assertEqual(hits(), ["https://www.who.int/data", "https://blog.example/", "https://notun.org/"])
+        self.assertEqual(asked, ["shoes"])              # nothing extra unless it fits
+        self.assertEqual(hits(un=True)[:2], ["https://digitallibrary.un.org/record/1", "https://www.who.int/data"])
+        self.assertNotIn("https://un.org.example/", hits(un=True))
+        self.assertEqual(hits(q="how many refugees are there")[0], "https://digitallibrary.un.org/record/1")
+        def picky(url, data=None):           # an engine that refuses "site:"
+            q = parse_qs((data or b"").decode() or url.partition("?")[2])["q"][0]
+            return "text/html", "" if "site:" in q else '<a href="https://%s">A page</a>' % (
+                "www.un.org/a" if "un.org" in q else "blog.example/")
+        self.assertEqual([u for _, u, _ in web.search("shoes", picky, un=True)], ["https://www.un.org/a", "https://blog.example/"])
+        for q in ("candle wax tablecloth", "population genetics course", "climate control in a car", "python json"):
+            self.assertIsNone(web.UN_TOPICS.search(q), q)
 
     def test_every_coding_helper_has_the_web(self):
         names = lambda a: {t["function"]["name"] for t in a.tools}  # noqa: E731

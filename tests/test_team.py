@@ -14,7 +14,7 @@ from unittest import mock
 
 from test_assistant import they_say
 
-from mcos_local_ai import (assistant, chats, connections, github, guard, ollama, osdep, overseers, providers,  # noqa: E402
+from mcos_local_ai import (assistant, chats, connections, github, github_view, guard, ollama, osdep, overseers, providers,  # noqa: E402
                            pull_requests, remote, team)
 
 GPT = {"id": "gpt", "kind": "chatgpt", "name": "ChatGPT plan"}
@@ -70,7 +70,7 @@ class Together(unittest.TestCase):
         self.team = team.Team(lead, conn, model, picks, lambda name: assistant.Assistant(approve, auto=auto, full=full),
                               lambda *e: self.events.append(e), lambda: self.stopped, self.memory)
         try:
-            lead.ask(conn, model, "s", self.chat["messages"], lambda *e: None, stream=self.stream)
+            lead.ask(conn, model, "s" + self.team.about(self.team.lead), self.chat["messages"], lambda *e: None, stream=self.stream)
         finally:
             self.team.close()
         return self.chat["messages"][-1]["text"]
@@ -247,6 +247,7 @@ class PullRequests(unittest.TestCase):
                   mock.patch.object(pull_requests, "SITE", f"file://{self.site}/"),
                   mock.patch.object(github, "token", lambda: self.TOKEN),
                   mock.patch.object(github, "user", lambda: "anna"),
+                  mock.patch.object(github, "email", lambda: "1+anna@users.noreply.github.com"),
                   mock.patch.object(github, "parse_repo", lambda t: t.removeprefix(f"file://{self.site}/").removesuffix(".git")),
                   mock.patch.object(github, "api", self.api)):
             p.start()
@@ -292,10 +293,9 @@ class PullRequests(unittest.TestCase):
         self.assertIn("no new commits", self.send()[0])
         with open(self.folder + "/a.txt", "w") as f:
             f.write("two\n")
-        self.assertIn("aren't committed", self.send()[0])
-        self.commit(self.folder, "a.txt", "two\n")
         text, bad = self.send()
-        self.assertEqual((text, bad), ("The pull request is open: https://github.com/anna/game/pull/1", False))
+        self.assertFalse(bad, text)
+        self.assertIn("The pull request is open: https://github.com/anna/game/pull/1", text)
         self.assertIn("a.txt", self.checks[-1], "the overseers see what's in it")
         self.assertEqual(self.git("-C", self.origin, "show", "mcos-ai/fix-it:a.txt"), "two\n")
         self.assertEqual(self.git("-C", self.origin, "show", "main:a.txt"), "one\n")
@@ -343,10 +343,10 @@ class PullRequests(unittest.TestCase):
                     self.assertNotIn(self.TOKEN.encode(), f.read())
 
     def test_what_can_be_read(self):
-        self.assertEqual(pull_requests.reading("https://api.github.com/repos/a/b/issues/1"), "/repos/a/b/issues/1")
+        self.assertEqual(github_view.api_path("https://api.github.com/repos/a/b/issues/1"), "/repos/a/b/issues/1")
         for bad in ("/user/keys", "/repos/a/b/../../../user/keys", "https://evil.example/repos/a/b", "/repos/a"):
             with self.assertRaises(ValueError, msg=bad):
-                pull_requests.reading(bad)
+                github_view.api_path(bad)
 
 
 if __name__ == "__main__":

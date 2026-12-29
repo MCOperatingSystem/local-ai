@@ -9,7 +9,8 @@ import json
 import os
 import re
 
-from . import artifacts, compact, connections, connectors, guard, memory, office, projects, providers, research, schedule, skills
+from . import (artifacts, builds, coding, compact, connections, connectors, export, github_tools, guard, memory, office, projects, providers,
+               research, schedule, skills)
 
 
 def _tool(name, description, required=(), /, **props):
@@ -77,6 +78,7 @@ AWAY = ("This needs the person's yes, and they aren't there now. Nothing was don
 
 
 class Extras:
+    coding = safe = False
     unattended = None             # the scheduled task it does by itself (schedule.py)
     made_now = None               # what the tool that runs now made: an artifact's id
     _more = None
@@ -85,6 +87,11 @@ class Extras:
 
     def chat(self):
         return self.guard.chat
+
+    def log(self, **row):
+        """Kept with the chat for when the person exports it (export.py). Never for a private one."""
+        if not self.private:
+            export.log(self.chat(), len(self.chat()["messages"]), **row)
 
     def project(self):
         pid = self.chat().get("project")
@@ -112,7 +119,11 @@ class Extras:
 
     def whole(self, system):
         """The rules, and what this chat's AI knows on top: skills, connectors, the project, memory."""
-        if self.private or self.person is not None:
+        if self.private:
+            return system
+        if self.coding:
+            system += coding.rules(self.safe) + (builds.RULE if self.builds == "network" else "") + (builds.PACKAGES if self.builds and github_tools.ready() else "") + (github_tools.RULES if github_tools.ready() else "")
+        if self.person is not None:
             return system
         more = skills.for_prompt()
         if have := self.connected():
@@ -121,7 +132,7 @@ class Extras:
             more += projects.for_prompt(p)
         more += memory.for_prompt(self.company)
         if self.unattended:
-            more += schedule.NOBODY.format(name=self.unattended["name"], when=schedule.said(self.unattended))
+            more += schedule.NOBODY.format(name=self.unattended["name"], when=self.unattended.get("when") or schedule.said(self.unattended))
         if self.company:
             for v, kind in guard.by_rules(more):
                 guard.add(self.chat(), v, kind)
@@ -248,6 +259,7 @@ class Extras:
                            if m["role"] != "tool" and (m.get("text") or "").strip())
         work = research.Research(question, before, self.tell_ai, self.status, self.cancelled,
                                  f"{datetime.date.today().day} {datetime.date.today():%B %Y}")
+        work.saw = lambda **page: self.log(what="page", **page)
         report, count = work.run()
         title = re.match(r"\s*#\s+(.+)", report)
         x = artifacts.write((title.group(1) if title else question)[:100], "document", report, self.chat().get("id"))

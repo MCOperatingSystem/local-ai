@@ -157,6 +157,9 @@ class CoreTest {
         assertEquals(listOf("Smartest", "", "Fastest"), rate(specs(8, 32)).map { it.best })
         assertEquals(small, Models.first(rate(specs(8, 32)))!!.tag)
         assertEquals(qwen, Models.first(rate(specs(24, 32)))!!.tag)
+        // the person talks to Gemma when there's one
+        assertEquals(listOf(big, small), Models.forTalking(rate(specs(24, 32))).map { it.tag })
+        assertEquals(listOf(qwen), Models.forTalking(Models.shown(listOf(qwen))).map { it.tag })
         // a real answer counts more than the guess
         assertEquals(2, rate(specs(8, 32), mapOf(small to 10.0)).last().speed)
         // nothing known about the PC: no made-up speed

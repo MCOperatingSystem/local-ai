@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,7 +23,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("MCOS_LOCAL_AI_HOME", tempfile.mkdtemp())
 
-from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines,  # noqa: E402
+from mcos_local_ai import (assistant, browsers, chatgpt, chats, config, connections, guard, home, jobs, knowledge, localai, machines, mcbrowser,  # noqa: E402
                            ollama, osdep, overseers, paths, picker, providers, remote, store, vm, web)
 
 TOOL = [{"name": "look", "description": "Looks", "parameters": {
@@ -913,6 +914,76 @@ class Permission(Base):
         self.assertEqual(kinds, ["message", "call", "result", "message"])
 
 
+class OwnBrowser(unittest.TestCase):
+    """The AI's MC-Browser is a copy of its own, and everything on the web goes through it. (The real one:
+    tests/e2e_browser.py)"""
+
+    def setUp(self):
+        self.home, self.theirs = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for p in (mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": self.home}),
+                  mock.patch.object(mcbrowser, "AVAILABLE", True),
+                  mock.patch.object(mcbrowser, "INSTALLED", (self.theirs,))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.install("1")
+
+    def install(self, build):
+        with open(self.theirs + "/application.ini", "w") as f:
+            f.write(f"BuildID={build}")
+        with open(self.theirs + "/mcbrowser", "w") as f:
+            f.write("#!/bin/sh")
+        os.chmod(self.theirs + "/mcbrowser", 0o755)
+
+    def test_a_copy_of_the_installed_one(self):
+        app = mcbrowser.get()
+        self.assertTrue(app.startswith(self.home + "/"))
+        self.assertTrue(os.access(app + "/tor/tor", os.X_OK))      # its Tor stays out of the person's way
+        self.assertFalse(os.path.exists(self.theirs + "/tor"))
+        self.assertEqual(mcbrowser.get(), app)
+        self.install("2")                      # the person's was updated
+        self.assertNotEqual(mcbrowser.get(), app)
+
+    def test_no_internet(self):
+        os.remove(self.theirs + "/application.ini")
+        with mock.patch.object(mcbrowser, "_latest", side_effect=OSError("no route")):
+            with self.assertRaisesRegex(RuntimeError, "Check the internet"):
+                mcbrowser.get()
+        self.assertEqual([n for n in os.listdir(mcbrowser.folder()) if n.startswith("app-")], [])
+
+    def test_a_damaged_download_isnt_used(self):
+        os.remove(self.theirs + "/application.ini")
+        bad = os.path.join(self.theirs, "x")
+        with open(bad, "w") as f:
+            f.write("nonsense")
+        with mock.patch.object(mcbrowser, "_latest", return_value=("file://" + bad, "00")):
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                mcbrowser.get()
+        self.assertFalse(mcbrowser.ready())
+
+    def test_when_github_answers_no_more_questions(self):
+        links = "".join(f'<a href="/K/B/releases/download/v2/b.linux-{a}.tar.xz">b</a><span>sha256:{d * 64}</span>'
+                        for a, d in (("aarch64", "a"), ("x86_64", "b")))
+
+        def answer(url, timeout=0):
+            if "api." in url:
+                raise mcbrowser.urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+            r = io.BytesIO(links.encode())
+            r.geturl = lambda: "https://github.com/K/B/releases/tag/v2"
+            return r
+        with mock.patch.object(mcbrowser, "_open", answer), mock.patch.object(mcbrowser, "ARCH", "x86_64"):
+            self.assertEqual(mcbrowser._latest(),
+                             ("https://github.com/K/B/releases/download/v2/b.linux-x86_64.tar.xz", "b" * 64))
+
+    def test_nothing_is_read_out_of_sight(self):
+        shown = []
+        with mock.patch.object(web, "through", lambda url, *a: (shown.append(url), ("text/html", "<p>hello"))[1]), \
+                mock.patch.object(web.urllib.request, "build_opener", side_effect=AssertionError):
+            a = assistant.Assistant(lambda r: "once", auto=True)
+            with mock.patch.object(a, "oversee", lambda *x, **k: None):
+                self.assertIn("hello", a.run("open_page", {"url": "https://1.1.1.1/"})[0])
+        self.assertEqual(shown, ["https://1.1.1.1/"])
+
+
 STORE = '''
 import os
 SYSTEM = "deb"
@@ -1069,7 +1140,7 @@ class McosStore(Base):
 
 
 class Private(unittest.TestCase):
-    """A private chat never leaves this computer, whatever is set."""
+    """A private chat never leaves this computer, except to the person's server they picked for it."""
 
     def ask(self, conn, model="m"):
         a = assistant.Assistant(lambda r: "always", auto=True)
@@ -1108,6 +1179,41 @@ class Private(unittest.TestCase):
                 with remote.here():
                     self.assertEqual(self.ask(connections.LOCAL), "answered")
                     self.assertEqual(ollama.api(), ollama.API)
+
+    def test_a_picked_server_link_server(self):
+        folder = os.path.join(tempfile.mkdtemp(), "server-link")
+        os.makedirs(folder)
+        row = {"server": "s1", "name": "Rack", "host": "127.0.0.1:4001", "specs": {}}
+
+        def there(*rows):
+            with open(os.path.join(folder, "ai-computers.json"), "w") as f:
+                json.dump({"computers": rows}, f)
+        shown = {}
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(folder)), \
+                mock.patch.object(ollama, "call", lambda *a, **k: shown):
+            self.assertEqual(remote.servers(), [])
+            there(row, {**row, "server": "s2", "host": "8.8.8.8:4001"})
+            self.assertEqual(remote.servers(), [row], "only through Server Link on this computer")
+            with remote.at(remote.server("s1")):
+                self.assertEqual(ollama.api(), "http://127.0.0.1:4001")
+                self.assertEqual(self.ask(connections.LOCAL), "answered")
+                self.assertEqual(self.ask({"id": "c", "kind": "openai", "name": "x", "key": "k"}), "refused")
+                self.assertEqual(self.ask(connections.LOCAL, "x:cloud"), "refused")
+                shown["remote_host"] = "https://ollama.com:443"
+                self.assertEqual(self.ask(connections.LOCAL), "refused", "a server that passes it on")
+                shown.clear()
+                remote.set_foreign(row, True)
+                self.addCleanup(remote.set_foreign, row, False)
+                self.assertEqual(self.ask(connections.LOCAL), "refused", "someone else's computer")
+                remote.set_foreign(row, False)
+                there({**row, "server": "other"})
+                self.assertEqual(self.ask(connections.LOCAL), "refused", "another computer has that address now")
+                there()
+                self.assertEqual(self.ask(connections.LOCAL), "refused")
+            for r in ({**row, "own": True}, {**row, "host": "127.0.0.1:4002"}):
+                there(row)
+                with remote.at(r):
+                    self.assertEqual(self.ask(connections.LOCAL), "refused")
 
     def test_never_through_a_proxy(self):
         f = Fake((200, "application/json", '{"version": "1"}'))
@@ -1681,10 +1787,37 @@ class OwnAi(unittest.TestCase):
             return ([smart, quick] if prefer == "smart" else [quick, smart]), []
         for free, want in ((100, ["fast", "smart"]), (26, ["smart"])):
             with mock.patch.object(localai.picker, "recommend", recommend), \
-                    mock.patch.object(localai.catalog, "load", lambda **k: [1]), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [{"id": "x"}]), \
                     mock.patch.object(localai.hardware, "detect",
                                       lambda *a: mock.Mock(disk_free=free << 30)):
                 self.assertEqual([k for _, k in localai.pair()[1]], want)
+
+    def test_the_person_talks_to_gemma(self):
+        def c(name):
+            return picker.Choice({"id": name}, mock.Mock(speed=30 if "small" in name else 10), 0, mock.Mock(size=1 << 30))
+
+        def recommend(models, specs, use, prefer, ctx, want=4):
+            got = [c(m["id"]) for m in models]
+            return (got[::-1] if prefer == "fast" else got), []
+        for there, want in ((["qwen", "gemma-big", "qwen-small", "gemma-small"], ["gemma-small", "gemma-big"]),
+                            (["qwen", "gemma"], ["gemma"]), (["qwen", "qwen-small"], ["qwen-small", "qwen"])):
+            with mock.patch.object(localai.picker, "recommend", recommend), \
+                    mock.patch.object(localai.catalog, "load", lambda **k: [{"id": i} for i in there]), \
+                    mock.patch.object(localai.hardware, "detect", lambda *a: mock.Mock(disk_free=99 << 30)):
+                self.assertEqual([x.model["id"] for x, _ in localai.pair()[1]], want)
+
+    def test_chats_offer_only_gemma(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MCOS_LOCAL_AI_HOME": d}):
+            config.save_profile({"use": "chat", "ollama_name": "qwen3.5:9b", "ctx": 8192})
+            connections.remember_choice("local", "qwen3.5:9b")
+            self.assertEqual(connections.default_choice(), ("local", "qwen3.5:9b"), "there's no other yet")
+            self.assertEqual(connections.model_context("qwen3.5:9b"), 16384)
+            config.save_profile({"use": "chat", "ollama_name": "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "ctx": 32768})
+            self.assertIn("gemma", connections.default_choice()[1])
+            self.assertEqual([m for _, m, _ in connections.for_talking()], [connections.default_choice()[1]])
+            self.assertEqual(len(connections.choices()), 2, "others can still work in teams")
+            config.update(pick_models=True)
+            self.assertEqual(connections.default_choice(), ("local", "qwen3.5:9b"))
 
     def test_one_for_offline(self):
         def c(name, gb):
@@ -1699,6 +1832,14 @@ class OwnAi(unittest.TestCase):
         self.assertRaises(ValueError, localai.named, "a b; rm")
         self.assertRaises(ValueError, localai.named, "hf.co/x/stable-diffusion")
         self.assertEqual(localai.named(" qwen3:14b ").model["ollama"], "qwen3:14b")
+
+    def test_safe_computer_mixed_up(self):
+        """Small AIs look in the safe computer for a file of the person's own computer."""
+        a = assistant.Assistant(lambda r: None)
+        with tempfile.NamedTemporaryFile() as f, mock.patch.object(vm, "running", lambda: False):
+            text, bad = a.do_safe_read({"path": f.name})
+        self.assertTrue(bad)
+        self.assertIn("read_file", text)
 
     def test_safe_computer(self):
         asked = []
@@ -1716,17 +1857,39 @@ class OwnAi(unittest.TestCase):
             self.assertEqual(len(asked), 1)
             self.assertTrue(a.run("safe_computer_copy", {"folder": os.path.dirname(new)})[1])
             copy.assert_not_called()
+            # it finds a mistake after copying: its own copy is renewed, unless the person changed something there
+            a.approve, made = (lambda r: "once"), []
+
+            def out(p, path):
+                os.makedirs(p)
+                made.append(p)
+                with open(p + "/main.c", "w") as f:
+                    f.write(str(len(made)))
+            copy.side_effect = out
+            self.assertFalse(a.run("safe_computer_copy", {"folder": new})[1])
+            self.assertFalse(a.run("safe_computer_copy", {"folder": new})[1])
+            with open(new + "/main.c") as f:
+                self.assertEqual(f.read(), "2")
+            copy.side_effect = OSError("full")
+            self.assertTrue(a.run("safe_computer_copy", {"folder": new})[1])
+            self.assertEqual(os.listdir(os.path.dirname(new)), ["game"])
+            with open(new + "/main.c", "w") as f:
+                f.write("mine")
+            self.assertIn("already there", a.run("safe_computer_copy", {"folder": new})[0])
+            with open(new + "/main.c") as f:
+                self.assertEqual(f.read(), "mine")
         a.private = True
         self.assertEqual(a.tools, [])
         self.assertTrue(a.run("read_file", {"path": "/etc/hostname"})[1])
 
 
 class ServerLink:
-    """Server Link's service on this computer, with one machine that's made of nothing."""
+    """Server Link's service on this computer, with machines that are made of nothing."""
 
     def __init__(self, folder):
-        self.did, self.m, fake = [], None, self
+        self.did, self.ms, fake = [], {}, self
         self.hands = 0
+        self.code, self.out, self.stays = 0, "one\ntwo\n", False     # how commands end; it never gets ready
 
         class H(http.server.BaseHTTPRequestHandler):
             def answer(self):
@@ -1738,16 +1901,20 @@ class ServerLink:
                 elif path == "/places":
                     out = {"places": [{"device": "pc"}]}
                 elif path == "/machines" and self.command == "POST":
-                    fake.m = {"id": "ab", "place": "pc", "place_name": "Big PC", "name": json.loads(body)["name"], "cores": 4,
+                    mid = "ab" + "xyz"[len(fake.ms) - 1] * bool(fake.ms)
+                    fake.ms[mid] = {"id": mid, "system": json.loads(body)["system"], "made": len(fake.ms), "place": "pc", "place_name": "Big PC", "name": json.loads(body)["name"], "cores": 4,
                               "system_name": json.loads(body)["system"].title(), "state": "making", "note": "Installing", "width": 1280, "height": 800}
+                    fake.at = mid
                     out = fake.m
                 elif path == "/machines":
-                    out = {"machines": [fake.m] if fake.m else []}
-                elif path == "/on/pc/compute/ab":
-                    fake.m["state"] = {"making": "on"}.get(fake.m["state"], fake.m["state"])
+                    out = {"machines": sorted(fake.ms.values(), key=lambda m: m["id"], reverse=True)}
+                elif path.count("/") == 4:
+                    fake.at = path.split("/")[4]
+                    if fake.m["state"] == "making" and not fake.stays:
+                        fake.m["state"] = "on"
                     out = {**fake.m, "hands": False}
                 else:
-                    what = path.rsplit("/", 1)[1]
+                    fake.at, what = path.split("/")[4:6]
                     fake.did.append((what, json.loads(body) if self.command == "POST" else body))
                     if what == "picture":
                         out = b"\x89PNG" + bytes([len(fake.did)])
@@ -1756,12 +1923,14 @@ class ServerLink:
                     elif what == "run":
                         out = {"job": "j", "running": True, "code": None, "out": "one\n", "used": 0}
                     elif what == "job":
-                        out = {"job": "j", "running": False, "code": 0, "out": "one\ntwo\n", "used": 1}
+                        out = {"job": "j", "running": False, "code": fake.code, "out": fake.out, "used": 1}
                     elif what == "use" and fake.hands:
                         fake.hands -= 1
                         status, out = 409, {"error": "A person is using this machine's mouse and keyboard"}
                     elif what in ("on", "off"):
                         fake.m["state"] = {"on": "making"}.get(what, what)
+                    elif what == "delete":
+                        del fake.ms[fake.at]
                 out = out if isinstance(out, bytes) else json.dumps(out).encode()
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(out)))
@@ -1776,6 +1945,10 @@ class ServerLink:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         with open(os.path.join(folder, "compute.json"), "w") as f:
             json.dump({"host": f"127.0.0.1:{self.srv.server_port}", "token": "secret"}, f)
+
+    @property
+    def m(self):
+        return self.ms[self.at]
 
 
 class Machines(Base):
@@ -1798,7 +1971,7 @@ class Machines(Base):
         link = ServerLink(self.folder)
         self.assertTrue(machines.there())
         a.machines = True
-        self.assertEqual(len(self.names(a)), 8)
+        self.assertEqual(len(self.names(a)), 9)
         a.private = True
         self.assertEqual(a.tools, [])
         link.srv.shutdown()
@@ -1852,6 +2025,97 @@ class Machines(Base):
         self.assertIn("Only machines made", other.run("machine_off", {"delete": True})[0])
         self.assertIn("deleted", a.run("machine_off", {"delete": True})[0])
         link.srv.shutdown()
+
+    def chat(self, *messages):
+        a = assistant.Assistant(lambda r: "once")
+        a.machines, a.messages = True, list(messages)
+        return a
+
+    def test_two_with_one_name_arent_mixed_up(self):
+        link = ServerLink(self.folder)
+        for system in ("debian", "cachyos"):            # (from before names were kept apart)
+            machines.new("FirefoxVM", system).refresh()
+        said = [{"role": "user", "text": "x"}, {"role": "tool", "id": "1", "name": "machine_new", "text": "", "machine": "ab", "made": True}]
+        for want in ({}, {"machine": "firefoxvm"}):
+            self.assertEqual(self.chat(*said).which(want).info["system"], "debian")
+            self.assertEqual(self.chat().which({"machine": "firefoxvm"}).info["system"], "cachyos")
+        # the same again is the one that's there; another system gets another name
+        a = self.chat(*said)
+        text = a.run("machine_new", {"name": "firefoxvm", "system": "debian"})[0]
+        self.assertIn("already", text)
+        self.assertEqual(len(link.ms), 2)
+        a.run("machine_new", {"name": "FirefoxVM", "system": "fedora"})
+        self.assertEqual(sorted(m["name"] for m in link.ms.values()), ["FirefoxVM", "FirefoxVM", "FirefoxVM 2"])
+        a.machine = None
+        self.assertEqual(a.which({"machine": "FirefoxVM"}).name, "FirefoxVM 2")
+        # it may delete what it made, also after another question
+        self.assertIn("deleted", self.chat(*said).run("machine_off", {"machine": "ab", "delete": True})[0])
+        self.assertNotIn("ab", link.ms)
+        link.srv.shutdown()
+
+    def test_stopping_doesnt_leave_a_half_made_one(self):
+        link = ServerLink(self.folder)
+        link.stays, stop = True, []
+        a = assistant.Assistant(lambda r: "once", cancelled=lambda: bool(stop))
+        a.machines, a.status = True, stop.append
+        with self.assertRaises(providers.Cancelled):
+            a.run("machine_new", {"name": "x"})
+        self.assertEqual((link.ms, a.machine), ({}, None))
+        link.srv.shutdown()
+
+    def test_what_a_machine_is_said_with_it(self):
+        link = ServerLink(self.folder)
+        a = self.chat()
+        text = a.run("machine_new", {"name": "x", "system": "cachyos"})[0]
+        self.assertIn("Firefox", text)
+        self.assertIn("pacman -S", text)
+        link.code, link.out = 127, "/home/ai/.jobs/1.sh: line 3: wget: command not found"
+        self.assertIn("wget isn't installed on x, which runs Cachyos", a.run("machine_command", {"command": "wget x.org"})[0])
+        link.out = "sudo: apt: command not found"
+        self.assertIn("install programs there with `sudo pacman", a.run("machine_command", {"command": "sudo apt install wget -y"})[0])
+        text = a.run("machine_command", {"command": "wget https://ftp.mozilla.org/firefox-latest.tar.bz2"})[0]
+        self.assertIn("Firefox is already installed", text)
+        link.code, link.out = machines.NOT_THERE, "Programs that are there: Kate"
+        text, bad = a.run("machine_open", {"program": "gimp"})
+        self.assertTrue(bad and "pacman -Ss" in text and "Kate" in text, text)
+        link.code, link.out = 0, "Firefox is open."
+        with mock.patch.object(assistant.time, "sleep"):
+            text, bad = a.run("machine_open", {"program": "firefox"})
+        self.assertTrue(not bad and text.startswith("Firefox is open."), text)
+        self.assertTrue(a.picture)
+        self.assertEqual(machines.tip("x", "debian", "Debian", "i", "make", "error: no"), "")
+        link.srv.shutdown()
+
+    def test_opening_a_program_by_its_name(self):
+        home = tempfile.mkdtemp()
+        apps = os.path.join(home, ".local/share/applications")
+        os.makedirs(apps)
+        os.makedirs(home + "/.jobs")
+        show = os.path.join(home, "show")
+        with open(show, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s|' \"$@\" > {home}/said\nsleep 3\n")
+        os.chmod(show, 0o755)
+        for name, text in {"firefox-esr": f"Name=Firefox ESR\nGenericName=Web Browser\nExec={show} fox %u",
+                           "org.kde.zork": f"Name=Zork\nExec={show} \"a b\" %F --end",
+                           "bad": "Name=Bad Zork\nExec=false"}.items():
+            with open(os.path.join(apps, name + ".desktop"), "w") as f:
+                f.write(f"[Desktop Entry]\nType=Application\n{text}\n")
+
+        def opens(*a):
+            r = subprocess.run(["bash", "-c", machines.opening(*a)], env={**os.environ, "HOME": home}, capture_output=True, text=True)
+            said = None
+            if os.path.exists(home + "/said"):
+                with open(home + "/said") as f:
+                    said = f.read()
+                os.remove(home + "/said")
+            return r.returncode, r.stdout.strip(), said
+        self.assertEqual(opens("Firefox"), (0, "Firefox ESR is open.", "fox|"))
+        self.assertEqual(opens("web browser", "https://x.org"), (0, "Firefox ESR is open.", "fox|https://x.org|"))
+        self.assertEqual(opens("zork", "/a c"), (0, "Zork is open.", "a b|/a c|--end|"))
+        self.assertEqual(opens("bad zork")[0], 1)
+        code, text, _ = opens("no-such-thing")
+        self.assertEqual(code, machines.NOT_THERE)
+        self.assertIn("Zork", text)
 
     def test_pictures_reach_every_kind_of_ai(self):
         call = {"id": "c1", "name": "machine_look", "args": {}}
@@ -1966,6 +2230,20 @@ class Overseers(Base):
             overseers.decide(action, ["y"], {"OpenAI"})
             self.assertFalse(self.asked[1])
             self.assertIn(action, self.asked[0])
+
+    def test_they_know_which_git_commands_only_read(self):
+        o, seen = overseers.OVERSEERS[0], []
+        mock.patch.stopall()
+
+        def chat(tag, messages, **k):
+            seen.append(messages)
+            return {"content": json.dumps({"does": "w", "harm": "none", "vote": "allow"})}
+        with mock.patch.object(overseers.ollama, "chat", chat):
+            for action in ("run_command\ncommand: git fsck", "run_command\ncommand: ls"):
+                overseers.vote(o, overseers._question(["fix my git project"], action))
+        self.assertIn(overseers.GIT, seen[0][0]["content"])
+        self.assertIn("git fsck", seen[0][-1]["content"], "they still decide it themselves")
+        self.assertNotIn(overseers.GIT, seen[1][0]["content"], "everything else is judged as before")
 
     def test_reading_a_vote(self):
         o = overseers.OVERSEERS[0]

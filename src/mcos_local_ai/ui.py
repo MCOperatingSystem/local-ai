@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The MCOS AI window: chats on the left, the conversation in the middle, and a browser on the
-right when the AI uses one."""
+"""The MCOS AI window: chats on the left, the conversation in the middle, and what the
+AI made on the right. Its browser is a window of its own (own_browser.py)."""
 
 import base64
 import getpass
@@ -19,9 +19,9 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QIn
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
-from . import (artifact_panel, artifacts, assistant, block, browser_panel, chatgpt, chats, config, connections, guard,
-               hardware, home, localai, machines, office, ollama, overseers, pages, paths, projects, providers, ratings,
-               remote, schedule, support, team, vm, voice)
+from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, coding, config, connections, crew, export,
+               github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
+               projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode, osdep
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -253,7 +253,7 @@ class Answer(QWidget):
                 self.parts[i] = (kind, lang, body, self.parts[i][3])
 
 
-STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web page", "url"),
+STEPS = {"web_search": ("Search the web in the browser", "query"), "open_page": ("Read a web page in the browser", "url"),
          "wikipedia": ("Read offline Wikipedia", "query"),
          "country_facts": ("Look up countries", "countries"),
          "list_folder": ("Look in a folder", "path"),
@@ -270,15 +270,25 @@ STEPS = {"web_search": ("Search the web", "query"), "open_page": ("Read a web pa
          "browser_click": ("Click in the browser", ""),
          "browser_type": ("Type in the browser", "text"),
          "safe_computer": ("Use its safe computer", "command"),
+         "safe_read": ("Read a file in its safe computer", "path"),
+         "safe_write": ("Write a file in its safe computer", "path"),
+         "safe_edit": ("Change a file in its safe computer", "path"),
+         "safe_computer_put": ("Copy into its safe computer", "path"),
          "safe_computer_copy": ("Copy its work to your files", "folder"),
+         "build_project": ("Compile on the network's computers", "path"),
          "team_send": ("Write to its teammate", "to"),
          "team_wait": ("Wait for its teammates", ""),
+         "agents_start": ("Start agents", "task"),
+         "share_out": ("Share out the work", "shared"),
          "github_clone": ("Copy a project from GitHub", "repo"),
          "github_pull_request": ("Open a pull request on GitHub", "title"),
-         "github_read": ("Read on GitHub", "path"),
+         "github_read": ("Read on GitHub", "what"),
+         "github_search": ("Search GitHub", "query"),
+         "github_act": ("Do on GitHub", "action"),
          "machine_new": ("Get a machine to work in", "name"),
          "machine_list": ("Look which machines there are", ""),
          "machine_command": ("Run in its machine", "command"),
+         "machine_open": ("Open in its machine", "program"),
          "machine_look": ("Look at its machine's screen", ""),
          "machine_use": ("Use its machine", "action"),
          "machine_put": ("Copy into its machine", "path"),
@@ -385,6 +395,10 @@ class Step(QWidget):
         """What it waits for, like a download."""
         self.wait, self.news = text, time.monotonic()
         self._label()
+
+    def heard(self):
+        """Something happened that it waits for."""
+        self.news = time.monotonic()
 
     def flip(self):
         self.body.setVisible(self.body.isHidden())
@@ -600,8 +614,25 @@ class Composer(QFrame):
 
     def fill_team(self):
         self.mates.clear()
+        self.mates.setToolTipsVisible(True)
+        chat = self.win.chat
+        a = self.mates.addAction("A manager that hands out the work", lambda: self.win.set_manager(not chat.get("manager")))
+        a.setToolTip("One AI splits what you ask into tasks and starts as many agents as it takes, each with the AI that's "
+                     "best at it. They work together on this PC and on every PC that shares its AI")
+        a.setCheckable(True)
+        a.setChecked(bool(chat.get("manager")))
+        self.mates.addSeparator()
+        if chat.get("manager"):
+            online = connections.saved()
+            if online:
+                self.mates.addAction("It may also use").setEnabled(False)
+            for c in online:
+                a = self.mates.addAction(c.get("name") or "Online AI", lambda c=c["id"]: self.win.flip_online(c))
+                a.setCheckable(True)
+                a.setChecked(c["id"] not in (chat.get("without") or []))
+            return
         self.mates.addAction("Work together on this chat").setEnabled(False)
-        have, menus = self.win.chat.get("team") or [], {}
+        have, menus = chat.get("team") or [], {}
         for pick, group, name in team.options():
             if self.win.choice and pick[:2] == list(self.win.choice) and pick[2] in (
                     "", "here" if not remote.active() else None):
@@ -667,7 +698,7 @@ class Composer(QFrame):
     def fill(self):
         self.models.clear()
         last = None
-        every = connections.choices()
+        every = connections.for_talking()
         own = {m: ratings.of(m) for c, m, _ in every if c["kind"] == "local"}
         best = ratings.best(own)
         for c, m, name in every:
@@ -699,7 +730,7 @@ class Composer(QFrame):
         self.mode.setText("Asks first ▾" if not self.win.auto else "Full autonomy ▾"
                           if team.full() and self.win.own_ai() else "On its own ▾" if self.width() < 520 else "Works on its own ▾")
         n = len((self.win.chat or {}).get("team") or [])
-        self.team.setText(f"Team of {n + 1} ▾" if n else "Team ▾")
+        self.team.setText("Manager ▾" if (self.win.chat or {}).get("manager") else f"Team of {n + 1} ▾" if n else "Team ▾")
         self.mic.setText("■ Done" if self.win.talking.state == "listening" and not self.win.talking.free else "🎙")
         for w in (self.plus, self.mode, self.team, self.model):
             w.setVisible(not self.win.private())      # a private chat only talks
@@ -760,8 +791,10 @@ class Composer(QFrame):
                 lambda m=m: self.change(m), "small", "Waiting. Click to change it")
             if m["files"]:
                 words.setText("📎 " + words.text())
-            r = row(tool("Send now", lambda m=m: self.win.send_now(m), "small",
-                         "Stops what it's doing and sends this one"),
+            soon, later = self.win.heard_by_team(m), self.win.agents_at_work()
+            # (while agents work nothing here stops them: only the stop button does)
+            r = row(lab("Answers in a moment" if soon else "After the agents", "soft") if soon or later else
+                    tool("Send now", lambda m=m: self.win.send_now(m), "small", "Stops what it's doing and sends this one"),
                     tool("✕", lambda m=m: self.win.take_out(m), "small", "Don't send it"),
                     stretch=-1)
             r.insertStretch(0, 1)
@@ -785,6 +818,8 @@ class Composer(QFrame):
     def change(self, m):
         """A waiting message goes back into the box, before what's already there."""
         self.win.take_out(m)
+        if m.get("taken"):                # it's being answered already
+            return
         self.begin("\n".join(x for x in (m["text"], self.box.toPlainText()) if x))
         self.files = m["files"] + self.files
         self.show_files()
@@ -819,7 +854,7 @@ class Worker(QThread):
                                          team.full())
         self.brain.faults = faults
         if not chat.get("vault"):
-            chat["system"] = assistant.renewed(chat["system"], browser_panel.AVAILABLE)
+            chat["system"] = assistant.renewed(chat["system"], own_browser.AVAILABLE)
         self.brain.allowed = allowed
         self.brain.guard = guard.Guard(chat)
         self.brain.private = bool(chat.get("vault"))
@@ -856,8 +891,13 @@ class Worker(QThread):
         self._ready.set()
 
     def run(self):
-        if self.chat.get("vault"):        # never anywhere but on this computer
-            with remote.here():
+        if self.chat.get("vault"):        # never anywhere but on this computer or the server they picked
+            sid = self.chat.get("server")
+            at = remote.server(sid) if sid else None
+            if sid and not at:
+                return self.ended.emit(providers.ProviderError(
+                    f"The AI on {self.chat['place']} isn't on right now, so nothing was sent. Turn it on and try again."))
+            with remote.at(at):
                 return self.answer_chat("local", self.chat["model"])
         self.answer_chat(*self.choice)
 
@@ -881,13 +921,21 @@ class Worker(QThread):
         local = conn["kind"] == "local"
         picks = [] if self.brain.private else self.chat.get("team") or []
         self.team = self.brain.team = None
-        if picks:
+        system, stream = self.chat["system"], providers.stream
+        if self.chat.get("manager") and not self.brain.private:
+            t = crew.Crew(self.brain, conn, model, self.chat, self.mate, self.tell, lambda: self.stopped)
+            self.team = t
+            system, stream = system + t.about(t.lead), t.stream(t.lead)
+        else:
+            ollama.stop_crew()            # (its memory is needed again)
+        if picks and not self.team:
             t = team.Team(self.brain, conn, model, picks, self.mate, self.tell, lambda: self.stopped, self.memory)
             self.team = self.brain.team = t if len(t.members) > 1 else None
+            system += t.about(t.lead) if self.team else ""
         try:
-            self.brain.ask(conn, model, self.chat["system"], self.messages, self.event.emit,
+            self.brain.ask(conn, model, system, self.messages, self.event.emit,
                            self.chat.get("ctx") or (
-                               connections.model_context(model) if local else None))
+                               connections.model_context(model) if local else None), stream)
         finally:
             if self.team:
                 self.team.close()
@@ -1061,7 +1109,7 @@ class Conversation(Page):
         super().__init__()
         self.win = win
         self.lay.addStretch(1)
-        self.follow, self.made = True, {}
+        self.follow, self.made, self.pulls = True, {}, {}
         bar = self.verticalScrollBar()
         bar.rangeChanged.connect(lambda _, top: bar.setValue(top) if self.follow else None)
         bar.valueChanged.connect(self._moved)
@@ -1076,7 +1124,7 @@ class Conversation(Page):
     def show_chat(self, chat):
         clear(self.lay)
         self.lay.addStretch(1)
-        self.follow, self.made = True, {}
+        self.follow, self.made, self.pulls = True, {}, {}
         steps = {}
         for m in chat["messages"]:
             if m["role"] == "user":
@@ -1091,6 +1139,8 @@ class Conversation(Page):
                 steps[m["id"]].finish(not m.get("error"), m["text"])
             if m.get("artifact"):
                 self.add_made(m["artifact"])
+        for ref in (chat.get("pulls") or [])[-3:]:
+            self.add_pull(ref)
         if chat["messages"] and chat["messages"][-1]["role"] == "assistant":
             self.add_actions(chat)
 
@@ -1135,6 +1185,14 @@ class Conversation(Page):
         self.made[aid] = self.add(btn(f"{a['title'].replace('&', '&&')}\n{pages.KINDS.get(a['kind'], '')}, click to open",
                                       lambda: self.win.show_artifact(aid), "card"))
 
+    def add_pull(self, ref):
+        """How a pull request is doing; there's one card for each, where it was last worked on."""
+        old = self.pulls.pop(ref, None)
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self.pulls[ref] = self.add(github_page.PullCard(self.win, ref))
+
     def add_actions(self, chat):
         last = next((m["text"] for m in reversed(chat["messages"])
                      if m["role"] == "assistant" and m.get("text")), "")
@@ -1149,6 +1207,9 @@ class Conversation(Page):
         r.insertWidget(1, tool("Try again", self.win.retry))
         if last:
             r.insertWidget(1, tool("Read aloud", lambda: self.win.talking.read(last), "small", "Click again to stop"))
+        r.insertWidget(r.count() - 1, tool("Export", lambda: self.win.export(chat["id"]), "small",
+                                           "Save this chat as a file" if chat.get("vault") else
+                                           "Save this chat with every step and every page the AI opened"))
         w.setLayout(r)
         self.under = self.add(w)
 
@@ -1170,6 +1231,9 @@ class Conversation(Page):
             buttons.append(btn(e.link_text, lambda: open_link(e.link), "line"))
         if getattr(e, "settings", False):
             buttons.append(btn("Open Settings", self.win.open_settings, "line"))
+        buttons.append(btn("Export", lambda: self.win.export(self.win.chat["id"]), "line",
+                           "Save this chat as a file" if self.win.private() else
+                           "Save this chat with every step and every page the AI opened"))
         lay.addLayout(row(*buttons))
         if getattr(e, "detail", ""):
             f.setToolTip(e.detail)
@@ -1180,7 +1244,8 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(NAME)
-        self.setWindowIcon(QIcon.fromTheme("applications-science"))
+        self.setWindowIcon(QIcon.fromTheme("mcos-local-ai", QIcon(
+            paths.bundled("icon.png") or paths.bundled("mcos-local-ai.svg") or "")))
         self.resize(1180, 780)
         self.worker = self.chat = self.live = self.thinking = self.step = None
         self.auto, self.signing = config.load().get("works_alone") is not False, False
@@ -1199,9 +1264,11 @@ class Window(QMainWindow):
         self.allowed, self.pending = set(), ""
         self.memory, self.mates = {}, {}  # what teammates remember, and their steps in the chat
         self.waiting = []                 # messages for this chat, sent while the AI was busy
-        self.system = assistant.system_prompt(browser_panel.AVAILABLE)
-        self.browser = browser_panel.Browser(self.show_browser) if browser_panel.AVAILABLE \
-            else None
+        self.system = assistant.system_prompt(own_browser.AVAILABLE)
+        self.browser = own_browser.Browser() if own_browser.AVAILABLE else None
+        if self.browser and mcbrowser.screen():
+            web.through = own_browser.fetch       # the person sees every page an AI reads
+            background(lambda w: mcbrowser.get(fresh=True), failed=lambda e: None)   # so it's there in time
         chats.import_old(self.system)
         self.choice = connections.default_choice()
 
@@ -1219,7 +1286,7 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.setMinimumWidth(420)
         self.splitter.addWidget(self.stack)
-        self.panel = self.shelf = None    # the browser, and what the AI made: one of them at a time
+        self.shelf = None                 # what the AI made
 
         # the chat page: greeting or conversation, with the message box under it
         self.chat_page = QWidget()
@@ -1320,7 +1387,8 @@ class Window(QMainWindow):
         self.projects_btn = btn("Projects", self.open_projects, "nav")
         self.made_btn = btn("Artifacts", lambda: self._page(pages.MadePage(self)), "nav",
                             "Apps, charts and documents the AI made for you")
-        for b in (self.projects_btn, self.made_btn):
+        self.github_btn = btn("GitHub", self.open_github, "nav", "Your issues, pull requests and repositories")
+        for b in (self.projects_btn, self.made_btn, self.github_btn):
             b.setCheckable(True)
             lay.addWidget(b)
         self.search = QLineEdit()
@@ -1367,11 +1435,13 @@ class Window(QMainWindow):
         w = QWidget()
         w.setObjectName("private")
         w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        lay = row(lab("🔒 Private chat, encrypted with your passphrase", "soft"),
+        self.lock_text = lab("", "soft")
+        self.delete_btn = btn("Delete", self.delete_private, "line")
+        self.lock_btn = btn("", self.escape, "line")
+        lay = row(self.lock_text,
                   btn(support.HELP_LINK, lambda: QMessageBox.information(
                       self, support.HELP_LINK, support.HELP_NUMBERS), "line"),
-                  btn("Delete", self.delete_private, "line"),
-                  btn("Lock (Esc)", self.new_chat, "line"), stretch=0)
+                  self.delete_btn, self.lock_btn, stretch=0)
         lay.setContentsMargins(24, 8, 24, 8)
         w.setLayout(lay)
         return w
@@ -1419,6 +1489,7 @@ class Window(QMainWindow):
         menu.addAction("Rename", lambda: self.rename_chat(cid, c["title"]))
         self.project_menu(menu.addMenu("Project"), c)
         menu.addAction("Save as file", lambda: self.save_as(cid))
+        menu.addAction("Export with everything it did", lambda: self.export(cid))
         menu.addAction("Delete", lambda: self.delete_chat(cid, c["title"]))
         menu.exec(self.list.mapToGlobal(pos))
 
@@ -1459,6 +1530,42 @@ class Window(QMainWindow):
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, NAME, f"This couldn't be saved: {e}")
 
+    def export(self, cid):
+        """The chat with every step and page, for someone who should see what went wrong."""
+        try:
+            chat = self.chat if self.chat and self.chat["id"] == cid else chats.load(cid)
+        except (OSError, ValueError):
+            return self.fill_chats()
+        self.note("Getting the export ready…")
+
+        private = bool(chat.get("vault"))
+
+        def ready(made):
+            if private and self.chat is not chat:
+                return                    # they closed it meanwhile
+            self.note("")
+            title, text, checked = made
+            path, _ = QFileDialog.getSaveFileName(self, "Export this chat", os.path.join(
+                os.path.expanduser("~"), export.file_name(title)), "Text (*.md)")
+            if not path:
+                return
+            try:
+                assistant.save_text(path, text)
+            except OSError as e:
+                return QMessageBox.warning(self, NAME, f"This couldn't be saved: {e.strerror or e}")
+            self.note(f"Saved as {assistant.shown(path)}. " + (
+                "It isn't encrypted: whoever has the file can read it." if private else
+                "The files and pages the AI read are in it too.")
+                      + ("" if checked else " The small AI that looks for passwords isn't ready, so check it for "
+                         "passwords before you send it."))
+
+        def failed(why):
+            if private and self.chat is not chat:
+                return
+            self.note("")
+            QMessageBox.warning(self, NAME, f"This couldn't be exported: {why}")
+        background(lambda w: export.make(chat, w.progress.emit), ready, failed, self.note)
+
     def rename_chat(self, cid, old):
         title, ok = QInputDialog.getText(self, "Rename chat", "Name:", text=old)
         if ok and title.strip():
@@ -1484,15 +1591,14 @@ class Window(QMainWindow):
 
     def show_page(self, w):
         old = self.stack.currentWidget()
-        if w is not self.chat_page:
+        if w is not self.chat_page and not self.unsaved():       # (that one waits: it would be lost)
             self.lock()
         self.stack.setCurrentWidget(w)
-        if self.panel:
-            self.panel.setVisible(self.browsing and w is self.chat_page)
         if self.shelf:
             self.shelf.setVisible(self.showing and w is self.chat_page)
         self.projects_btn.setChecked(isinstance(w, (pages.ProjectsPage, pages.ProjectPage)))
         self.made_btn.setChecked(isinstance(w, pages.MadePage))
+        self.github_btn.setChecked(isinstance(w, github_page.GitHubPage))
         if old not in (w, self.chat_page):
             self.stack.removeWidget(old)
             old.deleteLater()
@@ -1511,6 +1617,9 @@ class Window(QMainWindow):
 
     def open_projects(self):
         self._page(pages.ProjectsPage(self))
+
+    def open_github(self):
+        self._page(github_page.GitHubPage(self))
 
     def open_project(self, pid):
         if projects.load(pid):
@@ -1549,6 +1658,7 @@ class Window(QMainWindow):
         for the timer."""
         if not failed:
             self.keep_offline()
+            self.keep_talker()
         self.keep_overseers()
 
     def keep_offline(self):
@@ -1564,6 +1674,14 @@ class Window(QMainWindow):
         else:
             self.setup.start(offline=True)
 
+    def keep_talker(self):
+        """The person talks to Gemma. Where only other AIs were set up, it comes along by itself, once."""
+        cfg, have = config.load(), connections.local_models()
+        if self.choice and self.choice[0] == "local" and have and not self.setup.job and not remote.active() and \
+                not cfg.get("pick_models") and cfg.get("talker") is not False and \
+                not any(connections.talks(m) for m, _, _ in have):
+            self.setup.start(talker=True)
+
     def watched(self):
         """The makers of the AIs that may answer now: the picked one and the one that steps in."""
         out = []
@@ -1572,7 +1690,8 @@ class Window(QMainWindow):
             if self.choice[0] != "local":
                 out += [overseers.makers(connections.LOCAL, m)
                         for m, _, _ in connections.local_models()[:1]]
-        out += team.watched((self.chat or {}).get("team") or [])
+        chat = self.chat or {}
+        out += team.watched(crew.pool(chat) if chat.get("manager") else chat.get("team") or [])
         return out
 
     def keep_overseers(self):
@@ -1627,8 +1746,11 @@ class Window(QMainWindow):
 
     def model_ready(self, profile):
         empty = not self.chat or not self.chat["messages"]
-        if self.choice is None or (empty and self.choice[0] == "local"):
+        if self.choice is None or (empty and self.choice[0] == "local" and (
+                "local", profile["ollama_name"]) in [(c["id"], m) for c, m, _ in connections.for_talking()]):
             self.pick_model("local", profile["ollama_name"])
+        if self.worker is None:
+            self.connections_changed()        # (a chat with another AI goes on with Gemma)
         page = self.stack.currentWidget()
         if isinstance(page, WelcomePage):
             self.back_to_chat()
@@ -1653,12 +1775,45 @@ class Window(QMainWindow):
         self.refresh()
         self.keep_ready()
 
+    def set_manager(self, on):
+        """Has an AI manage agents in this chat and in new ones. In general that's Gemma; they can pick
+        another one below."""
+        self.chat["manager"] = on
+        config.update(manager=on)
+        self.choose_manager()
+        if self.chat["messages"] and not self.worker:
+            self.save_chat()
+        self.refresh()
+        self.keep_ready()
+
+    def choose_manager(self):
+        """Gemma answers in a chat with a manager, and in the others who answered before."""
+        if self.managed:
+            self.choice, self.managed = self.managed, None
+        gemma = crew.manager() if self.chat.get("manager") and self.choice else None
+        if gemma and not (self.choice[0] == "local" and "Google" in overseers.makers(connections.LOCAL, self.choice[1])):
+            self.managed, self.choice = self.choice, ("local", gemma)
+
+    managed = None                        # which AI answered before there was a manager
+
+    def flip_online(self, cid):
+        """Whether the manager may use this company's AIs in this chat."""
+        without = self.chat.get("without") or []
+        self.chat["without"] = [c for c in without if c != cid] if cid in without else without + [cid]
+        self.keep_ready()
+
     def private(self):
         return bool(self.chat and self.chat.get("vault"))
+
+    def unsaved(self):
+        """A private chat without a passphrase: closing it is the end of it."""
+        return self.private() and isinstance(self.chat["vault"], secure.Unsaved)
 
     def open_private(self):
         if self.leave_chat():
             self._page(PrivatePage(self))
+        else:
+            self.private_btn.setChecked(self.private())
 
     def start_private(self, vault, data, profile):
         msgs = [{"role": m["role"], "text": m["content"],
@@ -1667,10 +1822,13 @@ class Window(QMainWindow):
                 if m.get("role") in ("user", "assistant") and m.get("content")]
         self.start_chat({"id": None, "title": "Private chat", "messages": msgs, "vault": vault,
                          "system": support.system_for(profile["ollama_name"]),
+                         "server": profile.get("server"),
+                         "place": (remote.server(profile.get("server")) or {}).get("name") or "this PC",
                          "model": profile["ollama_name"], "ctx": int(profile.get("ctx") or 8192)})
 
     def lock(self):
-        """Closes a private chat: what's on the screen and the key are gone."""
+        """Closes a private chat: what's on the screen and the key are gone. One without a passphrase
+        is gone altogether."""
         if not self.private():
             return
         if self.worker:
@@ -1690,13 +1848,14 @@ class Window(QMainWindow):
             self.stop()
         vault = self.chat["vault"]
         vault.lock()
-        from . import secure
         secure.forget(vault.pid)
         config.delete_profile(vault.pid)
         self.new_chat()
 
     def escape(self):
-        if self.private():
+        """At once, without asking: someone may be walking in."""
+        if self.private() and self.stack.currentWidget() is self.chat_page:
+            self.lock()
             self.new_chat()
 
     def save_chat(self):
@@ -1709,23 +1868,7 @@ class Window(QMainWindow):
                         "shown": [["you" if m["role"] == "user" else "ai", m["text"]]
                                   for m in msgs]})
 
-    def show_browser(self):
-        if self.panel is None:
-            self.panel = browser_panel.Panel(self.close_browser)
-            self.splitter.addWidget(self.panel)
-        self.browsing = True
-        self.close_shelf()
-        if self.panel.isHidden() and self.stack.currentWidget() is self.chat_page:
-            self.panel.show()
-            w = self.splitter.width()
-            self.splitter.setSizes([w // 2, w // 2])
-        return self.panel
-
-    browsing = showing = False
-
-    def close_browser(self):
-        self.browsing = False
-        self.panel.hide()
+    showing = False
 
     def show_artifact(self, aid):
         """Opens what the AI made beside the chat."""
@@ -1735,14 +1878,11 @@ class Window(QMainWindow):
             self.splitter.addWidget(self.shelf)
         if not self.shelf.show_one(aid):
             return
-        if self.panel:
-            self.close_browser()
         self.showing = True
         if self.shelf.isHidden() and self.stack.currentWidget() is self.chat_page:
             self.shelf.show()
             w = self.splitter.width()
-            self.splitter.setSizes([w // 2 if x in (self.stack, self.shelf) else 0
-                                    for x in map(self.splitter.widget, range(self.splitter.count()))])
+            self.splitter.setSizes([w // 2, w // 2])
 
     def close_shelf(self):
         self.showing = False
@@ -1794,7 +1934,7 @@ class Window(QMainWindow):
     # --- the chat ---------------------------------------------------------------------------------
 
     def connections_changed(self):
-        if self.choice and self.choice not in [(c["id"], m) for c, m, _ in connections.choices()]:
+        if self.choice and self.choice not in [(c["id"], m) for c, m, _ in connections.for_talking()]:
             self.choice = connections.default_choice()
         self.refresh()
         self.keep_offline()
@@ -1813,6 +1953,11 @@ class Window(QMainWindow):
         self.talk.setVisible(not empty)
         private = self.private()
         self.lockbar.setVisible(private)
+        unsaved = self.unsaved()
+        self.lock_text.setText("🔒 Private chat. It isn't saved: when you close it, it's gone" if unsaved else
+                               "🔒 Private chat, encrypted with your passphrase")
+        self.lock_btn.setText("Close (Esc)" if unsaved else "Lock (Esc)")
+        self.delete_btn.setVisible(not unsaved)
         self.ideas.setVisible(empty and not private)
         away = bool(remote.active())
         self.home_btn.setChecked(away or isinstance(self.stack.currentWidget(), HomePage))
@@ -1825,7 +1970,7 @@ class Window(QMainWindow):
         self.foot.setText(
             self.said or "" if not conn or self.said else "This AI runs on your own server. AI can make mistakes."
             if conn.get("own") else f"What you write and what it looks at is sent to {who}. AI can make mistakes."
-            if who else f"This AI runs on {'this PC' if private else place()}. AI can make mistakes."
+            if who else f"This AI runs on {self.chat['place'] if private else place()}. AI can make mistakes."
             + (" It's slow because it runs on the processor: check the graphics card's driver."
                if self.slow else ""))
 
@@ -1834,7 +1979,10 @@ class Window(QMainWindow):
 
     def leave_chat(self):
         """False when the AI is still working, or messages still wait, and the person wants to
-        stay. A private chat is locked at once, without asking."""
+        stay. A private chat is locked at once, without asking, unless it would be lost."""
+        if self.unsaved() and self.chat["messages"] and QMessageBox.question(
+                self, NAME, "This private chat isn't saved. Close it for good?") != QMessageBox.StandardButton.Yes:
+            return False
         self.lock()
         if self.worker is None and not self.waiting:
             return True
@@ -1850,18 +1998,19 @@ class Window(QMainWindow):
 
     def new_chat(self, project=None):
         if not self.leave_chat():
-            return
-        self.start_chat(chats.new(assistant.system_prompt(browser_panel.AVAILABLE), project))
+            return False
+        self.start_chat(chats.new(assistant.system_prompt(own_browser.AVAILABLE), project))
 
     def start_chat(self, chat):
         self.chat, self.allowed, self.memory = chat, set(), {}
+        if "manager" not in chat and not chat["messages"] and not chat.get("vault"):
+            chat["manager"] = config.load().get("manager") is True
+        self.choose_manager()
         self.drop_waiting()
         self.talking.end()
         self.said = ""
         if self.composer.editing:
             self.composer.forget_edit()
-        if self.panel:
-            self.close_browser()
         self.close_shelf()
         hour = time.localtime().tm_hour
         part = "morning" if 5 <= hour < 12 else "afternoon" if 12 <= hour < 18 else "evening"
@@ -1888,7 +2037,9 @@ class Window(QMainWindow):
         """Sends it, or lets it wait its turn while the AI is busy. instead: the earlier message it
         replaces; what came after that one goes."""
         if self.worker:
-            self.waiting.append({"text": text, "files": list(files), "research": research})
+            m = {"text": text, "files": list(files), "research": research}
+            self.waiting.append(m)
+            self.offer_team()
             self.composer.show_queue()
             return True
         if self.choice is None and not self.private():
@@ -1897,6 +2048,7 @@ class Window(QMainWindow):
         at = next((i for i, x in enumerate(self.chat["messages"]) if x is instead), None)
         if at is not None:
             del self.chat["messages"][at:]
+            export.forget_after(self.chat, at)
             self.memory = {}
             self.talk.show_chat(self.chat)
         m = {"role": "user", "text": text, "files": list(files), **({"research": True} if research and text else {})}
@@ -1918,11 +2070,33 @@ class Window(QMainWindow):
         if self.waiting:
             self.send_now(self.waiting[0])
 
+    def crew(self):
+        """The manager's team that's at work, or None."""
+        t = self.worker.team if self.worker else None
+        return t if isinstance(t, crew.Crew) and not t.closed else None
+
+    def agents_at_work(self):
+        return bool((c := self.crew()) and c.working)
+
+    def heard_by_team(self, m):
+        return bool((c := self.crew()) and any(x is m for x in c.said))
+
+    def offer_team(self):
+        """While agents work, the manager answers what's waiting without stopping them."""
+        if c := self.crew():
+            for m in self.waiting:
+                if not m.get("research") and not any(x is m for x in c.said):
+                    c.hear(m)
+
     def take_out(self, m):
+        if c := self.crew():
+            c.unhear(m)
         self.waiting = [x for x in self.waiting if x is not m]
         self.composer.show_queue()
 
     def drop_waiting(self):
+        for m in self.waiting:
+            self.take_out(m)
         self.waiting = []
         self.composer.show_queue()
 
@@ -1938,7 +2112,7 @@ class Window(QMainWindow):
         self.warmed = what, time.monotonic()
         brain = assistant.Assistant(lambda req: None, self.browser)
         brain.guard = guard.Guard(chat)       # (its project and tools are read along)
-        args = (model, assistant.renewed(chat["system"], browser_panel.AVAILABLE),
+        args = (model, assistant.renewed(chat["system"], own_browser.AVAILABLE),
                 list(chat["messages"]), chat.get("ctx") or connections.model_context(model))
         background(lambda w: brain.warm(*args), failed=lambda e: None)
 
@@ -1978,6 +2152,79 @@ class Window(QMainWindow):
         self.worker.start()
         self.refresh()
         self.fill_chats()
+        if self.chat.get("manager"):
+            self.gemma_tip()
+        self.coder_tip()
+
+    def gemma_tip(self):
+        """There's a manager but no Gemma: one that runs well can be downloaded for it."""
+        chat = self.chat
+        if self.setup.job or crew.manager() or self.offered is chat or config.load().get("no_gemma"):
+            return
+        self.offered = chat
+
+        def find(w):
+            specs = hardware.detect(paths.root())
+            models = [m for m in catalog.load() if m.get("maker") == "Google"]
+            return specs, picker.recommend(models, specs, "chat", "smart", localai.CTX, want=1)[0]
+
+        def show(found):
+            if found[1] and self.chat is chat:
+                c = found[1][0]
+                self.offer(f"Gemma is the best manager for this. One that runs well on {place()} is there to download.",
+                           f"Download it ({c.size / hardware.GB:.0f} GB)", lambda: self.setup.start(c, then=lambda p: (
+                               self.model_ready(p), self.pick_model("local", p["ollama_name"]))),
+                           lambda: config.update(no_gemma=True))
+        background(find, show, failed=lambda e: None)
+
+    offered = None
+
+    def offer(self, text, yes, do, no):
+        """A card in the chat with one suggestion."""
+        f, lay = box("card")
+        lay.addWidget(lab(text))
+
+        def close(then):
+            f.hide()
+            f.deleteLater()
+            then()
+        lay.addLayout(row(btn(yes, lambda: close(do), "main"), btn("No thanks", lambda: close(no), "line")))
+        self.talk.add(f)
+
+    def coder_tip(self):
+        """In a chat about code: one line when an own AI that's clearly better at it would run well. The chat
+        stays with the AI they talk to, which has the other one write the code."""
+        chat = self.chat
+        if self.private() or self.choice[0] != "local" or self.setup.job or self.tipped is chat or \
+                not coding.about(chat["messages"]):
+            return
+        self.tipped, model, boss = chat, self.choice[1], bool(chat.get("manager"))
+        if boss:                          # (it isn't the manager who writes the code)
+            model = max((n for n, _, _ in connections.local_models()), key=lambda n: strengths.own(n, "code"), default=model)
+
+        def show(found):
+            if not found or self.chat is not chat or not boss and self.choice != ("local", model) or \
+                    found[1].model["id"] in (config.load().get("no_coder") or []):
+                return
+            specs, c = found
+            name = c.model.get("ollama") or c.resolved.ollama_name
+            here = any(n == name for n, _, _ in connections.local_models())
+
+            def get():
+                def ready(p=None):
+                    if p:
+                        self.model_ready(p)
+                    if self.chat is chat and not chat.get("manager"):
+                        self.set_manager(True)
+                if here:
+                    return ready()
+                self.setup.start(c, then=ready)
+            self.offer(f"{'You have' if here else 'There is'} an AI that's better at code and runs well on {place()}. "
+                       "The one you talk to can have it write the code.", "Do that" if here else f"Download it ({c.size / hardware.GB:.0f} GB)", get, lambda: config.update(
+                           no_coder=[*(config.load().get("no_coder") or []), c.model["id"]]))
+        background(lambda w: coding.better(model), show, failed=lambda e: None)
+
+    tipped = None
 
     def start_thinking(self):
         self.thinking = self.talk.add(Step("Thinking"))
@@ -2030,6 +2277,14 @@ class Window(QMainWindow):
                                            else self.talk.lay.count() - 1, lab(
                     f"🔒 {company} doesn't get {' or '.join(hidden)}, only a random stand-in.",
                     "soft"))
+        elif kind == "person":            # a waiting message that's answered now, while the agents go on
+            waited, new = data
+            self.waiting = [x for x in self.waiting if x is not waited]
+            self.composer.show_queue()
+            self.end_thinking()
+            self.talk.add_user(new)
+            self.talk.follow = True
+            self.start_thinking()
         elif kind == "output":
             if self.step:
                 self.step.output(guard.shown(self.chat, data))
@@ -2044,9 +2299,13 @@ class Window(QMainWindow):
                                   "Click or type in it to take over"))
         elif kind == "team":
             self.on_team(*data)
+        elif kind == "crew":
+            self.on_crew(*data)
         elif kind == "artifact":
             self.show_artifact(data)
             self.talk.add_made(data)
+        elif kind == "pull":
+            self.talk.add_pull(data)
         elif kind == "declined":
             who, why = data
             self.talk.add(lab(f"✋ {who} said no: {why}", "soft"))
@@ -2060,6 +2319,7 @@ class Window(QMainWindow):
             self.live, self.step, self.pending = None, None, ""
             self.end_thinking()
             name, why = data
+            export.log(self.chat, len(self.chat["messages"]), what="problem", text=f"The own AI took over: {why}")
             why = why.partition(". ")[0].rstrip(".") + "."
             self.talk.add(lab(f"{why} {name} on {place()} answers this one instead.", "soft"))
             self.start_thinking()
@@ -2085,6 +2345,8 @@ class Window(QMainWindow):
     def on_team(self, name, what, data):
         """What a teammate does: one line for each piece of work, with the details inside."""
         step = self.mates.get(name)
+        if self.step:
+            self.step.heard()
         if what == "working":
             if step:
                 step.finish()
@@ -2109,6 +2371,51 @@ class Window(QMainWindow):
             ok, text = data
             step.finish(ok, guard.shown(self.chat, text))
             del self.mates[name]
+
+    def on_crew(self, group, what, data):
+        """What a manager's agents do: one line for each group, with everything inside."""
+        key = ("crew", group)
+        step = self.mates.get(key)
+        if self.step:
+            self.step.heard()
+        if what in ("start", "done") and self.waiting:
+            self.offer_team()
+            self.composer.show_queue()
+        if what == "start":
+            name, ai, task = data
+            step = self.mates[key] = self.talk.add(Step(name, " ".join(task.split())[:70], f"{ai}\n\n{task}\n"))
+            step.plain, step.parts, step.ready, step.now = step.title, 0, 0, ""
+            return
+        if step is None:
+            return
+        hide = lambda t: guard.shown(self.chat, t)  # noqa: E731
+        step.heard()
+        if what == "now":                 # (not kept, there's too much of it)
+            step.now = f" · {data[0]}: {hide(data[1])}"
+        elif what == "parts":
+            step.parts += data[0]
+            step.add("\n\nShared out:\n" + "\n".join(f"{i}. {hide(p)}" for i, p in enumerate(data[1], 1)))
+        elif what == "part":
+            who, ok, text = data
+            step.ready += 1
+            step.add(f"\n\n{'✓' if ok else '✕'} {who}: {hide(text)}")
+        elif what == "note":
+            step.add(f"\n\n{hide(data)}")
+        elif what == "call":
+            who, call = data
+            step.now = ""
+            title, arg = STEPS.get(call["name"], (call["name"], ""))
+            about = " ".join(str(call["args"].get(arg, "")).split())[:100] if arg else ""
+            step.add(hide(f"\n• {who}: {title}{': ' + about if about else ''}"))
+        elif what == "done":
+            ok, text = data
+            step.title = step.plain + (f" · {step.ready} of {step.parts} parts done" if step.parts else "")
+            step.finish(ok, hide(text))
+            del self.mates[key]
+            return
+        step.details = step.details[-60000:]      # (hundreds of agents write a lot)
+        step.title = step.plain + (f" · {step.ready} of {step.parts} parts done" if step.parts else "") + step.now
+        step._label()
 
     def on_ask(self, req):
         w = self.worker
@@ -2160,8 +2467,14 @@ class Window(QMainWindow):
             self.worker.wait()
         self.slow = self.worker.slow
         self.worker = None
+        self.composer.show_queue()
         # anything a stopped step left open is closed, so the chat can go on
         self.chat["messages"][:] = providers.repair(self.chat["messages"])
+        if err is not None and not self.private():
+            stopped = isinstance(err, providers.Cancelled)
+            export.log(self.chat, len(self.chat["messages"]), what="problem",
+                       text="The person stopped it." if stopped else f"Problem: {err}",
+                       detail="" if stopped else getattr(err, "detail", "") or type(err).__name__)
         self.save_chat()
         if err is None or isinstance(err, providers.Cancelled):
             self.talk.add_actions(self.chat)
@@ -2192,15 +2505,16 @@ class Window(QMainWindow):
     # --- the window -----------------------------------------------------------------------------------
 
     def changeEvent(self, e):
-        # minimising locks a private chat
-        if e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self.private():
+        # minimising locks a private chat (one that isn't saved would be lost)
+        if e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self.private() and \
+                not self.unsaved():
             later(0, self, self.new_chat)
         if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.chat:
             self.fill_chats()             # a scheduled task may have added one
         super().changeEvent(e)
 
     def closeEvent(self, e):
-        if (self.worker or self.waiting) and not self.leave_chat():
+        if (self.worker or self.waiting or self.unsaved()) and not self.leave_chat():
             return e.ignore()
         self.signing = False
         if self.setup.job:
@@ -2209,8 +2523,6 @@ class Window(QMainWindow):
         self.talking.end()
         self.talking.stop_download()
         voice.stop()
-        if self.panel:
-            self.panel.view.setPage(None)
         if self.shelf and self.shelf.view:
             self.shelf.view.setPage(None)
         super().closeEvent(e)
@@ -2244,6 +2556,7 @@ def main():
     w.show()
     osdep.bridge_at_login()
     code = app.exec()
+    own_browser.close()
     if vm.running():
         vm.stop()
     for t in list(_ending):

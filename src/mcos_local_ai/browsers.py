@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Keeps every AI away from the person's own browsers. Plain code, no AI: it finds the installed
 and running Firefox- and Chromium-based browsers and where they keep cookies, passwords and
-history. The AI has its own browser with its own cookies (browser_panel.py); there is no setting
+history. The AI has its own browser with its own cookies (own_browser.py: a copy of MC-Browser in MCOS AI's own
+folder, never the installed one); there is no setting
 that lets it use another one.
 
 * Files: the assistant's file tools refuse anything in a browser's folders.
@@ -40,7 +41,7 @@ WRAPPERS = {"sudo", "pkexec", "doas", "run0", "su", "env", "nohup", "setsid", "e
             "else", "if", "while", "xargs", "dbus-run-session", "systemd-run"}
 MINE = ("MCOS AI refused this just now: it's the person's own browser, which no AI may open, look at "
         "or read. ")
-USE_OWN = "Use the browser beside the chat (browser_open), or give them the link to click."
+USE_OWN = "Use your own browser (browser_open), or give them the link to click."
 # what starts by itself later, outside the sandbox: commands can't change it
 STARTS = (".config/autostart", ".config/systemd/user", ".local/share/applications",
           ".config/plasma-workspace/env", ".config/environment.d", ".config/fish",

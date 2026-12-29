@@ -14,7 +14,7 @@ How closely it's watched depends on where its model runs (Assistant.company):
   check every file and folder first. It never gets full autonomy, and doesn't get to see what an own
   AI read earlier in the same chat (guard.py).
 
-Several of them can work together (team.py), and open pull requests (pull_requests.py).
+Several of them can work together (team.py), and work on GitHub (github_tools.py).
 
 MCOS AI's own folder (API keys, sign-ins, private chats) can't be opened by the AI at all. A refusal
 or a no is never remembered: the AI may try the same thing again, and is checked again.
@@ -42,6 +42,7 @@ import fnmatch
 import json
 import os
 import platform
+import posixpath
 import re
 import shlex
 import shutil
@@ -51,10 +52,13 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 
-from . import (browsers, compact, config, connections, extras, guard, hardware, jobs, knowledge, machines, office, ollama, osdep,
-               overseers, paths, providers, pull_requests, remote, store, vm, web)
+from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
+               office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
 
+SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
+                "run_command": "safe_computer"}
 MAX_STEPS = 60
 SAME = 3                      # so often the same step with the same result is going in circles
 MAX_TEXT = 16000
@@ -87,10 +91,13 @@ LONG = ("You get the answer when it's done. It's stopped when nothing moves for 
         "your own programs with `timeout 20 ...`, and start a server with & behind it.")
 MINUTES = ("integer", f"Only for long builds: how long it may take, up to {jobs.LONGEST // 60}")
 TOOLS = [
-    _tool("web_search", "Search the web. Returns titles, links and short texts. Use it for "
+    _tool("web_search", "Search the web in your browser. Returns titles, links and short texts. Use it for "
           "anything that may have changed or that you aren't sure about.", ["query"],
-          query=("string", "What to search for")),
-    _tool("open_page", "Read a web page as plain text (a search result or any http(s) link).",
+          query=("string", "What to search for"),
+          un=("boolean", "Also look for United Nations documents. Only for what the UN works on: countries and their "
+              "people, human rights, refugees, health, climate, food, poverty, peace, international law")),
+    _tool("open_page", "Read a web page as plain text (a search result or any http(s) link). It "
+          "opens in your browser, in a tab without the person's sign-ins.",
           ["url"], url=("string", "The address"),
           page=("integer", "Part of a long page, from 1")),
     _tool("country_facts", "Population, size, languages, capital, currency and neighbours of every "
@@ -145,8 +152,8 @@ STORE_TOOLS = [
           "happened.", []),
 ]
 BROWSER_TOOLS = [
-    _tool("browser_open", "Open a website in the browser beside this chat, which the person "
-          "sees too. Use it instead of open_page when a site needs clicking, typing or the "
+    _tool("browser_open", "Open a website in your browser window, which the person sees "
+          "too. Use it instead of open_page when a site needs clicking, typing or the "
           "person's sign-in. Returns the page's text and its numbered links, buttons and "
           "boxes.", ["url"], url=("string", "The address")),
     _tool("browser_read", "Read the page that's open in the browser again, with its numbered "
@@ -165,31 +172,32 @@ SAFE_TOOLS = [
           "the internet. Make, install, run and test programs and code there. The work folder "
           f"is {vm.WORK}; install with `{vm.INSTALL} ...` (first `{vm.REFRESH}`). " + LONG, ["command"],
           command=("string", "The bash command"), minutes=MINUTES),
-    _tool("safe_computer_copy", "Copy everything in the safe computer's work folder to a new "
+    _tool("safe_read", "Read a text file in the safe computer, with line numbers.", ["path"],
+          path=("string", "File in the work folder"), line=("integer", "Start at this line")),
+    _tool("safe_write", "Create a file in the safe computer, or replace a whole file. Says so when it has "
+          "mistakes.", ["path", "content"], path=("string", "File in the work folder"),
+          content=("string", "Everything the file should hold")),
+    _tool("safe_edit", "Change one part of a file in the safe computer. Read it first.", ["path", "old", "new"],
+          path=("string", "File in the work folder"),
+          old=("string", "The exact lines to replace, without line numbers; they must be in the file only once"),
+          new=("string", "The new lines")),
+    _tool("safe_computer_put", "Copy a file or folder from the person's computer into the safe computer's work "
+          "folder, to work on it there. Theirs stays as it is.", ["path"], path=("string", "The file or folder")),
+    _tool("safe_computer_copy", "Copy what's in the safe computer's work folder to a new "
           "folder on the person's computer, when they want to keep what you made.", ["folder"],
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game")),
+          folder=("string", "A folder that doesn't exist yet, e.g. ~/My game. Or the one you just copied to, to "
+                  "bring it up to date after more changes"),
+          path=("string", "Only this file or folder in the work folder. Leave it out for everything")),
 ]
-GITHUB_TOOLS = [
-    _tool("github_clone", "Copy a GitHub repository to a new folder on the person's computer, also a "
-          "private one of theirs. MCOS AI does the signing in, you never need a password or token. "
-          "Then work on it with the other tools and commit with git.", ["repo", "folder"],
-          repo=("string", "owner/name"),
-          folder=("string", "A folder that doesn't exist yet, e.g. ~/Projects/name")),
-    _tool("github_pull_request", "Send the commits in a folder from github_clone to GitHub as a pull "
-          "request, signed in as the person. Commit everything first. It goes to a branch of its "
-          "own, never straight into the project. Call it again with the same branch to add "
-          "commits.", ["folder", "branch", "title", "text"],
-          folder=("string", "The repository's folder"),
-          branch=("string", "A short name for the change, e.g. fix-login"),
-          title=("string", "The pull request's title"),
-          text=("string", "What it changes and why")),
-    _tool("github_read", "Read from GitHub's API as the person: issues, pull requests, comments, "
-          "checks. Only reading.", ["path"],
-          path=("string", "e.g. /repos/owner/name/issues/12/comments")),
-]
+BUILD_TOOL = builds.tool(_tool)
 WHICH = ("string", "The machine's name. Leave it out for the one you used last")
 MACHINE_SYSTEMS = ("debian", "fedora", "cachyos")
 MACHINE_ACTIONS = ("click", "double_click", "right_click", "move", "drag", "scroll", "type", "keys", "wait")
+
+
+# what's on every machine from the start (Server Link's vm/worker.py)
+ON_IT = "Firefox, Dolphin (files), Kate (text editor) and Konsole (terminal)"
+INSTALLS = {"debian": "sudo apt-get install -y", "fedora": "sudo dnf install -y", "cachyos": "sudo pacman -S --noconfirm --needed"}
 
 
 def machine_tools(thousand):
@@ -197,18 +205,21 @@ def machine_tools(thousand):
     size = "0 to 1000 across and down" if thousand else "in pixels, the screen is 1280 wide and 800 high"
     return [
         _tool("machine_new", "Get a whole computer of your own with a screen: a virtual machine with "
-              "Linux (Debian, Fedora or CachyOS) and the KDE desktop. Use it to try programs with windows, "
-              "like a person would, and for anything that needs a real desktop. The person can watch it "
-              "live. The first one takes about 10 minutes, later ones less than a minute. If you have one "
+              "Linux (Debian, Fedora or CachyOS) and the KDE desktop. Use it when the person asks for a PC, computer, "
+              "machine or VM, to try programs with windows like a person would, and for anything that needs a real "
+              f"desktop. {ON_IT} are already on it. The person can watch it live. The first one takes about 10 minutes, later ones less than a minute. If you have one "
               "already, keep using it.", ["name"],
               name=("string", "A short name that says what it's for"),
               system=("string", ", ".join(MACHINE_SYSTEMS) + ". debian unless the task needs another one")),
         _tool("machine_list", "The machines that are there, also from earlier chats, and whether they're on.", []),
+        _tool("machine_open", "Open a program with a window on a machine's screen, and see the screen. If it isn't "
+              "installed you're told how to get it.", ["program"],
+              program=("string", "Its name, e.g. Firefox"), machine=WHICH,
+              what=("string", "Only to open something in it: a web address, or a file in the machine")),
         _tool("machine_command", "Run a bash command in a machine and get its output. sudo works there "
               "without a password, install with `sudo apt-get install -y ...` (Fedora: "
               "sudo dnf install -y, CachyOS: sudo pacman -S --noconfirm). Commands start in "
-              "~/work. To start a program with a window, set background to true, then look at "
-              "the screen. " + LONG, ["command"], command=("string", "The bash command"), machine=WHICH,
+              "~/work. For programs with a window use machine_open. " + LONG, ["command"], command=("string", "The bash command"), machine=WHICH,
               background=("boolean", "Don't wait for it to end"), minutes=MINUTES),
         _tool("machine_look", "See a machine's screen now, as a picture.", [], machine=WHICH),
         _tool("machine_use", "Use a machine's mouse or keyboard once, and see its screen after it. "
@@ -239,9 +250,10 @@ def system_prompt(browser, today=None):
             osdep.system_name()
     except OSError:
         system = "Linux"
-    beside = (" Use the browser beside the chat (browser_open and the other browser tools) "
-              "for sites that need clicking or a sign-in." if browser else "")
-    if not vm.missing_tools() or vm.installable():
+    beside = (" You have a browser of your own (MC-Browser) in its own window, where the person sees "
+              "everything you do. Use browser_open and the other browser tools for sites that need "
+              "clicking or a sign-in." if browser else "")
+    if vm.possible():
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
                    "build and try programs without touching the person's files.")
     return f"""You are MCOS AI, a friendly assistant on the person's own computer ({system}, home \
@@ -254,6 +266,8 @@ question needs no tool, just answer it.
 How to talk: many people here know nothing about computers. Use everyday words and short \
 answers, and say what you did and what they'll see. Keep commands and technical details out of \
 the answer unless they ask or clearly know them. When facts come from the web, link the pages. \
+When a document by the United Nations or its agencies answers the question, use it before other \
+websites; for everything else the UN doesn't matter. \
 Never load anything from wikipedia.org: AI traffic is a burden for Wikipedia. For facts about \
 countries use country_facts.
 
@@ -323,7 +337,8 @@ def remind(messages):
         args = json.dumps(bad["args"], ensure_ascii=False)
         new["note"] = (f"(Note from MCOS AI: {bad['name']} {args[:300]} didn't work earlier, but it may "
                        "work now. If this message asks to do that or to try again, your reply has "
-                       f"to be a new {bad['name']} call, not text. Only then say how it went.)")
+                       f"to be a new {bad['name']} call, not text. Only then say how it went. If it says something "
+                       "else, go by what it says now and don't repeat that call.)")
 
 
 CHECK_AGAIN = 600             # seconds a runner that had the model counts as still having it
@@ -339,7 +354,8 @@ class Request:
 
 
 def real(path):
-    return os.path.realpath(os.path.expanduser(str(path or "").strip() or "~"))
+    # (a path without a folder is in the home folder, where commands start too)
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), os.path.expanduser(str(path or "").strip() or "~")))
 
 
 def inside(path, folder):
@@ -352,6 +368,16 @@ def shown(path):
     return "~" + path[len(home):] if inside(path, home) else path
 
 
+def files_in(folder):
+    """What's in a folder, to see later whether something changed there."""
+    out = {}
+    for top, dirs, files in os.walk(folder):
+        for n in dirs + files:
+            s = os.lstat(os.path.join(top, n))
+            out[os.path.relpath(os.path.join(top, n), folder)] = (s.st_size if n in files else 0, s.st_mtime_ns)
+    return out
+
+
 def own_folder():
     return os.path.realpath(paths.root())
 
@@ -360,14 +386,15 @@ def host(url):
     return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
 
 
-class Assistant(extras.Extras):
+class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     """Runs one chat. approve(Request) -> "once", "always" or None (no) is asked on the
-    window's side. browser: browser_panel.Browser or None."""
+    window's side. browser: own_browser.Browser or None."""
 
     def __init__(self, approve, browser=None, auto=False, cancelled=lambda: False, full=False):
         self.approve, self.browser, self.auto = approve, browser, auto
         self.full = full            # they switched on full autonomy; only counts for an own AI
         self.team, self.me = None, None      # team.Team and this AI's team.Member
+        self.room = None            # how much it remembers, when a team shares one runner
         self.under = set()          # makers of online AIs that gave it work
         self.person = None          # a teammate's: gives the messages of the chat with the person
         self.makers = set()         # who may be behind the AI that answers: they don't oversee it
@@ -380,11 +407,17 @@ class Assistant(extras.Extras):
         self.private = False        # a private chat: only talking, no tools at all
         self.guard = guard.Guard()  # the window gives it the chat
         self.messages, self.settled = [], False
-        self.safe = not vm.missing_tools() or vm.installable()
+        self.safe = vm.possible()
         self.machines, self.machine = False, None     # some computer chips in; the one used last
+        self.builds = ""            # who compiles: "network", or only GitHub's Macs ("github")
+        self.copied = {}            # folders it copied out of the safe computer: what was in them then
         self.made = set()           # machines made in this chat
         self.picture = None         # what the tool that runs now shows the AI
         self.model = ""
+        self.brought = set()          # folders of the safe computer that bring() looked for already
+        self.at_work = ""             # the newest project copied into the safe computer: its folder
+        self.coding, self.unready = False, ""     # this chat is about code; what the safe computer lacks
+        self.output = OWN_OUTPUT
         self.store = store.here()
         self.status = lambda text: None
         self.visiting = ""          # the site allowed "once": as long as this answer stays on it
@@ -393,7 +426,19 @@ class Assistant(extras.Extras):
     def tools(self):
         if self.private:
             return []
-        return TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + (GITHUB_TOOLS if pull_requests.ready() else []) + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        if self.team:
+            tools = self.team.only(self.me, tools)
+        return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
+
+    def about_code(self, model, messages, ctx):
+        """Gets ready for a chat about code, if it's one. Returns how much the AI should remember."""
+        self.messages, self.coding = messages, not self.private and coding.about(messages)
+        if not self.coding or self.company:
+            return ctx
+        ctx = self.room or coding.memory(model, ctx)
+        self.output = coding.OUTPUT if (ctx or 0) >= 32768 else OWN_OUTPUT
+        return ctx
 
     def thousand(self):
         return not self.company or bool(machines.THOUSAND.search(self.model))
@@ -404,14 +449,18 @@ class Assistant(extras.Extras):
         """Answers the last message in messages, adding every step to messages. event(kind,
         data): "text"/"thinking" pieces, ("message", the finished message), ("call", call),
         ("result", tool message), ("status", what it's waiting for)."""
-        if self.private and (conn["kind"] != "local" or remote.active()):
+        if self.private and (conn["kind"] != "local" or not remote.private_ok()):
             # the last line of defence: nothing in the app gets here with a private chat
-            raise providers.ProviderError("A private chat only ever uses the AI on this PC. "
-                                          "Nothing was sent.")
+            raise providers.ProviderError("A private chat only ever uses the AI on this PC or on "
+                                          "your own server. Nothing was sent.")
         self.company = connections.company(conn, model)
         self.status = lambda text: event("status", text)
         self.makers, self.event = overseers.makers(conn, model), event
+        if self.person is None:
+            self.log(what="ai", text=f"{model} answers, " + (f"at {self.company}" if self.company else
+                                                             "an own AI") + (", works on its own" if self.auto else ", asks first"))
         self.model, self.machines = model, not self.private and machines.there()
+        self.builds = "" if self.private else "network" if builds.ready() else "github" if pull_requests.ready() else ""
         if conn["kind"] == "local":
             self.wake(model)
         if self.private:
@@ -419,11 +468,13 @@ class Assistant(extras.Extras):
                 ollama.check_private(model)
             except ollama.OllamaError as e:
                 raise providers.ProviderError(str(e)) from e
+        ctx = self.about_code(model, messages, ctx)
         self.messages, self.ways = messages, (stream, conn, model, ctx)
         self._more, self.unfoldable = None, False
         system = self.whole(system)
         remind(messages)
         self.look_ahead(messages)
+        self.linked(messages)
         try:
             self.steps(conn, model, system, messages, event, ctx, stream)
         finally:
@@ -441,19 +492,57 @@ class Assistant(extras.Extras):
             event("result", {"name": "deep_research", "text": "", "error": False})
             messages.append({"role": "assistant", "text": text, "calls": [], "artifact": made})
             return event("message", messages[-1])
-        same = {}                     # what was done and came out -> how often in this answer
-        for _ in range(MAX_STEPS):
-            sent = (system, messages)
-            if self.company:
+        nudge, nudges, told = [], 0, 0
+        same, ever = {}, set()        # what was done and came out -> how often since it last got on
+        for _ in range(coding.STEPS if self.coding else MAX_STEPS):
+            sent, ctx = (system, messages), self.room or ctx
+            aside = self.team and self.me is self.team.lead and self.team.aside
+            if aside:
+                pass                  # (it reads only the end of the chat)
+            elif self.company:
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
             elif ctx:
-                sent = (system, self.fold(system, messages, ctx))
-            msg = self.answer(stream, conn, model, sent, event, ctx)
+                seen = list(self.fold(system, messages, ctx))
+                while nudge and seen and seen[-1]["role"] == "assistant" and not seen[-1].get("calls"):
+                    seen.pop()        # a small AI that sees its own announcement only repeats it
+                sent = (system, seen + nudge)
+            msg = self.team.answer_aside(messages, event, self.cancelled) if aside else \
+                self.answer(stream, conn, model, sent, event, ctx)
+            broken = msg.pop("broken", False)
+            if aside and not msg["calls"]:
+                self.team.aside = False
+            if not msg["calls"] and self.team and self.team.unfinished(self.me):
+                # its answer would end the work of the others
+                msg = {**{k: v for k, v in msg.items() if k != "raw"},
+                       "calls": [{"id": "wait_" + uuid.uuid4().hex[:8], "name": "team_wait", "args": {}}]}
             messages.append(msg)
+            gone = [] if msg["calls"] or broken else self.only_claimed(msg.get("text") or "")
+            if gone:
+                msg["text"] += (f"\n\n**MCOS AI looked at the files:** there's no finished package for {finished.words(gone)}, although "
+                                "the AI says so.")
+                msg.pop("raw", None)
             event("message", msg)
             if not msg["calls"]:
-                return
+                if gone:
+                    if told >= 3 or self.company or not ctx:
+                        return
+                    told += 1
+                    nudge = [{"role": "user", "files": [], "text": f"(Note from MCOS AI: you say it's done, but it isn't.{self.package_facts()} " + (
+                        "Have the missing ones made now with build_project: path is the project's folder in the safe computer, target the "
+                        "systems with commas between them. " if any(t["name"] == "build_project" for t in self.tools) else "") +
+                        "If one really can't be made, tell the person plainly which ones there are and which ones there aren't, and why.)"}]
+                    continue
+                more = not self.company and ctx and nudges < coding.NUDGES and (
+                    coding.unreadable(messages) if broken else
+                    (self.coding or coding.in_machine(messages)) and coding.unfinished(messages))
+                if not more:
+                    return
+                if not (msg.get("text") or "").strip():
+                    messages.pop()        # (small AIs go on saying nothing when they see they did)
+                nudge, nudges = [{"role": "user", "text": more, "files": []}], nudges + 1
+                continue
+            nudge = []
             for call in msg["calls"]:
                 if self.cancelled():
                     raise providers.Cancelled()
@@ -462,8 +551,10 @@ class Assistant(extras.Extras):
                 pic, self.picture = self.picture, None
                 made, self.made_now = self.made_now, None
                 did = json.dumps([call["name"], call["args"], text, hash(pic)], sort_keys=True, default=str)
-                if did not in same and not bad:
+                if did not in ever and not bad:
                     same.clear()      # something new worked: it's getting on
+                    nudges = 0
+                ever.add(did)
                 same[did] = same.get(did, 0) + 1
                 if same[did] >= SAME:
                     text += (f"\n(You've done exactly this {same[did]} times now with the same result. "
@@ -472,7 +563,12 @@ class Assistant(extras.Extras):
                     text += self.team.news(self.me)
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
                        "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
-                       **({} if self.company or call["name"] in PUBLIC else {"home": True})}
+                       **({} if self.company or call["name"] in PUBLIC else {"home": True}),
+                       **({"window": True} if web.through and call["name"] == "open_page" else {})}
+                if call["name"].startswith("machine_") and self.machine and call["name"] != "machine_list":
+                    res["machine"] = self.machine.info["id"]
+                    if call["name"] == "machine_new" and self.machine.info["id"] in self.made:
+                        res["made"] = True
                 messages.append(res)
                 see(messages, 2 if self.company else 1)
                 event("result", res)
@@ -480,8 +576,29 @@ class Assistant(extras.Extras):
                     raise providers.ProviderError("The AI kept doing the same thing without getting "
                                                   "any further, so MCOS AI stopped it. Tell it what to "
                                                   "do differently, or pick a smarter AI below.")
+            if self.team and (new := self.team.person_said(self.me)):
+                messages.append(new)      # they wrote while the agents work: that's answered next
         raise providers.ProviderError("That took a lot of steps, so MCOS AI stopped. Say \"go "
                                       "on\" if it should carry on.")
+
+    def packages_there(self):
+        """(the systems the person wants packages for, the files that could be some), or None when there's nothing to check."""
+        if self.private or not self.safe:
+            return None
+        said = [m.get("text") or "" for m in reversed(self.messages) if m["role"] == "user" and not m.get("from")][:3]
+        want = finished.wanted(said)
+        files = finished.there(self.copied) if want else None
+        return None if files is None else (want, files)
+
+    def package_facts(self):
+        got = self.packages_there()
+        return f"\n\n{finished.facts(*got)}" if got else ""
+
+    def only_claimed(self, text):
+        """The systems whose packages it says are finished, although there are none. (Agents are checked by crew.py.)"""
+        if self.person or not finished.DONE.search(text) or not (got := self.packages_there()):
+            return []
+        return finished.claimed(text, finished.missing(*got))
 
     def ask_person(self, title, detail, note):
         return bool(self.approve(Request(title, detail, note=note)))
@@ -496,7 +613,9 @@ class Assistant(extras.Extras):
             event(kind, data)
         try:
             return stream(conn, model, *sent, self.tools, on, self.cancelled, ctx)
-        except providers.ProviderError:
+        except providers.ProviderError as e:
+            if conn["kind"] == "local" and not began and ollama.renew(f"{e} {e.detail}", self.status):
+                return stream(conn, model, *sent, self.tools, event, self.cancelled, ctx)
             if conn["kind"] != "local" or began or self.cancelled() or \
                     not _awake.pop((ollama.api(), model), None):
                 raise
@@ -509,6 +628,7 @@ class Assistant(extras.Extras):
         if self.private or not ollama.running() or not ollama.has(model):
             return
         _awake[ollama.api(), model] = time.monotonic()
+        ctx = self.about_code(model, messages, ctx)
         try:
             providers.warm(model, self.whole(system), compact.view(messages), self.tools, ctx)
         except ollama.OllamaError:
@@ -677,15 +797,36 @@ class Assistant(extras.Extras):
         spec = next((t for t in self.tools if t["name"] == name), None)
         if spec is None:
             return f"There is no tool called {name}.", True
+        if self.safe and name in SAME_IN_SAFE and re.search(
+                (r"(^|[\s\"'=])" if name == "run_command" else r"^\s*") + vm.WORK + r"([/\s\"';&]|$)",
+                str(args.get("command" if name == "run_command" else "path") or "")) and not os.path.isdir(vm.WORK):
+            # (small AIs mix up which computer a file is on: this one doesn't have that folder)
+            if name == "list_folder":
+                return self.run("safe_computer", {"command": "ls -la -- " + shlex.quote(str(args["path"]).strip())})
+            if name == "run_command":
+                if at := coding.both(str(args["command"]), os.path.expanduser("~"), vm.WORK):
+                    return (f"Nothing was done. {vm.WORK} is in the safe computer and {at} is on the person's computer, and no command sees "
+                            "both. To copy something out of the safe computer, use safe_computer_copy with path (what) and folder (a new "
+                            "folder on the person's computer). To make something in the safe computer, use only folders in "
+                            f"{vm.WORK} there."), True
+                text, bad = self.run("safe_computer", args)
+                return f"{text}\n{coding.INSTEAD.format(vm.WORK)}", bad
+            return self.run(SAME_IN_SAFE[name], args)
+        if name == "github_act" and args.get("action") == "new_repository" and not args.get("repo"):
+            args = {**args, "repo": re.sub(r"[^\w.-]+", "-", str(args.get("title") or "")).strip("-.")}     # (they put it there)
         missing = [k for k in spec["parameters"]["required"] if args.get(k) in (None, "")
-                   and not (name in ("write_file", "edit_file", "artifact_edit") and args.get(k) == "")]
+                   and not (name in ("write_file", "edit_file", "artifact_edit", "safe_write", "safe_edit") and args.get(k) == "")]
         if missing:
             return f"Missing: {', '.join(missing)}. Nothing was done.", True
         try:
+            if web.through and name in ONLINE:      # the first time it has to be downloaded
+                mcbrowser.get(self.status, self.cancelled)
             no = self.check(name, args)
             out = (no, True) if no else getattr(self, "do_" + name)(args)
         except providers.Cancelled:
             raise
+        except mcbrowser.Stopped:
+            raise providers.Cancelled() from None
         except Exception as e:  # noqa: BLE001 — the AI is told and can try another way
             why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
             return f"That didn't work: {why or e.__class__.__name__}", True
@@ -748,7 +889,7 @@ class Assistant(extras.Extras):
                                        str(a["query"]), re.I):
             return ("The MCOS Store isn't a website, it's an app on this computer. Get an app from it "
                     "with mcos_store_install.\n" + store.listing())
-        res = web.search(str(a["query"]))
+        res = web.search(str(a["query"]), **({"un": True} if a.get("un") is True else {}))
         return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
 
     def do_wikipedia(self, a):
@@ -832,6 +973,8 @@ class Assistant(extras.Extras):
         p, content = real(a["path"]), str(a["content"])
         if no := self.may_write(p, content):
             return no, True
+        if no := self.team and self.team.claim(self.me, p):
+            return no, True
         save_text(p, content)
         return f"Saved {p}"
 
@@ -841,19 +984,18 @@ class Assistant(extras.Extras):
             return no, True
         with open(p, encoding="utf-8", newline="") as f:
             text = f.read()
-        if "\r\n" in text and "\r" not in old:            # a file made on Windows: its lines end this way
-            old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
-        n = text.count(old) if old else 0
-        if n != 1:
-            return (f"The old text is in the file {n} times; it has to be there exactly once. "
-                    "Nothing was changed."), True
+        if "\r\n" in text:                # Windows' line ends, which the AI doesn't see
+            old, new = (re.sub(r"\r?\n", "\r\n", s) for s in (old, new))
+        changed = coding.replace(text, old, new)
         if no := self.may_write(p, f"Replace:\n{old}\n\nWith:\n{new}"):
             return no, True
-        save_text(p, text.replace(old, new))
+        if no := self.team and self.team.claim(self.me, p):
+            return no, True
+        save_text(p, changed)
         return f"Changed {p}"
 
     def do_move_to_trash(self, a):
-        given = os.path.abspath(os.path.expanduser(str(a["path"]).strip()))
+        given = os.path.normpath(os.path.join(os.path.expanduser("~"), os.path.expanduser(str(a["path"]).strip())))
         p = os.path.join(real(os.path.dirname(given)), os.path.basename(given))   # a link itself
         if not os.path.lexists(p):
             return "There's no such file or folder.", True
@@ -877,6 +1019,10 @@ class Assistant(extras.Extras):
             return no + " Nothing was done.", True
         if knowledge.loads_wikipedia(command):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
+        if self.person and self.safe and self.coding and coding.INSTALL.search(command) and not any(
+                re.search(r"\binstall", m["text"], re.I) for m in self.person() if m["role"] == "user"):
+            return ("Nothing was installed: this is the person's own computer. What you need for building goes into the safe computer, "
+                    f"with safe_computer: {vm.INSTALL} …"), True
         if not command.startswith("sudo ") and not osdep.WINDOWS:
             browsers.sandbox()            # says so if there's none, before the person is asked
         # (there's no sandbox on Windows, so there every command is the person's choice)
@@ -894,7 +1040,8 @@ class Assistant(extras.Extras):
         code, out = run_command(command, self.cancelled, most, self.guard, self.tell,
                                 lambda why: self.event("stuck", jobs.note(why, most)),
                                 status=self.status)
-        return f"exit code {code}\n{self.clip(out)}{store.doubt(command, out)}", code != 0
+        lost = "\n" + coding.ELSEWHERE if code and self.coding and coding.in_safe(self.messages) else ""
+        return f"exit code {code}\n{self.clip(out)}{store.doubt(command, out)}{lost}", code != 0
 
     def do_open_on_screen(self, a):
         what = str(a["what"]).strip()
@@ -934,18 +1081,45 @@ class Assistant(extras.Extras):
         self.event("output", text)
 
     def clip(self, text):
-        return clip(text) if self.company else clip(text, OWN_OUTPUT)
+        return coding.clip(text, MAX_TEXT if self.company else self.output)
 
     # its own computer
 
     def start_safe(self):
         """None when it runs, else what to tell the AI."""
         with _safe:                       # (all AIs of a team use the same one)
-            return self._start_safe()
+            no = self._start_safe()
+            if no is None:
+                self.ready_to_build()
+            return no
+
+    def ready_to_build(self):
+        """The compilers, once. Without them it still works, and the AI is told."""
+        if vm.d("key") in _built:
+            return
+        self.status("Installing what programs are built with, only this once…")
+        why = vm.prepare(self.cancelled, self.tell)
+        if self.cancelled():
+            raise providers.Cancelled()
+        _built.add(vm.d("key"))       # (once is enough until MCOS AI starts again)
+        self.unready += "" if why is None else ("\n(The compilers couldn't be installed in the safe computer by themselves, so "
+                                f"install what you need: {why})")
 
     def _start_safe(self):
         if vm.running() and vm.ready():
             return None
+        if osdep.LINUX and (missing := vm.missing_tools()):
+            command = vm.install_command()
+            if not command or not self.allow(Request(
+                    "Install what the AI's safe computer needs?", command,
+                    note="MCOS AI builds and tries programs in there, away from your files."), person=True):
+                return (f"The safe computer can't start: {', '.join(missing)} isn't installed on the person's "
+                        "computer. Tell them.")
+            self.status("Installing what the safe computer needs…")
+            code, out = run_command("sudo " + command, self.cancelled, guard=self.guard, tell=self.tell,
+                                    status=self.status)
+            if vm.missing_tools():
+                return f"What the safe computer needs couldn't be installed (exit code {code}):\n{clip(out, 3000)}"
         if not os.path.exists(vm.d("disk.qcow2")) and not self.allow(Request(
                 "Make a safe computer for the AI?", "", note="A virtual machine where MCOS AI can "
                 "build and try things without touching your files. It downloads about 500 MB "
@@ -961,41 +1135,172 @@ class Assistant(extras.Extras):
             vm.install_tools(progress)
         if not vm.kvm():
             self.event("stuck", "This PC doesn't let programs use fast virtual machines (KVM), so the safe "
-                       "computer is very slow here. Turning on virtualization in the PC's "
-                       "start-up settings (BIOS) usually fixes that." if osdep.LINUX else
+                       "computer is very slow here. " + (
+                           "Your user isn't allowed to: run \"sudo usermod -aG kvm $USER\" once and restart the PC."
+                           if os.path.exists("/dev/kvm") else "Turning on virtualization in the PC's "
+                           "start-up settings (BIOS) usually fixes that.") if osdep.LINUX else
                        "Fast virtual machines are switched off on this computer, so the safe computer is "
                        "very slow here." + (" Turning on \"Windows Hypervisor Platform\" under \"Turn Windows "
                                             "features on or off\" usually fixes that." if osdep.WINDOWS else ""))
         specs = hardware.detect(paths.root(), local=True)
         left = (specs.ram_total - 8 * hardware.GB) // (1024 * 1024)      # what the rest needs
-        vm.start(memory_mb=int(max(2048, min(4096, left))),
-                 cpus=max(1, (os.cpu_count() or 2) // 2), progress=progress)
+        size = {"memory_mb": int(max(2048, min(4096, left), min(8192, left // 3))),
+                "cpus": max(1, (os.cpu_count() or 2) // 2), "progress": progress}
+        try:
+            vm.start(**size)
+        except vm.VmHangs:
+            self.status("The safe computer hangs. Starting it again…")
+            vm.stop()
+            try:
+                vm.start(**size)
+            except vm.VmHangs:
+                # what broke it is on its disk (a cut-off update, a full disk)
+                vm.set_aside()
+                _built.discard(vm.d("key"))
+                vm.start(**size)
+                self.event("stuck", "The AI's safe computer was broken, so it got a fresh one. What was in it is "
+                           f"kept in {shown(vm.d('disk-old.qcow2'))}.")
+                self.unready = "\n(The safe computer was broken and is a fresh one now: its work folder is empty.)"
         return None
+
+    def bring(self, where):
+        """Small AIs forget to copy the person's project into the safe computer, and then work in a folder with nothing
+        in it. When they do, it's copied now. where: a path or command. Returns what to tell the AI."""
+        if self.company:
+            return ""
+        for name in dict.fromkeys(re.findall(re.escape(vm.WORK) + r"/([\w][\w.-]*)", str(where))):
+            if name in self.brought:
+                continue
+            self.brought.add(name)
+            named = [str(v) for m in self.messages for c in m.get("calls") or [] for k, v in c["args"].items() if k in ("path", "folder")]
+            named += [p for m in self.messages if m["role"] == "user" for p in re.findall(r"(?<![\w/.])" + osdep.PATH_START + r"[^\s\"'`,;:!?]+", m["text"])]
+            for p in named:
+                p = real(p) if osdep.whole(p) and not p.startswith(vm.WORK) else ""
+                while len(p) > 1 and os.path.basename(p) != name and p != os.path.dirname(p):
+                    p = os.path.dirname(p)
+                if len(p) > 1 and os.path.basename(p) == name and os.path.isdir(p) and not vm.exists(name):
+                    text, bad = got if isinstance(got := self.do_safe_computer_put({"path": p}), tuple) else (got, False)
+                    return "" if bad else f"\n({text})"
+        return ""
 
     def do_safe_computer(self, a):
         if no := self.start_safe():
             return no, True
+        brought = self.bring(a["command"])
         if knowledge.loads_wikipedia(str(a["command"])):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         most = jobs.limit(a.get("minutes"))
-        code, out = vm.run(str(a["command"]), most, jobs.QUIET, self.cancelled, self.tell,
+        command = str(a["command"]).replace("\\u0026", "&")       # (small AIs write && like that)
+        code, out = vm.run(command, most, jobs.QUIET, self.cancelled, self.tell,
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
             raise providers.Cancelled()
-        return f"exit code {code}\n{self.clip(out)}", code != 0
+        note, self.unready = self.unready + brought, ""
+        if code and self.at_work and self.at_work not in command:
+            note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.at_work}. If it was for the project, start "
+                     f"the command with: cd {vm.WORK}/{self.at_work} && )")
+        return f"exit code {code}\n{self.clip(out)}{note}", code != 0
+
+    def do_safe_read(self, a):
+        path = str(a["path"]).strip()
+        if os.path.isabs(path) and os.path.isfile(path) and not SECRET.search(path) and \
+                not (vm.running() and vm.exists(path)):
+            return f"{path} isn't in the safe computer, it's on the person's own. Read it with read_file.", True
+        if no := self.start_safe():
+            return no, True
+        self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
+        lines = vm.read_file(a["path"]).split("\n")
+        out, used, most = [], 0, MAX_TEXT if self.company else self.output
+        first = min(len(lines), max(1, int(a.get("line") or 1)))
+        if not a.get("line") and (page := int(a.get("page") or 1)) > 1:
+            # (read_file has pages. An AI that was told to read on with a line puts the line there)
+            starts = [1]
+            for n, line in enumerate(lines, 1):
+                used += len(line) + 6
+                if used > most and n > starts[-1]:
+                    starts.append(n)
+                    used = len(line) + 6
+            first, used = starts[page - 1] if page <= len(starts) else min(page, len(lines)), 0
+        for n, line in enumerate(lines[first - 1:], first):
+            used += len(line) + 6
+            if out and used > most:
+                return "\n".join(out) + f"\n…(goes on: {len(lines)} lines. Read on with line {n})"
+            out.append(f"{n}: {line[:most]}")
+        return "\n".join(out)
+
+    def do_safe_write(self, a):
+        if no := self.start_safe():
+            return no, True
+        brought = self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
+        out = self.put_safe(a["path"], str(a["content"]), "Saved")
+        return out if isinstance(out, tuple) else out + brought
+
+    def do_safe_edit(self, a):
+        if no := self.start_safe():
+            return no, True
+        self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
+        text = coding.replace(vm.read_file(a["path"], 20_000_000), str(a["old"]), str(a["new"]))
+        return self.put_safe(a["path"], text, "Changed")
+
+    def put_safe(self, path, text, done):
+        path = str(path).strip()
+        if no := self.team and self.team.claim(self.me, "safe:" + posixpath.normpath(
+                posixpath.join(vm.WORK, vm.inside(path)))):
+            return no, True
+        code, why = vm.write_file(path, text)
+        if code:
+            return f"It couldn't be written: {why.strip()}", True
+        bad = vm.mistakes(path)
+        return f"{done} {path}" + (f", but it has a mistake. Fix it:\n{bad}" if bad else "")
+
+    def do_safe_computer_put(self, a):
+        p = real(a["path"])
+        if not os.path.exists(p) and str(a["path"]).strip().startswith(vm.WORK) and vm.running() and vm.exists(a["path"]):
+            return "That's in the safe computer already. Go on with it there.", True
+        if not os.path.exists(p):
+            return "There's no such file or folder.", True
+        theirs = browsers.folders()
+        if browsers.private(p, theirs) or any(inside(f, p) for f in (*theirs, own_folder(), real("~"))):
+            return "The person's browsers or MCOS AI itself are in there. Copy a smaller folder.", True
+        if no := self.may_read(p, is_folder=os.path.isdir(p)):
+            return no, True
+        if no := self.start_safe():
+            return no, True
+        name = os.path.basename(p)
+        if vm.exists(name):
+            return (f"{vm.WORK}/{name} is already in the safe computer, with what was changed there, so nothing was copied "
+                    f"again. Go on there: change files with safe_edit, and build and test it with safe_computer, like "
+                    f"cd {vm.WORK}/{name} && make. (To start over, delete or rename it there first.)"), True
+        self.status("Copying it into the safe computer…")
+        vm.copy_in(p)
+        self.at_work = name if os.path.isdir(p) else self.at_work
+        return (f"{shown(p)} is now {vm.WORK}/{name} in the safe computer. Change it there, and start commands for it with: "
+                f"cd {vm.WORK}/{name} &&")
 
     def do_safe_computer_copy(self, a):
         p = real(a["folder"])
         if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)):
             return "That folder can't be used. Pick another one.", True
-        if os.path.exists(p):
+        again = p in self.copied and self.copied[p] == files_in(p)      # its own copy, and nobody touched it
+        if os.path.exists(p) and not again and not (os.path.isdir(p) and not os.listdir(p)):
             return "That folder is already there. Pick a new name.", True
         if no := self.start_safe():
             return no, True
-        if not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
+        if not again and not self.allow(Request("Copy what MCOS AI made to this new folder?", shown(p)), free=True):
             return NO, True
-        vm.copy_out(p)
-        return f"Copied to {p}"
+        if again:
+            os.rename(p, old := tempfile.mkdtemp(prefix=".old-", dir=os.path.dirname(p)))
+        try:
+            vm.copy_out(p, str(a.get("path") or "."))
+        except BaseException:
+            if again:                     # the one from before stays
+                shutil.rmtree(p, ignore_errors=True)
+                os.rename(old, p)
+            raise
+        if again:
+            shutil.rmtree(old, ignore_errors=True)
+        self.copied[p] = files_in(p)
+        return f"Copied to {p}" + (" again, with your changes" if again else "")
 
     # other AIs in the same chat
 
@@ -1019,59 +1324,41 @@ class Assistant(extras.Extras):
     def do_team_send(self, a):
         return self.team.send(self.me, str(a["to"]), str(a["message"]))
 
+    def do_agents_stop(self, a):
+        return self.team.halt(self.me, a)
+
+    def do_agents_start(self, a):
+        return self.team.hire(a)
+
+    def do_share_out(self, a):
+        return self.team.share_out(self.me, a)
+
     def do_team_wait(self, a):
         return self.team.wait(self.me)
 
-    # GitHub
-
-    def do_github_clone(self, a):
-        repo, p = pull_requests.name(a["repo"]), real(a["folder"])
-        if inside(p, own_folder()) or SECRET.search(osdep.slashes(p)) or STARTS.search(osdep.slashes(p)) or browsers.private(p):
-            return "That folder can't be used. Pick another one.", True
-        if os.path.exists(p):
-            return "That folder is already there. Pick a new name.", True
-        if not self.allow(Request(f"Copy {repo} from GitHub?", shown(p)), free=True):
-            return NO, True
-        pull_requests.clone(repo, p, self.status, self.cancelled)
-        return f"Copied {repo} to {p}. Commit your changes there, then use github_pull_request."
-
-    def do_github_pull_request(self, a):
-        p = real(a["folder"])
-        if inside(p, own_folder()) or browsers.private(p):
-            return "That folder is off limits.", True
-        work = pull_requests.prepare(p, str(a["branch"]), self.status, self.cancelled)
-        text = f"{a['title']}\n\n{a['text']}"
-        if self.guard.standin(work.changes) or guard.by_rules(work.changes, written=False):
-            return ("There's something in these commits that looks like a password or key, so nothing "
-                    "was sent. Take it out, also of the earlier commits."), True
-        if not self.allow(Request(f"Open a pull request in {work.repo}?", f"{text}\n\n{work.files}"),
-                          action=f"github_pull_request\nrepository: {work.repo}\n"
-                                 f"title and text: {text}\nchanged files:\n{work.files}"):
-            return NO, True
-        return "The pull request is open: " + pull_requests.publish(
-            work, str(a["title"]), str(a["text"]), self.status, self.cancelled)
-
-    def do_github_read(self, a):
-        path = pull_requests.reading(str(a["path"]))
-        if self.company and (no := self.may_send(f"github_read\npath: {path}", Request(
-                "Read this on GitHub?", path,
-                note=f"What the AI reads is sent to {self.company}."))):
-            return no, True
-        return self.clip(pull_requests.read(path))
-
     # machines with a desktop, on the network's computers
+
+    def used(self):
+        """The ids of the machines this chat worked in, the newest one last. (Every question gets a new
+        Assistant, so that's in the messages.)"""
+        ids = [m["machine"] for m in self.messages if m["role"] == "tool" and m.get("machine")]
+        return list(reversed(dict.fromkeys(reversed(ids)))) + [i for i in self.made if i not in ids]
 
     def which(self, a, on=True):
         """The machine the AI means, switched on if it's off."""
         want = str(a.get("machine") or "").strip().lower()
         if self.machine is None or want and want not in (self.machine.name.lower(), self.machine.info["id"]):
-            all_ = machines.all_machines()
-            hit = [m for m in all_ if want in (m.name.lower(), m.info["id"])] if want else \
-                [m for m in all_ if m.info["state"] == "on"][-1:]
+            all_, used = machines.all_machines(), self.used()
+            # (machine_new may have put a number behind the name the AI gave it)
+            hit = [m for m in all_ if want in (m.name.lower(), m.info["id"]) or m.info["id"] in used and
+                   re.fullmatch(re.escape(want) + r" \d+", m.name.lower())] if want else \
+                [m for m in all_ if m.info["state"] == "on" or m.info["id"] in used]
             if not hit:
                 raise machines.MachineError("There's no machine called that. machine_list shows them." if want else
                                             "There's no machine yet. Make one with machine_new.")
-            self.machine = hit[-1]
+            # several can have one name: this chat's own first, then one that's on, then the newest
+            self.machine = max(hit, key=lambda m: (used.index(m.info["id"]) if m.info["id"] in used else -1,
+                                                   m.info["state"] == "on", m.info.get("made") or 0))
         m = self.machine
         try:
             state = m.refresh()["state"]
@@ -1098,15 +1385,70 @@ class Assistant(extras.Extras):
         system = str(a.get("system") or "debian").lower()
         if system not in MACHINE_SYSTEMS:
             return f"system is one of: {', '.join(MACHINE_SYSTEMS)}.", True
-        m = self.machine = machines.new(str(a["name"]), system)
+        name = " ".join(str(a["name"]).split())[:50] or "Machine"
+        try:
+            all_ = machines.all_machines()
+        except machines.MachineError:
+            all_ = []                 # (making one says what's wrong)
+        there = [m for m in all_ if m.name.lower() == name.lower()]
+        used = self.used()            # (not what's in other chats' machines)
+        mine = [m for m in there if m.info["id"] in used and m.info.get("system") == system]
+        if mine:
+            m = self.which({"machine": mine[-1].info["id"]})
+            return self.show(m, f"You have \"{m.name}\" already, so no new one was made. {self.about(m)}")
+        names, n, plain = {m.name.lower() for m in all_}, 2, name
+        while name.lower() in names:  # two with one name can't be told apart
+            name, n = f"{plain} {n}", n + 1
+        m = self.machine = machines.new(name, system)
         self.made.add(m.info["id"])
-        self.wait_machine(m)
-        return self.show(m, f"\"{m.name}\" is ready: {m.info['system_name']} with KDE, {m.info['cores']} processor cores, on "
-                         f"{m.info['place_name']}. You're the user ai there, password ai.")
+        try:
+            self.wait_machine(m)
+        except (providers.Cancelled, machines.MachineError):   # it would go on using the computer, with nothing in it
+            self.made.discard(m.info["id"])
+            self.machine = None
+            try:
+                m.do("delete", timeout=20)
+            except machines.MachineError:
+                pass
+            raise
+        return self.show(m, f"\"{m.name}\" is ready, on {m.info['place_name']}, with {m.info['cores']} processor cores. "
+                         f"You're the user ai there, password ai. {self.about(m)}")
+
+    @staticmethod
+    def about(m):
+        return (f"It runs {m.info['system_name']} with KDE. {ON_IT} are already installed; open them with machine_open. "
+                f"Install other programs with `{Assistant.install(m)} ...`.")
+
+    @staticmethod
+    def install(m):
+        return m.info.get("install") or INSTALLS.get(m.info.get("system"), INSTALLS["debian"])
 
     def do_machine_list(self, a):
         return "\n".join(f"{m.name}: {m.info['system_name']}, on {m.info['place_name']}, {m.info['state']}"
                          for m in machines.all_machines()) or "None yet."
+
+    def do_machine_open(self, a):
+        program = str(a["program"]).strip()
+        if not program:
+            return "Which program?", True
+        m = self.which(a)
+        before = m.picture()
+        code, out, reason = m.run(machines.opening(program, str(a.get("what") or "")), 60, self.cancelled, self.tell)
+        if reason == "cancelled":
+            raise providers.Cancelled()
+        if code == machines.NOT_THERE:
+            return (f"{program} isn't installed on {m.name}. Install it with `{self.install(m)} ...`, then open it. "
+                    f"{machines.SEARCH.get(m.info.get('system'), '')}\n{self.clip(out)}"), True
+        if code or reason:
+            return f"{program} didn't open.\n{self.clip(out)}", True
+        for i in range(30):           # its window takes a moment
+            if self.cancelled():
+                raise providers.Cancelled()
+            time.sleep(0.5)
+            if i > 2 and abs(len(m.picture()) - len(before)) > len(before) / 50:
+                time.sleep(1)
+                return self.show(m, out.strip())
+        return self.show(m, out.strip() + " If you don't see its window yet, use machine_look in a moment.")
 
     def do_machine_command(self, a):
         command = str(a["command"])
@@ -1121,7 +1463,8 @@ class Assistant(extras.Extras):
             out += jobs.why(reason, most)
         if code is None:
             return f"It's running in the background.\n{self.clip(out)}"
-        return f"exit code {code}\n{self.clip(out)}", code != 0
+        tip = machines.tip(m.name, m.info.get("system"), m.info["system_name"], self.install(m), command, out) if code else ""
+        return f"exit code {code}\n{self.clip(out)}{tip}", code != 0
 
     def do_machine_look(self, a):
         return self.show(self.which(a), "")
@@ -1209,7 +1552,8 @@ class Assistant(extras.Extras):
     def do_machine_off(self, a):
         m = self.which(a, on=False)
         if a.get("delete") is True:
-            if m.info["id"] not in self.made:
+            if m.info["id"] not in self.made and not any(
+                    x.get("made") and x.get("machine") == m.info["id"] for x in self.messages):
                 return "Only machines made in this chat can be deleted. The person can delete others in Server Link.", True
             m.do("delete")
             self.machine = None
@@ -1217,7 +1561,7 @@ class Assistant(extras.Extras):
         m.do("off")
         return f"{m.name} is switching off. What's in it stays."
 
-    # the browser beside the chat
+    # the browser
 
     def page_now(self, a=None):
         """The open page for the AI, after checking it may see this site (a click can lead to
@@ -1267,8 +1611,24 @@ class Assistant(extras.Extras):
                 f"Click \"{text[:80]}\"?", item["url"],
                 note="This buys or pays for something." if pays else ""), person=pays):
             return NO, True
-        self.browser.click(item["n"])
+        had = self.browser.read(keep=True)
+        got = self.browser.click(item["n"])
+        if got:
+            # (the page stays as it was, and small AIs then click again)
+            return " ".join(self.downloaded(d) for d in got)
+        now = self.browser.read()
+        if all(had[k] == now[k] for k in ("url", "title", "text", "items")):
+            return (f"Clicked \"{text[:80]}\", but nothing changed on the page. Don't click it again: try something "
+                    "else. The numbers are still the same.")
         return self.page_now()
+
+    @staticmethod
+    def downloaded(d):
+        if d["status"] == "canceled":
+            return f"The download of {d['name']} was stopped or didn't work."
+        return ((f"Downloaded: {shown(d['path'])}." if d["path"] else f"The download of {d['name']} began. It goes to "
+                 f"{shown(own_browser.downloads())} and may take a while.") +
+                " That's on the person's computer, not in a machine or the safe computer: copy it there if you need it there.")
 
     def do_browser_type(self, a):
         item, no = self._item(a["number"])
@@ -1287,7 +1647,7 @@ class Assistant(extras.Extras):
             return self.page_now()
         if item.get("secret"):
             return ("That box is for a password or card. Only the person fills it in: ask them "
-                    "to do it in the browser beside the chat."), True
+                    "to do it in your browser window (\"MCOS AI's browser\")."), True
         if item["kind"] != "box":
             return "That isn't a box to type in.", True
         send = a.get("send") is True
@@ -1299,7 +1659,9 @@ class Assistant(extras.Extras):
 
 
 _safe = threading.Lock()
+_built = set()                 # safe computers whose compilers were looked after
 # what these say is no secret of the person's, so an online AI may see it later in the chat
+ONLINE = ("web_search", "open_page", "deep_research", "browser_open")      # what needs the browser
 PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research")
 # what the small AI looks at before an online AI does it
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",

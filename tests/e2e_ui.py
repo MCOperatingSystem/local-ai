@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The real MCOS AI window against a fake AI company and a small website: connects a key, chats,
 sets up an own AI, asks before it writes, uses the browser, stops, keeps a private chat locked,
-and connects to a home PC. Needs a display (or
-QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each screen."""
+and connects to a home PC. The AI's browser needs a screen: xvfb-run python3 tests/e2e_ui.py (the window
+itself can do with QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each screen."""
 
 import http.server
 import json
@@ -25,7 +25,7 @@ from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton  # noqa: E402
 
 from mcos_local_ai import (cards, chats, config, connect, connections, home, localai,  # noqa: E402
-                           jobs, ollama, overseers, picker, remote, secure, ui)
+                           jobs, ollama, overseers, own_browser, paths, picker, remote, secure, ui)
 
 TARGET = os.path.join(HOME, "list.txt")
 posted, requests, slow = [], [], threading.Event()
@@ -118,7 +118,18 @@ class Site(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
                 slow.wait(20)
             return
-        if "Together" in users[-1]:
+        if "You lead a group" in users[-1]:
+            out = say("Shared out.") if last["role"] == "tool" else call(
+                "share_out", shared="Folder ~/farm, the farm is called Mossy Hill", parts=["The fields", "The animals"])
+        elif "Your part, do only this" in users[-1] or "All parts are done" in users[-1]:
+            out = say("The fields are in fields.py." if "this:\nThe fields" in users[-1] else "The animals are in "
+                      "animals.py." if "this:\nThe animals" in users[-1] else "The farm game is in ~/farm and starts.")
+        elif "Check the result" in users[-1]:
+            out = say("OK")
+        elif "farm game" in users[-1]:
+            out = [call("agents_start", kind="code", count=2, task="Make a small farm game in ~/farm"),
+                   say("I've started them."), say("Your farm game is in the folder farm.")][len(done)]
+        elif "Together" in users[-1]:
             out = [call("team_send", to="This PC", message="Say hi to Matt"), call("team_wait"),
                    say("The other one says hi.")][len(done)]
         elif "library" in users[-1]:
@@ -297,6 +308,7 @@ allow(w, 1)                                # this site for the whole chat
 until(lambda: w.worker is None)
 assert w.chat["messages"][-1]["text"] == "They have it.", w.chat["messages"][-3:]
 shot(w, "4-browser")
+assert w.browser.read()["title"] and own_browser.window().alive()
 
 # a stopped answer keeps what was written, and the chat goes on
 write(w, "wait please")
@@ -365,6 +377,57 @@ write(w, "not for the next chat")
 w.new_chat()
 assert not w.waiting and w.worker is None and w.composer.queue.isHidden()
 slow.set()
+
+# a message written while a manager's coder works is answered while it goes on, and nothing in the window stops the coder
+BOSS, CODER = "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "qwen3.6:35b"
+coding, coded, ended = threading.Event(), threading.Event(), []
+
+
+def answers(conn, model, system, messages, tools, event, cancelled, ctx=None):
+    done, said = [m for m in messages if m["role"] == "tool"], "Coder 1 made the game."
+    calls = []
+    if 'You\'re the agent "' in system:
+        coding.set()
+        while not coded.wait(0.05):
+            if cancelled():
+                ended.append("stopped")
+                raise ui.providers.Cancelled()
+        ended.append("finished")
+    elif w.worker.team.aside:
+        said = "Yes, the one from Chrome. Coder 1 is writing it."
+    elif not done:
+        said, calls = "", [{"id": "a1", "name": "agents_start", "args": {"kind": "code", "task": "The dino game"}}]
+    elif len(done) == 1:
+        said, calls = "", [{"id": "a2", "name": "team_wait", "args": {}}]
+    if said:
+        event("text", said)
+    return {"role": "assistant", "text": said, "calls": calls}
+
+
+w.new_chat()
+before = w.choice
+with mock.patch.object(ui.providers, "stream", answers), mock.patch.object(
+        connections, "local_models", lambda: [(BOSS, "Gemma 4 E4B", 16384), (CODER, "Qwen3.6 35B", 16384)]), mock.patch.object(
+        ui.crew.Crew, "fits", lambda s: (1, 16384)), mock.patch.object(ui.crew.Crew, "own_place", lambda s: True), mock.patch.object(
+        ui.assistant.Assistant, "wake", lambda *a: None):
+    w.choice, w.chat["manager"] = ("local", BOSS), True
+    write(w, "make a dino game")
+    until(coding.is_set)
+    worker = w.worker
+    write(w, "you know what dino game im talking about right?")
+    assert "Send now" not in [b.text() for b in w.composer.queue.widget().findChildren(ui.QToolButton)]
+    until(lambda: any("the one from Chrome" in (m.get("text") or "") for m in w.chat["messages"]))
+    assert w.worker is worker and not ended and worker.team.working, "the coder was stopped"
+    until(lambda: not w.waiting)
+    shot(w, "4-answered-while-coding")
+    coded.set()
+    until(lambda: w.worker is None)
+assert ended == ["finished"], ended
+texts = [m["text"] for m in w.chat["messages"] if m["role"] != "tool" and m["text"]]
+assert texts == ["make a dino game", "you know what dino game im talking about right?",
+                 "Yes, the one from Chrome. Coder 1 is writing it.", "Coder 1 made the game."], texts
+w.new_chat()
+w.choice = before
 w._open_item(next(w.list.item(i) for i in range(w.list.count())
                   if w.list.item(i).data(Qt.ItemDataRole.UserRole) == saved))
 w.composer.set_mode(False)
@@ -437,6 +500,30 @@ assert "💬 Test AI → This PC: Say hi to Matt" in said and any("This PC → T
 shot(w, "12-team")
 w.pick_mate(None)
 assert w.composer.team.text().startswith("Team ▾")
+
+# a manager: its agents share the work out, and the chat shows one line for them
+w.new_chat()
+w.composer.mates.aboutToShow.emit()
+w.composer.mates.actions()[0].trigger()
+assert w.composer.team.text().startswith("Manager ▾") and w.chat["manager"]
+w.composer.mates.aboutToShow.emit()
+assert [a.text() for a in w.composer.mates.actions() if a.isChecked()] == ["A manager that hands out the work", "Test AI"]
+w.composer.mates.popup(w.composer.team.mapToGlobal(w.composer.team.rect().topLeft()))
+shot(w.composer.mates, "12-manager-menu")
+w.composer.mates.hide()
+until(lambda: w.setup.job is None)
+write(w, "Make me a farm game with two coders")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Your farm game is in the folder farm.", w.chat["messages"]
+crew_step = next(x for x in w.talk.findChildren(ui.Step) if x.title.startswith("2 Coders"))
+assert "2 of 2 parts done" in crew_step.title and crew_step.state == "✓", crew_step.title
+for t in ("The fields are in fields.py", "Coder 2 checks the result", "The farm game is in ~/farm"):
+    assert t in crew_step.details, crew_step.details
+crew_step.flip()
+shot(w, "12-manager")
+w.composer.mates.aboutToShow.emit()
+w.composer.mates.actions()[0].trigger()
+assert w.composer.team.text().startswith("Team ▾")
 w.composer.set_mode(False)
 w.pick_model("local", "rabbit:1b")
 
@@ -444,6 +531,78 @@ w.pick_model("local", "rabbit:1b")
 listed = len(chats.listing())
 w.open_private()
 shot(w, "5-private")
+page = w.stack.currentWidget()
+# without a passphrase: nothing on the disk, exported on request, gone after Esc
+page.quick.click()
+until(lambda: w.private())
+write(w, "whispered words")
+until(lambda: w.worker is None)
+shot(w, "5-private-unsaved")
+w.showMinimized()
+app.processEvents()
+w.showNormal()
+app.processEvents()
+assert w.unsaved() and len(w.chat["messages"]) == 2, "minimising doesn't lose it"
+w.open_settings()
+w.back_to_chat()
+assert w.unsaved() and len(w.chat["messages"]) == 2
+out = os.path.join(HOME, "private.md")
+with mock.patch.object(ui.QFileDialog, "getSaveFileName", lambda *a: (out, "")):
+    w.export(None)
+    until(lambda: os.path.exists(out))
+until(lambda: "isn't encrypted" in w.said)
+assert "whispered words" in open(out).read() and "Hi from owl:1b" in open(out).read()
+with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+    w.open_private()
+    assert w.unsaved() and w.private_btn.isChecked()
+assert not os.path.exists(paths.chats())
+for d, _, fs in os.walk(os.environ["MCOS_LOCAL_AI_HOME"]):
+    for f in (os.path.join(d, f) for f in fs):
+        # (the open browser's lock is a link to nowhere)
+        assert not os.path.isfile(f) or "whispered" not in open(f, errors="replace").read(), f
+QTest.keyClick(w, Qt.Key.Key_Escape)
+until(lambda: not w.private())
+assert w.chat["messages"] == [] and len(chats.listing()) == listed
+# on a server of the Server Link network
+rack = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Rack", (FakeOllama,), {"have": set(), "asked": []}))
+threading.Thread(target=rack.serve_forever, daemon=True).start()
+Rack, link = rack.RequestHandlerClass, os.path.join(HOME, "config", "server-link")
+os.makedirs(link)
+os.environ["XDG_CONFIG_HOME"] = os.path.dirname(link)
+with open(os.path.join(link, "ai-computers.json"), "w") as f:
+    json.dump({"computers": [{"server": "r1", "name": "Rack", "host": f"127.0.0.1:{rack.server_port}", "specs": {}}]}, f)
+w.open_private()
+page = w.stack.currentWidget()
+page.where.setCurrentIndex(1)
+page.where.activated.emit(1)
+shot(w, "5-private-server")
+page.a.setText("battery staple")
+page.b.setText("battery staple")
+mine = len(FakeOllama.asked)
+page.create()
+until(lambda: w.private())
+write(w, "on the rack")
+until(lambda: w.worker is None)
+assert w.chat["messages"][-1]["text"] == "Hi from owl:1b" and Rack.have == {"owl:1b"}, w.chat["messages"]
+assert len(Rack.asked) == 1 and len(FakeOllama.asked) == mine and "Rack" in w.foot.text()
+os.remove(os.path.join(link, "ai-computers.json"))
+write(w, "are you there?")
+until(lambda: w.worker is None)
+assert len(Rack.asked) == 1 and len(FakeOllama.asked) == mine and w.chat["messages"][-1]["role"] == "user"
+QTest.keyClick(w, Qt.Key.Key_Escape)
+until(lambda: not w.private())
+w.open_private()
+page = w.stack.currentWidget()
+page.old.setText("battery staple")
+page.open()
+assert "isn't on" in page.note.text()
+page.where.setCurrentIndex(0)
+page.where.activated.emit(0)
+page.open()                               # it moves to this PC
+until(lambda: w.private())
+assert w.chat["messages"][0]["text"] == "on the rack" and "this PC" in w.foot.text()
+QTest.keyClick(w, Qt.Key.Key_Escape)
+w.open_private()
 page = w.stack.currentWidget()
 page.old.setText("wrong one")
 page.open()

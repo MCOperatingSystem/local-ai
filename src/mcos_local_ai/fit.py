@@ -111,6 +111,38 @@ def _check(model, size, specs, ctx):
     return _done(Fit(True, speed, "cpu", 0.0, total, 0, "Runs on the processor"))
 
 
+def slots(model, size, specs, ctx, most=16):
+    """How many answers at a time an AI can write there without getting slow. Each needs a conversation
+    memory of its own, while the AI itself is in memory once."""
+    one = _check(model, size, specs, ctx)
+    if not one.ok:
+        return 1
+    for n in (16, 12, 8, 6, 4, 3, 2):
+        if n > most or one.where == "cpu" and n > 4 or one.where == "split":
+            continue
+        f = _check(model, size, specs, ctx * n)
+        # (the small one that oversees them needs a place on the card, too)
+        if f.ok and f.where == one.where and (f.where == "cpu" or f.need_vram + 2.5 * GB <= specs.vram):
+            return n
+    return 1
+
+
+def together(ais, specs, ctx):
+    """slots() for several AIs, [(entry, size)], that work at the same time: normal memory has to hold all of
+    them at once. (On a graphics card the runner swaps them.)"""
+    n = min(slots(e, size, specs, ctx) for e, size in ais)
+    while n > 1 and sum(_check(e, size, specs, ctx * n).need_ram for e, size in ais) > specs.ram_total - RAM_RESERVED:
+        n -= 1
+    return n
+
+
+def beside(model, size, ctx, others, specs, free):
+    """Whether an AI can answer on the processor while others, [(entry, size, their ctx)], are at work. free: memory
+    that's free now."""
+    need = size + kv_cache(model, ctx) + OVERHEAD
+    return need + 1 * GB <= free and need + sum(_check(e, s, specs, c).need_ram for e, s, c in others) <= specs.ram_total - RAM_RESERVED
+
+
 def _too_big(size, kv, specs):
     need = (size + kv + OVERHEAD) / GB
     own = 0 if specs.gpu and specs.gpu.vendor == "apple" else specs.vram

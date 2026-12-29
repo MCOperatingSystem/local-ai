@@ -12,7 +12,8 @@ for name, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), (
 # programs that come along (ffmpeg...)
 tools = os.path.join(here, "tools")
 if os.path.isdir(tools) and tools not in os.environ["PATH"]:
-    os.environ["PATH"] = tools + os.pathsep + os.environ["PATH"]
+    # (its Git comes after the person's own)
+    os.environ["PATH"] = os.pathsep.join([tools, os.environ["PATH"], os.path.join(tools, "git", "cmd")])
 
 # no black console window flashes up for each helper program
 windowed = not sys.stderr or not sys.stderr.isatty()
