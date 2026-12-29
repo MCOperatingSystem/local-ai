@@ -166,6 +166,15 @@ class Crew(unittest.TestCase):
                 self.assertEqual(told["Coder 1"].strip(), "The game")
             self.assertNotIn(d, told["Writer 1"], "Grok isn't told")
 
+    def test_a_folder_the_manager_shortened(self):
+        folder = os.path.join(self.home, "games", "dino")
+        os.makedirs(folder)
+        self.boss = [use("agents_start", kind="code", task=f"Make a.py in the folder {self.home}/games/. Look at {self.home}/notes.txt"),
+                     say("ok"), say("ok")]
+        self.talk(f"Have 1 coder make a.py in the folder {folder}: a small game")
+        text = next(u[4] for u in self.used if u[0] == "Coder 1")
+        self.assertIn(f"Make a.py in the folder {folder}. Look at {self.home}/notes.txt", text)
+
     def test_the_window_hears_what_they_are_at(self):
         """It said "nothing new for 57 min" whatever they did."""
         stream = self.stream

@@ -358,6 +358,20 @@ class Crew(team.Team):
                 return f"\n\n(Named by the person, so this is where it belongs: {', '.join(new)})" if new else ""
         return ""
 
+    def right_place(self, task):
+        """A small manager also shortens the folder: ~/games for ~/games/dino. Then the agent follows that, whatever
+        the note says."""
+        folder = re.search(r"where it belongs: ([^,\n]+)\)$", self.places(task))
+        if not folder:
+            return task                   # nothing's missing, or there's more than one
+        want = folder[1]
+
+        def fix(m):
+            p = (m[2] or m[3]).rstrip(". ")
+            whole = p.rstrip("/")
+            return m[0].replace(p, want, 1) if whole.count("/") > 0 and want.startswith(whole + "/") else m[0]
+        return PLACE.sub(fix, task)
+
     def named(self, ai):
         """Whether the person asked for this AI. A manager also names one just because it's there."""
         said = " ".join(self.asked()).lower()
@@ -394,6 +408,8 @@ class Crew(team.Team):
         if company and (no := lead.may_tell(picked[0].label, company, task)):
             return no, True
         self.ready(picked)
+        if not company:
+            task = self.right_place(task)
         full = task + ("" if company else self.places(task) + self.clones(task))
         self.groups += 1
         gid, what = self.groups, strengths.KINDS[kind][1]
@@ -579,7 +595,7 @@ class Crew(team.Team):
                     f" → didn't work: {' '.join(x['text'].split())[:200]}" if x.get("error") else " → worked"))
             task = next((x["text"] for x in m.messages if x["role"] == "user"), "")
             out.append(f"{m.name}, at work for {max(1, round((time.monotonic() - m.since) / 60))} minutes, {len(steps)} steps so far. "
-                       f"Now: {m.does or 'starting'}.\n  Its task: {self.cut(' '.join(task.split()), 500)}" + ("\n  Its last steps:\n" + "\n".join(rows) if rows else ""))
+                       f"Now: {'reading what it needs for its next step' if m.does == 'reading' else m.does or 'starting'}.\n  Its task: {self.cut(' '.join(task.split()), 500)}" + ("\n  Its last steps:\n" + "\n".join(rows) if rows else ""))
         return "\n".join(out) or "(none at work)"
 
     def short(self, messages):

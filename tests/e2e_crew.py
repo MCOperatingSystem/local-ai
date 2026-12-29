@@ -76,9 +76,9 @@ def between():
     folder = os.path.join(HOME, "between")
     os.makedirs(folder)
     lead, msgs = ai(), [{"role": "user", "files": [], "text":
-                         f"Have 1 coder make this in the folder {folder}: texts.py with ten small functions for texts, each with a "
-                         "docstring: is_palindrome(text), vowels(text), words(text), reverse(text), title(text), longest(text), "
-                         "shortest(text), count(text, letter), caesar(text, n) and snake(text)."}]
+                         f"Have 1 coder make this in the folder {folder}: texts.py with six small functions for texts, each with a "
+                         "docstring: is_palindrome(text), count_vowels(text), backwards(text), count_letter(text, letter), "
+                         "caesar(text, n) and snake_case(text)."}]
     seen, wrote = {}, {"text": "How is the coder doing?", "files": []}
     stream = crew.providers.stream
 
