@@ -67,7 +67,7 @@ try:
     # files go in, are read and changed, and mistakes are noticed
     mine = os.path.join(tempfile.mkdtemp(), "my project")
     os.makedirs(os.path.join(mine, "node_modules"))
-    with open(os.path.join(mine, "it's.py"), "w") as f:
+    with open(os.path.join(mine, "it's.py"), "w", newline="\n") as f:
         f.write("print('one')\n")
     vm.copy_in(mine)
     assert vm.run("ls 'my project'")[1].strip() == "it's.py"
