@@ -192,7 +192,7 @@ class PullCard(QFrame):
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(14, 12, 14, 12)
         self.lay.setSpacing(6)
-        self.said = ""
+        self.said, self.again = "", False
         self.fill()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.look)
@@ -200,7 +200,10 @@ class PullCard(QFrame):
         later(0, self, self.look)
 
     def look(self):
-        if self.job is not None and self.job.isRunning() or not self.isVisible() or not github.token() or \
+        if self.job is not None and self.job.isRunning():
+            self.again = True             # (it may have missed what's asked about now)
+            return
+        if not self.isVisible() or not github.token() or \
                 self.now and self.now["state"] in ("merged", "closed"):
             return
 
@@ -216,6 +219,12 @@ class PullCard(QFrame):
             self.now, self.said = now, ""
             self.fill()
         self.job = background(work, GitHubPage.safely(done), GitHubPage.safely(lambda why: self.tell(why)))
+        self.job.finished.connect(self.once_more)
+
+    def once_more(self):
+        if self.again:
+            self.again = False
+            self.look()
 
     def tell(self, text):
         self.said = text
