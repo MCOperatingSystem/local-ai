@@ -370,28 +370,6 @@ assert w.worker is None and waiting() == ["after the stop", "and the last"]
 press("Send now", 1)
 until(lambda: w.worker is None and not w.waiting)
 assert asked()[-3:] == ["wait again", "and the last", "after the stop"], asked()
-# while a manager's agents work, it's told right away: nothing there stops them
-write(w, "wait for the agents")
-until(lambda: w.pending)
-c = w.worker.team = ui.crew.Crew.__new__(ui.crew.Crew)
-c.closed, c.said, c.working, c.changed = False, [], {1: "Coder 1"}, threading.Condition()
-write(w, "how is it going?")
-buttons = [b.text() for b in w.composer.queue.widget().findChildren(ui.QToolButton)]
-assert "Send now" not in buttons and "✕" in buttons and c.said == w.waiting, buttons
-shot(w, "4-queue-agents")
-mine, answered = c.said.pop(), {"role": "user", "text": "how is it going?", "files": []}
-mine["taken"] = True
-worker = w.worker
-worker.event.emit("person", (mine, answered)) if hasattr(worker, "event") else worker.on_event("person", (mine, answered))
-app.processEvents()
-assert not w.waiting and w.worker is worker and w.composer.queue.isHidden()
-write(w, "take this back")
-press("✕", 0)
-assert not w.waiting and not c.said
-worker.team = None
-slow.set()
-until(lambda: w.worker is None)
-slow.clear()
 # another chat never gets them
 write(w, "wait once more")
 until(lambda: w.pending)
@@ -399,6 +377,57 @@ write(w, "not for the next chat")
 w.new_chat()
 assert not w.waiting and w.worker is None and w.composer.queue.isHidden()
 slow.set()
+
+# a message written while a manager's coder works is answered while it goes on, and nothing in the window stops the coder
+BOSS, CODER = "hf.co/unsloth/gemma-4-E4B-it-GGUF:Q4_K_M", "qwen3.6:35b"
+coding, coded, ended = threading.Event(), threading.Event(), []
+
+
+def answers(conn, model, system, messages, tools, event, cancelled, ctx=None):
+    done, said = [m for m in messages if m["role"] == "tool"], "Coder 1 made the game."
+    calls = []
+    if 'You\'re the agent "' in system:
+        coding.set()
+        while not coded.wait(0.05):
+            if cancelled():
+                ended.append("stopped")
+                raise ui.providers.Cancelled()
+        ended.append("finished")
+    elif w.worker.team.aside:
+        said = "Yes, the one from Chrome. Coder 1 is writing it."
+    elif not done:
+        said, calls = "", [{"id": "a1", "name": "agents_start", "args": {"kind": "code", "task": "The dino game"}}]
+    elif len(done) == 1:
+        said, calls = "", [{"id": "a2", "name": "team_wait", "args": {}}]
+    if said:
+        event("text", said)
+    return {"role": "assistant", "text": said, "calls": calls}
+
+
+w.new_chat()
+before = w.choice
+with mock.patch.object(ui.providers, "stream", answers), mock.patch.object(
+        connections, "local_models", lambda: [(BOSS, "Gemma 4 E4B", 16384), (CODER, "Qwen3.6 35B", 16384)]), mock.patch.object(
+        ui.crew.Crew, "fits", lambda s: (1, 16384)), mock.patch.object(ui.crew.Crew, "own_place", lambda s: True), mock.patch.object(
+        ui.assistant.Assistant, "wake", lambda *a: None):
+    w.choice, w.chat["manager"] = ("local", BOSS), True
+    write(w, "make a dino game")
+    until(coding.is_set)
+    worker = w.worker
+    write(w, "you know what dino game im talking about right?")
+    assert "Send now" not in [b.text() for b in w.composer.queue.widget().findChildren(ui.QToolButton)]
+    until(lambda: any("the one from Chrome" in (m.get("text") or "") for m in w.chat["messages"]))
+    assert w.worker is worker and not ended and worker.team.working, "the coder was stopped"
+    until(lambda: not w.waiting)
+    shot(w, "4-answered-while-coding")
+    coded.set()
+    until(lambda: w.worker is None)
+assert ended == ["finished"], ended
+texts = [m["text"] for m in w.chat["messages"] if m["role"] != "tool" and m["text"]]
+assert texts == ["make a dino game", "you know what dino game im talking about right?",
+                 "Yes, the one from Chrome. Coder 1 is writing it.", "Coder 1 made the game."], texts
+w.new_chat()
+w.choice = before
 w._open_item(next(w.list.item(i) for i in range(w.list.count())
                   if w.list.item(i).data(Qt.ItemDataRole.UserRole) == saved))
 w.composer.set_mode(False)

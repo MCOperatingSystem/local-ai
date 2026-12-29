@@ -166,6 +166,15 @@ class Crew(unittest.TestCase):
                 self.assertEqual(told["Coder 1"].strip(), "The game")
             self.assertNotIn(d, told["Writer 1"], "Grok isn't told")
 
+    def test_a_folder_the_manager_shortened(self):
+        folder = os.path.join(self.home, "games", "dino")
+        os.makedirs(folder)
+        self.boss = [use("agents_start", kind="code", task=f"Make a.py in the folder {self.home}/games/. Look at {self.home}/notes.txt"),
+                     say("ok"), say("ok")]
+        self.talk(f"Have 1 coder make a.py in the folder {folder}: a small game")
+        text = next(u[4] for u in self.used if u[0] == "Coder 1")
+        self.assertIn(f"Make a.py in the folder {folder}. Look at {self.home}/notes.txt", text)
+
     def test_the_window_hears_what_they_are_at(self):
         """It said "nothing new for 57 min" whatever they did."""
         stream = self.stream
@@ -506,6 +515,35 @@ class Crew(unittest.TestCase):
         self.assertEqual(ran([use("agents_stop"), say("It's stopped")]), "Finished")
         self.assertIn("It was stopped, because the person wanted that", json.dumps(self.chat["messages"]))
         self.assertFalse(self.crew.working)
+
+    def test_room_when_its_there_already(self):
+        self.boss = [use("agents_start", kind="code", task="Make a game in Java with a menu, a score, sounds and three levels"),
+                     say("ok"), say("ok")]
+        self.talk()
+        c, coder = self.crew, self.crew.members[1]
+        c.runner, c.working = None, {coder.group: "Coder 1"}
+        big = hardware.Specs(64 * GB, 64 * GB, "x", 8)
+        with mock.patch.object(hardware, "detect", lambda *a, **k: big), mock.patch.object(crew, "free_memory", lambda: 1 * GB), \
+                mock.patch.object(vm, "running", lambda: False):
+            with mock.patch.object(ollama, "call", lambda *a, **k: {"models": [{"name": QWEN}]}):
+                self.assertFalse(c.own_place(), "too little is free")
+            with mock.patch.object(ollama, "call", lambda *a, **k: {"models": [{"name": QWEN}, {"name": GEMMA}]}):
+                self.assertTrue(c.own_place(), "it's what takes the memory")
+        # asked how it's going, a small one sent the same task again
+        c.aside = True
+        text, wrong = c.send(c.lead, "Coder 1", "Make the game in Java with a menu, a score, sounds and three levels")
+        self.assertTrue(wrong and "nothing was sent" in text)
+        self.assertFalse(c.has(coder, "The person wants the dinosaur to be purple and jump twice as high, with music"))
+
+    def test_it_only_writes_to_agents_that_are_there(self):
+        self.boss = [use("agents_start", kind="code", task="The game"), use("team_send", to="Coder 2", message="The menu"),
+                     use("team_wait"), say("ok"), say("ok")]
+        self.talk("Make a game with 1 coder")
+        got = json.dumps(self.chat["messages"])
+        self.assertIn('Your only agents: \\"Coder 1\\". That\'s all the person wants', got)
+        self.assertIn("nobody got this", got)
+        send = next(t for t in self.crew.tools(self.crew.lead) if t["name"] == "team_send")
+        self.assertEqual(send["parameters"]["properties"]["to"]["enum"], ["Coder 1"])
 
     def test_room_beside_the_coder(self):
         big = hardware.Specs(**{**vars(hardware.detect(self.home, local=True)), "ram_total": 64 * GB})

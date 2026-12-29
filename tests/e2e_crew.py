@@ -76,9 +76,9 @@ def between():
     folder = os.path.join(HOME, "between")
     os.makedirs(folder)
     lead, msgs = ai(), [{"role": "user", "files": [], "text":
-                         f"Have 1 coder make this in the folder {folder}: texts.py with ten small functions for texts, each with a "
-                         "docstring: is_palindrome(text), vowels(text), words(text), reverse(text), title(text), longest(text), "
-                         "shortest(text), count(text, letter), caesar(text, n) and snake(text)."}]
+                         f"Have 1 coder make this in the folder {folder}: texts.py with six small functions for texts, each with a "
+                         "docstring: is_palindrome(text), count_vowels(text), backwards(text), count_letter(text, letter), "
+                         "caesar(text, n) and snake_case(text)."}]
     seen, wrote = {}, {"text": "How is the coder doing?", "files": []}
     stream = crew.providers.stream
 
@@ -114,10 +114,12 @@ def between():
         crew.providers.stream = stream
     print("in between:", seen, flush=True)
     assert seen.get("beside"), "it didn't answer beside the coder"
+    assert "answered" in seen, "it didn't say anything while the coder worked"
     print(f"answered after {seen['answered'] - seen['asked']:.0f} s", flush=True)
     assert seen["at work"], "the coder was done or stopped before the answer came"
     assert {BOSS, CODER} <= seen["loaded"], "one threw the other out of the memory"
     assert not any(m.halt for m in c.members), "it stopped the coder"
+    assert "coder" in seen["text"].lower(), "it said something else"
     return os.path.exists(os.path.join(folder, "texts.py"))
 
 
