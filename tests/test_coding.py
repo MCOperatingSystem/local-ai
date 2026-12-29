@@ -321,7 +321,7 @@ class Steps(unittest.TestCase):
     def test_paths_start_at_home_like_commands(self):
         home = os.path.realpath(os.path.expanduser("~"))
         self.assertEqual(assistant.real("a/b.c"), os.path.join(home, "a", "b.c"))
-        self.assertEqual(assistant.real("/etc"), os.path.realpath("/etc"))
+        self.assertEqual(assistant.real("/etc"), os.path.realpath(os.path.join(home, "/etc")))
         self.assertEqual(assistant.real(""), home)
 
     def test_a_project_goes_in_once(self):
