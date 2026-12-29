@@ -196,6 +196,9 @@ With Server Link installed, the AI and all agents of a team compile on the compu
 microcontrollers and more, many builds at once. Only what changed is compiled again. Apps for Mac and iPhone are built only when
 you ask for them: on a Mac that chips in, otherwise on GitHub's Macs with your GitHub sign-in (it asks first; the branch it
 uses is deleted afterwards). Nobody has tested the Mac part on a real Mac, and iPhone apps come out unsigned.
+Finished packages for several systems at once, and everything when no computer chips in, come from GitHub's Windows,
+Mac and Linux computers ([`packer.py`](src/mcos_local_ai/packer.py)). What an AI says about packages is checked against
+the files that are really there ([`finished.py`](src/mcos_local_ai/finished.py)).
 
 ## Machines with a screen
 

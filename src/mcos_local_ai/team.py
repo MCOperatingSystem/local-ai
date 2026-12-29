@@ -15,7 +15,7 @@ Every one is an assistant.Assistant of its own, with its own tools and its own c
 import threading
 import time
 
-from . import assistant, catalog, config, connections, localai, overseers, providers, remote
+from . import assistant, catalog, coding, config, connections, localai, overseers, providers, remote
 
 EVERY = 5                     # seconds between two times the window is told how far a text is
 MOST = 60                     # messages in one answer: two AIs could thank each other forever
@@ -55,6 +55,10 @@ def best():
     if not there:
         raise providers.ProviderError(f"There's no AI on {remote.name()} yet.")
     return max(there, key=lambda m: m.get("size") or 0)["name"]
+
+
+REPORT = ("(Note from MCOS AI: your last message was empty, and nobody sees your steps. If something of the task isn't done yet, do it now. "
+          "Then say in a few sentences what's there, in which folder, and what doesn't work or is missing. Say only what you saw.)")
 
 
 class Member:
@@ -305,11 +309,15 @@ class Team:
                 ctx = known[0] if known else localai.CTX
             hurry = providers.hurried.set(me.pace)
             try:
-                me.brain.ask(me.conn, me.model, assistant.system_prompt(False) + self.about(me), me.messages,
-                             lambda kind, data: self.listen(me, kind, data), ctx, self.stream(me))
+                for _ in range(2):
+                    me.brain.ask(me.conn, me.model, assistant.system_prompt(False) + self.about(me), me.messages,
+                                 lambda kind, data: self.listen(me, kind, data), ctx, self.stream(me))
+                    if said := me.messages[-1]["text"].strip():
+                        return said, False
+                    me.messages.append({"role": "user", "text": REPORT, "files": [], "checked": True, "from": "team"})
             finally:
                 providers.hurried.reset(hurry)
-            return me.messages[-1]["text"].strip() or "(It's done.)", False
+            return f"{me.name} stopped without saying what it did, so don't count on anything being done. {coding.did(me.messages)}", True
         except providers.Cancelled:
             raise
         except Exception as e:  # noqa: BLE001 — the one who asked is told

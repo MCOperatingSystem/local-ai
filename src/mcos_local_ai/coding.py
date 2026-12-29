@@ -189,6 +189,19 @@ def clip(text, most):
 LATER = re.compile(r"\b(i'll|i will|i'm going to|let me|let's|next,? i|now i)\b(?:[^.!?\n]|\.(?=\S)){0,200}[.:…]?\s*$", re.I)
 ELSEWHERE = ("(This ran in the home folder on the person's computer. If you meant your work in the safe computer, use "
              "safe_computer: neither one sees the other's files.)")
+INSTEAD = "(This ran in the safe computer, because {} is there. It doesn't see the person's files.)"
+INSTALL = re.compile(r"\b(sudo|pkexec|doas|run0)\b.*\b(pacman\s+-S|(apt|apt-get|dnf|yum|zypper|snap|flatpak)\s+(-\S+\s+)*install|make install)", re.S)
+
+
+def both(command, home, work, exists=os.path.exists):
+    """A folder of the person's in a command that also uses the safe computer's work folder, or None. No command can see both."""
+    if not re.search(re.escape(work) + r"(?![\w.-])", command):
+        return None
+    for m in re.finditer(r"(?<![\w/.~])(?:~|" + re.escape(home) + r")/[^\s\"'`;|&)<>]+", command):
+        p = m[0]
+        if not p.startswith(work) and (not p.startswith("~") or exists(os.path.join(home, p[2:].split("/")[0]))):
+            return p
+    return None
 
 
 def in_machine(messages):
@@ -258,6 +271,18 @@ def owes(messages):
     changed = any(m["role"] == "tool" and m.get("name") in ("safe_edit", "safe_write") and not m.get("error") for m in messages[at:])
     return ("Change the files in the copy with safe_edit, then call " if not changed else
             "You changed files already. Check them once more, then call ") + send[0]
+
+
+def did(messages):
+    """What an AI's steps show, when it doesn't say it itself."""
+    names = {c["id"]: c for m in messages for c in m.get("calls") or []}
+    done = [(names[m["id"]], m) for m in messages if m["role"] == "tool" and m["id"] in names]
+    wrote = list(dict.fromkeys(str(c["args"].get("path")) for c, m in done if c["name"] in (
+        "safe_write", "safe_edit", "write_file", "edit_file") and not m.get("error")))
+    last = next(((c, m) for c, m in reversed(done) if c["name"] in BUILDS), None)
+    return (f"Files it changed: {', '.join(wrote[-15:]) or 'none'}." + (
+        f" Its last command {'failed' if last[1].get('error') else 'ran'}: {str(last[0]['args'].get('command') or last[0]['args'].get('path') or '')[:300]}\n"
+        f"{last[1]['text'][-500:]}" if last else ""))
 
 
 FIXED = re.compile(r"\b(fixed|corrected|repaired|changed|replaced|added)\b", re.I)

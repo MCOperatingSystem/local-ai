@@ -255,6 +255,31 @@ jobs:
           sudo apt-get install -y -qq libgtk-3-0t64 libasound2t64 xvfb > /dev/null
       - run: xvfb-run -a -s "-screen 0 1400x900x24" python3 tests/e2e_web.py
 
+  # what GitHub's computers do for a person's program (builds.packing)
+  packer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: linux, on: ubuntu-latest}
+          - {system: windows, on: windows-latest}
+          - {system: mac, on: macos-latest}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q rpm fakeroot xvfb
+          xvfb-run -a python3 tests/e2e_packer.py linux
+      - if: matrix.system != 'linux'
+        shell: bash
+        run: $(command -v python3 || command -v python) tests/e2e_packer.py ${{ matrix.system }}
+
   vm-desktop:
     # the AI's own computer with a desktop, used by mouse and keyboard through QEMU
     if: github.event_name != 'push'

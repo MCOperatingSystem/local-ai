@@ -122,7 +122,7 @@ class Extras:
         if self.private:
             return system
         if self.coding:
-            system += coding.rules(self.safe) + (builds.RULE if self.builds == "network" else "") + (github_tools.RULES if github_tools.ready() else "")
+            system += coding.rules(self.safe) + (builds.RULE if self.builds == "network" else "") + (builds.PACKAGES if self.builds and github_tools.ready() else "") + (github_tools.RULES if github_tools.ready() else "")
         if self.person is not None:
             return system
         more = skills.for_prompt()

@@ -160,6 +160,40 @@ class Steps(unittest.TestCase):
             self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
                 "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
 
+    def test_two_computers_in_one_command(self):
+        """A coder copied from the safe computer to the person's folders with cp for half an hour."""
+        a, home, ran = assistant.Assistant(lambda r: "once", auto=True), os.path.expanduser("~"), []
+        a.safe = True
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "exists", lambda p: True), \
+                mock.patch.object(vm, "run", lambda c, *m: ran.append(c) or (0, "")):
+            text, bad = a.run("run_command", {"command": f"cp -r /home/ai/work/game/out {home}/game/released && ls", "why": "x"})
+            self.assertTrue(bad)
+            self.assertIn("safe_computer_copy", text)
+            self.assertEqual(ran, [])
+            for fine in ("cp -r /home/ai/work/game/out /home/ai/work/x", "cd /home/ai/work && ls ~/not-there-at-all"):
+                self.assertIn("ran in the safe computer", a.run("run_command", {"command": fine, "why": "x"})[0])
+            self.assertEqual(len(ran), 2)
+
+    def test_reads_on(self):
+        """"Read on with line 324", and the AI asked read_file for page 324: it got the start again, twelve times."""
+        a = assistant.Assistant(lambda r: "once", auto=True)
+        a.safe, a.output = True, 200
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "exists", lambda p: True), \
+                mock.patch.object(vm, "read_file", lambda p: "\n".join(f"line {n}" for n in range(1, 101))):
+            def first(**more):
+                return a.run("read_file", {"path": "/home/ai/work/a.txt", **more})[0].split(":")[0]
+            self.assertEqual([first(), first(page=1), first(page=70), first(page=900)], ["1", "1", "70", "100"])
+            end = a.run("read_file", {"path": "/home/ai/work/a.txt"})[0].split("line ")[-1].strip(")")
+            self.assertEqual(first(page=2), end, "page 2 starts where the first one ended")
+
+    def test_agents_install_nothing_on_the_persons_computer(self):
+        a = assistant.Assistant(lambda r: "once", auto=True, full=True)
+        a.safe = a.coding = True
+        a.person = lambda: [said("make a game")]
+        text, bad = a.run("run_command", {"command": "sudo pacman -S --noconfirm --needed gradle", "why": "x"})
+        self.assertTrue(bad)
+        self.assertIn("safe_computer", text)
+
     def test_brings_the_project_along(self):
         d = tempfile.mkdtemp()
         os.mkdir(d + "/calc")

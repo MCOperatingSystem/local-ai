@@ -288,11 +288,16 @@ class Working(Base):
         self.assertEqual(self.a.at_work, "game-7")
         with open(folder + "/b.txt", "w") as f:
             f.write("fixed\n")
-        with open(folder + "/new.txt", "w") as f:
-            f.write("new\n")
+        os.makedirs(folder + "/game/lib/runtime/lib")
+        for name in ("new.txt", "a.class", "game/start", "game/lib/runtime/lib/modules"):
+            with open(f"{folder}/{name}", "w") as f:
+                f.write("new\n")
         text, bad = self.a.run("github_pull_request", {"folder": "anna/game", "title": "Fix b", "number": 7})
         self.assertFalse(bad, text)
-        self.assertIn("new.txt", text)
+        self.assertEqual(self.git("-C", self.origin, "show", "mcos-ai/better:new.txt"), "new\n")
+        for made in ("a.class", "game/start", "game/lib/runtime/lib/modules"):
+            self.assertIn(made, text, "what a build made isn't sent, and it says so")
+        self.assertNotIn("game", self.git("-C", self.origin, "ls-tree", "-r", "--name-only", "mcos-ai/better"))
         self.assertEqual(self.git("-C", self.origin, "log", "-1", "--format=%s", "mcos-ai/better").strip(), "Fix b")
         self.assertEqual(self.git("-C", self.origin, "show", "mcos-ai/better:b.txt"), "fixed\n")
         done = [*m[:1], {"role": "assistant", "text": "", "calls": [{"id": "1", "name": "github_pull_request", "args": {}}]},
@@ -301,6 +306,26 @@ class Working(Base):
         self.assertIn("github_clone", self.a.run("github_pull_request", {"folder": "ben/else", "title": "T"})[0])
         os.makedirs(self.work + "/own")
         self.assertIn("github_clone", self.a.run("github_pull_request", {"folder": self.work + "/own", "title": "T"})[0])
+
+    def test_a_project_it_started_by_itself(self):
+        """The coder made its own folder with "git init" and the manager sent the person's copy, which had nothing new:
+        "there are no new commits in that folder", three times."""
+        theirs, folder = f"{self.home}/pc/game", f"{self.work}/game"
+        self.git("clone", "-q", self.origin, theirs)
+        self.git("-C", theirs, "config", "remote.origin.url", f"file://{self.site}/anna/game.git")
+        self.git("init", "-q", folder)
+        self.commit(folder, "Game.java", "class Game {}\n")
+        with open(folder + "/More.java", "w") as f:
+            f.write("class More {}\n")
+        text, bad = self.send(theirs)
+        self.assertFalse(bad, text)
+        self.assertEqual(self.git("-C", self.origin, "ls-tree", "--name-only", "mcos-ai/b").split(), ["AGENTS.md", "Game.java", "More.java", "a.txt"])
+        self.assertTrue(os.path.exists(folder + "/More.java"))
+        self.assertEqual(len(os.listdir(self.home + "/vm/.before")), 1, "the folder from before is kept")
+        self.assertEqual(sorted(os.listdir(self.work)), ["game"])
+        # a folder that's only in the safe computer, but called like one of the person's
+        self.commit(folder, "b.txt", "b\n")
+        self.assertFalse(self.a.run("github_pull_request", {"folder": self.home + "/nowhere/game", "title": "Again"})[1])
 
     def test_folders(self):
         self.a.safe = False

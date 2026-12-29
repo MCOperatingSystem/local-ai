@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
-from mcos_local_ai import assistant, builds, machines, pull_requests, vm  # noqa: E402
+from mcos_local_ai import assistant, builds, machines, packer, pull_requests, vm  # noqa: E402
 
 
 class ServerLink(http.server.BaseHTTPRequestHandler):
@@ -149,6 +149,74 @@ class Case(unittest.TestCase):
             for s in steps[1:3]:
                 self.assertEqual(subprocess.run(["bash", "-n"], input=s["run"], text=True, capture_output=True).stderr, "")
             compile(steps[2]["run"].split("END_OF_COLLECT'\n")[1].split("END_OF_COLLECT")[0], "collect", "exec")
+
+    def github(self, conclusions):
+        """GitHub's computers, made up: what the build of each system came to."""
+        self.patch(machines, "links", lambda: [])
+        self.patch(pull_requests, "ready", lambda: True)
+        self.patch(pull_requests, "push", lambda *a: None)
+        self.patch(builds, "commits", lambda *a: pull_requests.Work("me/game", self.dir + "/none", "mcos-ai/build-1", "a" * 40, "main", "", "", None))
+        self.sent = []
+        self.patch(builds, "with_workflow", lambda work, command, targets=(): self.sent.append((command, targets)) or work)
+        self.patch(builds.github_view, "wait_run", lambda *a: (5, "ok" if set(conclusions.values()) == {"success"} else "failed"))
+        self.patch(builds.github_view, "read", lambda what: "error: this project has no Android app in it")
+        self.patch(builds.github, "api", lambda path, **k: {"private": True, "jobs": [
+            {"id": n, "name": t, "conclusion": c} for n, (t, c) in enumerate(conclusions.items())]})
+
+        def download(repo, run, folder):
+            for t, c in conclusions.items():
+                if c == "success":
+                    os.makedirs(f"{folder}/{t}")
+                    with open(f"{folder}/{t}/game-{t}.zip", "w") as f:
+                        f.write("x")
+        self.patch(builds.github_view, "download", download)
+        self.patch(os.path, "expanduser", lambda p, was=os.path.expanduser: self.dir + p[1:] if p.startswith("~") else was(p))
+
+    def test_packages_for_everything(self):
+        """Nobody chips in: GitHub's computers do it, and what failed is said, not hidden."""
+        self.github({"linux": "success", "windows": "success", "mac": "success", "android": "failure"})
+        text, bad = self.ai.do_build_project({"path": self.dir + "/game", "target": "Windows, Debian, macOS and Android"})
+        self.assertFalse(bad)
+        self.assertEqual(self.sent, [("", ["windows", "linux", "mac", "android"])])
+        self.assertIn("Made for windows, linux, mac", text)
+        self.assertIn("windows/game-windows.zip", text)
+        self.assertIn("NOT made for android, the build failed:\nerror: this project has no Android app", text)
+        self.assertIn("linux/game-linux.zip", self.ai.do_build_project({"path": self.dir + "/game", "target": "linux"}))
+
+    def test_nothing_was_made(self):
+        self.github({"linux": "failure", "windows": "failure"})
+        text, bad = self.ai.do_build_project({"path": self.dir + "/game", "target": "linux,windows"})
+        self.assertTrue(bad)
+        self.assertEqual(text.count("NOT made for"), 2)
+
+    def test_targets(self):
+        for text, want in (("", []), ("linux", ["linux"]), ("all", list(builds.ALL)), ("exe, apk", ["windows", "android"]),
+                           ("fedora/debian", ["linux"]), ("amiga", None)):
+            self.assertEqual(builds.systems(text), want, text)
+
+    def test_the_workflow_for_packages(self):
+        text = builds.packing("mcos-ai/build-1", list(builds.ALL))
+        with contextlib.suppress(ImportError):
+            import yaml
+            jobs = yaml.safe_load(text)["jobs"]
+            self.assertEqual({k: j["runs-on"] for k, j in jobs.items()}, builds.PACKED)
+            for j in jobs.values():
+                for s in j["steps"]:
+                    self.assertEqual(subprocess.run(["bash", "-n"], input=s.get("run", ""), text=True, capture_output=True).stderr, "")
+
+    def test_the_packer_finds_what_can_be_started(self):
+        """The person's game: a broken Gradle project for Android next to a small Java program that works."""
+        self.put("g/core/src/main/java/a/Big.java", "package a; class Big {}")
+        self.put("g/src/Game.java", "class Game { public static void main(String[] a) {} }")
+        self.put("g/lib/src/b/c/Tool.java", "package b.c;\nclass Tool { static void main(String[] a) {} }")
+        self.put("g/settings.gradle", 'rootProject.name = "Dino Runner!"')
+        was = os.getcwd()
+        self.addCleanup(os.chdir, was)
+        os.chdir(self.dir + "/g")
+        self.assertEqual(packer.mains(), [("src", "Game", "src/Game.java"), ("lib/src", "b.c.Tool", "lib/src/b/c/Tool.java")])
+        self.assertEqual((packer.title(), packer.version()), ("Dino-Runner", "1.0.0"))
+        with self.assertRaisesRegex(packer.No, "no Android app"):
+            packer.android("android")
 
     def test_who_gets_the_tool(self):
         names = [t["name"] for t in self.ai.tools]

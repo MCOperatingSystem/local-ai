@@ -52,7 +52,7 @@ import time
 import urllib.parse
 import uuid
 
-from . import (browsers, builds, coding, compact, config, connections, extras, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
+from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
                office, ollama, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
@@ -480,7 +480,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             event("result", {"name": "deep_research", "text": "", "error": False})
             messages.append({"role": "assistant", "text": text, "calls": [], "artifact": made})
             return event("message", messages[-1])
-        nudge, nudges = [], 0
+        nudge, nudges, told = [], 0, 0
         same, ever = {}, set()        # what was done and came out -> how often since it last got on
         for _ in range(coding.STEPS if self.coding else MAX_STEPS):
             sent, ctx = (system, messages), self.room or ctx
@@ -499,8 +499,22 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 msg = {**{k: v for k, v in msg.items() if k != "raw"},
                        "calls": [{"id": "wait_" + uuid.uuid4().hex[:8], "name": "team_wait", "args": {}}]}
             messages.append(msg)
+            gone = [] if msg["calls"] or broken else self.only_claimed(msg.get("text") or "")
+            if gone:
+                msg["text"] += (f"\n\n**MCOS AI looked at the files:** there's no finished package for {finished.words(gone)}, although "
+                                "the AI says so.")
+                msg.pop("raw", None)
             event("message", msg)
             if not msg["calls"]:
+                if gone:
+                    if told >= 3 or self.company or not ctx:
+                        return
+                    told += 1
+                    nudge = [{"role": "user", "files": [], "text": f"(Note from MCOS AI: you say it's done, but it isn't.{self.package_facts()} " + (
+                        "Have the missing ones made now with build_project: path is the project's folder in the safe computer, target the "
+                        "systems with commas between them. " if any(t["name"] == "build_project" for t in self.tools) else "") +
+                        "If one really can't be made, tell the person plainly which ones there are and which ones there aren't, and why.)"}]
+                    continue
                 more = not self.company and ctx and nudges < coding.NUDGES and (
                     coding.unreadable(messages) if broken else
                     (self.coding or coding.in_machine(messages)) and coding.unfinished(messages))
@@ -546,6 +560,25 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                                                   "do differently, or pick a smarter AI below.")
         raise providers.ProviderError("That took a lot of steps, so MCOS AI stopped. Say \"go "
                                       "on\" if it should carry on.")
+
+    def packages_there(self):
+        """(the systems the person wants packages for, the files that could be some), or None when there's nothing to check."""
+        if self.private or not self.safe:
+            return None
+        said = [m.get("text") or "" for m in reversed(self.messages) if m["role"] == "user" and not m.get("from")][:3]
+        want = finished.wanted(said)
+        files = finished.there(self.copied) if want else None
+        return None if files is None else (want, files)
+
+    def package_facts(self):
+        got = self.packages_there()
+        return f"\n\n{finished.facts(*got)}" if got else ""
+
+    def only_claimed(self, text):
+        """The systems whose packages it says are finished, although there are none. (Agents are checked by crew.py.)"""
+        if self.person or not finished.DONE.search(text) or not (got := self.packages_there()):
+            return []
+        return finished.claimed(text, finished.missing(*got))
 
     def ask_person(self, title, detail, note):
         return bool(self.approve(Request(title, detail, note=note)))
@@ -750,6 +783,14 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             # (small AIs mix up which computer a file is on: this one doesn't have that folder)
             if name == "list_folder":
                 return self.run("safe_computer", {"command": "ls -la -- " + shlex.quote(str(args["path"]).strip())})
+            if name == "run_command":
+                if at := coding.both(str(args["command"]), os.path.expanduser("~"), vm.WORK):
+                    return (f"Nothing was done. {vm.WORK} is in the safe computer and {at} is on the person's computer, and no command sees "
+                            "both. To copy something out of the safe computer, use safe_computer_copy with path (what) and folder (a new "
+                            "folder on the person's computer). To make something in the safe computer, use only folders in "
+                            f"{vm.WORK} there."), True
+                text, bad = self.run("safe_computer", args)
+                return f"{text}\n{coding.INSTEAD.format(vm.WORK)}", bad
             return self.run(SAME_IN_SAFE[name], args)
         if name == "github_act" and args.get("action") == "new_repository" and not args.get("repo"):
             args = {**args, "repo": re.sub(r"[^\w.-]+", "-", str(args.get("title") or "")).strip("-.")}     # (they put it there)
@@ -954,6 +995,10 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return no + " Nothing was done.", True
         if knowledge.loads_wikipedia(command):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
+        if self.person and self.safe and self.coding and coding.INSTALL.search(command) and not any(
+                re.search(r"\binstall", m["text"], re.I) for m in self.person() if m["role"] == "user"):
+            return ("Nothing was installed: this is the person's own computer. What you need for building goes into the safe computer, "
+                    f"with safe_computer: {vm.INSTALL} …"), True
         if not command.startswith("sudo "):
             browsers.sandbox()            # says so if there's none, before the person is asked
         admin = re.search(r"\b(sudo|pkexec|su|doas|run0)\b", command)
@@ -1130,8 +1175,17 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return no, True
         self.bring(os.path.join(vm.WORK, str(a["path"]).strip()))
         lines = vm.read_file(a["path"]).split("\n")
-        first = min(len(lines), max(1, int(a.get("line") or 1)))
         out, used, most = [], 0, MAX_TEXT if self.company else self.output
+        first = min(len(lines), max(1, int(a.get("line") or 1)))
+        if not a.get("line") and (page := int(a.get("page") or 1)) > 1:
+            # (read_file has pages. An AI that was told to read on with a line puts the line there)
+            starts = [1]
+            for n, line in enumerate(lines, 1):
+                used += len(line) + 6
+                if used > most and n > starts[-1]:
+                    starts.append(n)
+                    used = len(line) + 6
+            first, used = starts[page - 1] if page <= len(starts) else min(page, len(lines)), 0
         for n, line in enumerate(lines[first - 1:], first):
             used += len(line) + 6
             if out and used > most:
@@ -1193,7 +1247,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if inside(p, own_folder()) or SECRET.search(p):
             return "That folder can't be used. Pick another one.", True
         again = p in self.copied and self.copied[p] == files_in(p)      # its own copy, and nobody touched it
-        if os.path.exists(p) and not again:
+        if os.path.exists(p) and not again and not (os.path.isdir(p) and not os.listdir(p)):
             return "That folder is already there. Pick a new name.", True
         if no := self.start_safe():
             return no, True
