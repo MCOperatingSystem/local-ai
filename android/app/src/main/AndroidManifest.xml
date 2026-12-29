@@ -9,7 +9,6 @@
         <provider android:authorities="org.mcos.serverlink.ai" />
     </queries>
 
-    <!-- (the icon is a stand-in until there's one drawn for this app) -->
     <application
         android:name=".App"
         android:label="MCOS AI"

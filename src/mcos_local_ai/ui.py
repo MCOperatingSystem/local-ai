@@ -1240,7 +1240,7 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(NAME)
-        self.setWindowIcon(QIcon.fromTheme("applications-science"))
+        self.setWindowIcon(QIcon.fromTheme("mcos-local-ai", QIcon.fromTheme("applications-science")))
         self.resize(1180, 780)
         self.worker = self.chat = self.live = self.thinking = self.step = None
         self.auto, self.signing = config.load().get("works_alone") is not False, False

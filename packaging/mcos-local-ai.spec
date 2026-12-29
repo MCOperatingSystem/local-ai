@@ -77,4 +77,5 @@ fi
 %{_userunitdir}/default.target.wants/mcos-local-ai-bridge.service
 %{_datadir}/polkit-1/actions/org.mcos.local-ai.block.policy
 %{_datadir}/applications/mcos-local-ai.desktop
+%{_datadir}/icons/hicolor/scalable/apps/mcos-local-ai.svg
 %{_datadir}/mcos-local-ai/

@@ -243,4 +243,4 @@ Every merge to `main` releases `.deb`, `.rpm` and Arch packages (see
 [`.github/workflows/build.yml`](.github/workflows/build.yml)); the MCOS Store installs the one
 for your system.
 
-The app icon is a theme icon (`applications-science`) for now.
+The app icon (`data/mcos-local-ai.svg`) was drawn by the MC OS maintainer; the phone app uses the same drawing.
