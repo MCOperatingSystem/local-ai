@@ -24,7 +24,7 @@ You pick who answers, and can switch in the middle of a chat:
 
 A Claude plan can't be used here: Anthropic
 [doesn't allow](https://code.claude.com/docs/en/legal-and-compliance) other apps to offer its
-sign-in. Claude works with an API key.
+sign-in. Claude works with an API key, or you hand a chat to Claude yourself (see "Continue in Claude").
 
 What it may do without asking is described at the top of
 [`assistant.py`](src/mcos_local_ai/assistant.py). Keys and sign-ins are saved in
@@ -95,6 +95,19 @@ of an online one it uses 10 agents at most, and you can untick any. Say how many
 on one task share it out, write to each other, put it together and check it. One file is only ever changed by one of them at a
 time. They run on this PC, the home PC and every PC that's a Connected AI in Server Link. As many think at the
 same time as fit in this PC's memory, one on each other PC, and the rest take turns. See [`crew.py`](src/mcos_local_ai/crew.py).
+
+## Continue in Claude
+
+With your own Claude plan: ＋ → Continue in Claude, or the button under an answer. The chat opens in Claude Code, on claude.ai or
+on this PC, filled in, and **you press send there**. MCOS AI never signs in to Claude or sends anything there by itself: Anthropic
+[doesn't allow](https://www.anthropic.com/legal/consumer-terms) programs to do that with a plan.
+
+- **On this PC** (Linux, with Claude Code installed and used once): it's told about MCOS AI (`claude mcp add`), reads the whole chat, works
+  on your files with its own rules about asking, and gives the result back. It can only read chats you handed over.
+- **On claude.ai**: the link holds the end of a long chat. The [browser extension](extension/) sends what you select there back.
+
+What comes back waits in the message box until you send it. Private chats are never handed over, what your own AI found with its
+tools stays home, and passwords and keys that are found are taken out. See [`claude_link.py`](src/mcos_local_ai/claude_link.py).
 
 ## GitHub
 
