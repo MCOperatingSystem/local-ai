@@ -287,7 +287,13 @@ class Crew(team.Team):
                 count=("integer", f"How many agents work on it together. 1 if left out, up to {MOST}"),
                 ai=("string", "Only when the person wants a certain AI for it: its name"))]
             out[0]["parameters"]["properties"]["kind"]["enum"] = list(strengths.KINDS)
-            return out + (super().tools(me) + [STOP] if len(self.members) > 1 else [])
+            if len(self.members) == 1:
+                return out
+            mine = super().tools(me)
+            if len(self.members) <= 30:
+                next(t for t in mine if t["name"] == "team_send")["parameters"]["properties"]["to"]["enum"] = [
+                    m.name for m in self.mates(me)]
+            return out + mine + [STOP]
         out = []
         if me.leads:
             out.append(assistant._tool(
@@ -309,6 +315,10 @@ class Crew(team.Team):
     def team_text(self, me):
         names = [f"\"{m.name}\"" for m in self.mates(me)]
         return ", ".join(names[:30]) + (f" and {len(names) - 30} more" if len(names) > 30 else "")
+
+    def there(self):
+        """Small managers write to agents they never started."""
+        return f"Your only agents: {self.team_text(self.lead)}."
 
     def find(self, me, name):
         want, can = name.strip().strip("\"'").lower(), self.mates(me)
@@ -409,7 +419,9 @@ class Crew(team.Team):
         threading.Thread(target=self.work_on, args=(gid, group, full), daemon=True).start()
         names = group[0].name + (f" to {group[-1].name}" if len(group) > 1 else "")
         return (f"{names} started, with {', '.join(labels)}." + (f" {note}" if note else "")
-                + " Start others that can work at the same time, then call team_wait.")
+                + f" {self.there()} " + ("That's all the person wants at a time: don't start others, call team_wait." if said and len(
+                    [m for m in self.members if m.group in self.working]) >= said else
+                    "Start others that can work at the same time, then call team_wait."))
 
     def pick(self, kind, n, ai="", said=True):
         """([a Seat for each agent], something to tell the manager). said: the person wants that many"""
@@ -651,7 +663,8 @@ class Crew(team.Team):
     def send(self, me, to, text):
         m = self.find(me, to)
         if m is None:
-            return f"There's no one called that. You can write to: {self.team_text(me)}.", True
+            return f"There's no one called that, so nobody got this. You can only write to: {self.team_text(me)}." + (
+                " If it's still to be done, tell one of them, or start another one with agents_start." if me is self.lead else ""), True
         out = super().send(me, m.name, text)
         if isinstance(out, str):
             me.wrote.add(m)

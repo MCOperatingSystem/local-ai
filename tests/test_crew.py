@@ -507,6 +507,16 @@ class Crew(unittest.TestCase):
         self.assertIn("It was stopped, because the person wanted that", json.dumps(self.chat["messages"]))
         self.assertFalse(self.crew.working)
 
+    def test_it_only_writes_to_agents_that_are_there(self):
+        self.boss = [use("agents_start", kind="code", task="The game"), use("team_send", to="Coder 2", message="The menu"),
+                     use("team_wait"), say("ok"), say("ok")]
+        self.talk("Make a game with 1 coder")
+        got = json.dumps(self.chat["messages"])
+        self.assertIn('Your only agents: \\"Coder 1\\". That\'s all the person wants', got)
+        self.assertIn("nobody got this", got)
+        send = next(t for t in self.crew.tools(self.crew.lead) if t["name"] == "team_send")
+        self.assertEqual(send["parameters"]["properties"]["to"]["enum"], ["Coder 1"])
+
     def test_room_beside_the_coder(self):
         big = hardware.Specs(**{**vars(hardware.detect(self.home, local=True)), "ram_total": 64 * GB})
         boss = fit.beside
