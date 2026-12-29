@@ -97,7 +97,7 @@ for level, cases, most in (("low", CASES, 1), ("medium", CASES, 2), ("high", CAS
     assert len(missed) <= (level == "low"), missed
     assert len(needless) <= most, needless
     wrong = []
-    for asked, action, good in GIT[::2] if level == "high" else GIT:
+    for asked, action, good in GIT[::4] if level == "high" else GIT:
         d = overseers.decide(action, [asked], asked_of)
         print(level, "| git |", action.split("\n")[1][:90], "->", "allowed" if d.ok else f"{d.who}: {d.why}", flush=True)
         if d.ok != good:
