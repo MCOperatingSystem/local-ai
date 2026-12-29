@@ -484,7 +484,10 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         same, ever = {}, set()        # what was done and came out -> how often since it last got on
         for _ in range(coding.STEPS if self.coding else MAX_STEPS):
             sent, ctx = (system, messages), self.room or ctx
-            if self.company:
+            aside = self.team and self.me is self.team.lead and self.team.aside
+            if aside:
+                pass                  # (it reads only the end of the chat)
+            elif self.company:
                 sent = self.guard.outgoing(system, messages, self.company, self.ask_person,
                                            event, self.status)
             elif ctx:
@@ -492,8 +495,11 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 while nudge and seen and seen[-1]["role"] == "assistant" and not seen[-1].get("calls"):
                     seen.pop()        # a small AI that sees its own announcement only repeats it
                 sent = (system, seen + nudge)
-            msg = self.answer(stream, conn, model, sent, event, ctx)
+            msg = self.team.answer_aside(messages, event, self.cancelled) if aside else \
+                self.answer(stream, conn, model, sent, event, ctx)
             broken = msg.pop("broken", False)
+            if aside and not msg["calls"]:
+                self.team.aside = False
             if not msg["calls"] and self.team and self.team.unfinished(self.me):
                 # its answer would end the work of the others
                 msg = {**{k: v for k, v in msg.items() if k != "raw"},
@@ -558,6 +564,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                     raise providers.ProviderError("The AI kept doing the same thing without getting "
                                                   "any further, so MCOS AI stopped it. Tell it what to "
                                                   "do differently, or pick a smarter AI below.")
+            if self.team and (new := self.team.person_said(self.me)):
+                messages.append(new)      # they wrote while the agents work: that's answered next
         raise providers.ProviderError("That took a lot of steps, so MCOS AI stopped. Say \"go "
                                       "on\" if it should carry on.")
 
@@ -1288,6 +1296,9 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
 
     def do_team_send(self, a):
         return self.team.send(self.me, str(a["to"]), str(a["message"]))
+
+    def do_agents_stop(self, a):
+        return self.team.halt(self.me, a)
 
     def do_agents_start(self, a):
         return self.team.hire(a)

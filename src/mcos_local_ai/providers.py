@@ -54,6 +54,9 @@ LONGEST = 8192                # tokens an own AI writes at once, about ten minut
 # on a home PC some of them think for hours when nothing stops them. A dict: "lost" once one never got to an
 # answer, from then on it doesn't think any more.
 hurried = contextvars.ContextVar("hurried", default=None)
+# An own AI answers on the processor, beside another one that's at work on the graphics card. Ollama would have to
+# throw that one out of the card's memory first, and only when it's done with its answer.
+beside = contextvars.ContextVar("beside", default=False)
 
 
 # --- how long an AI thinks before it answers ------------------------------------------------------
@@ -684,6 +687,9 @@ def _ollama_body(model, system, messages, tools, ctx):
             body["think"] = "low" if level() == "quick" else "high"
         elif level() == "quick":
             body["think"] = False
+    if beside.get():
+        body["options"]["num_gpu"] = 0
+        body["options"]["num_predict"] = 1024
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
         entry = ratings.known(model)

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HOME = tempfile.mkdtemp()
@@ -68,4 +69,65 @@ for n in range(2):
 else:
     sys.exit("they didn't manage it")
 ollama.stop_crew()
+
+
+def between():
+    """The person writes while one coder works: the manager answers beside it, and the coder goes on."""
+    folder = os.path.join(HOME, "between")
+    os.makedirs(folder)
+    lead, msgs = ai(), [{"role": "user", "files": [], "text":
+                         f"Have 1 coder make this in the folder {folder}: texts.py with ten small functions for texts, each with a "
+                         "docstring: is_palindrome(text), vowels(text), words(text), reverse(text), title(text), longest(text), "
+                         "shortest(text), count(text, letter), caesar(text, n) and snake(text)."}]
+    seen, wrote = {}, {"text": "How is the coder doing?", "files": []}
+    stream = crew.providers.stream
+
+    def person():
+        while not c.closed:
+            busy = [m for m in c.members[1:] if m.state == "working" and m.does in ("writing", "thinking", "reading")]
+            if busy and c.gates and any(g.full() for g in c.gates.values()):
+                time.sleep(3)
+                if c.hear(wrote):
+                    seen["asked"] = time.monotonic()
+                    return
+            time.sleep(0.2)
+
+    def watched(conn, model, *a, **k):
+        beside = crew.providers.beside.get()
+        if beside:
+            seen["beside"] = True
+        m = stream(conn, model, *a, **k)
+        if beside and "answered" not in seen and m["text"].strip():
+            seen["answered"], seen["text"] = time.monotonic(), m["text"]
+            seen["at work"] = dict(c.working)
+            seen["loaded"] = {x["name"] for x in ollama.call("/api/ps")["models"]}
+        return m
+
+    c = crew.Crew(lead, connections.LOCAL, BOSS, {}, ai, lambda *e: tell(*e), lambda: False)
+    crew.providers.stream = watched
+    threading.Thread(target=person, daemon=True).start()
+    try:
+        lead.ask(connections.LOCAL, BOSS, assistant.system_prompt(False) + c.about(c.lead), msgs,
+                 lambda k, d: k in ("call", "result", "message") and tell(k, d), 16384, c.stream(c.lead))
+    finally:
+        c.close()
+        crew.providers.stream = stream
+    print("in between:", seen, flush=True)
+    assert seen.get("beside"), "it didn't answer beside the coder"
+    print(f"answered after {seen['answered'] - seen['asked']:.0f} s", flush=True)
+    assert seen["at work"], "the coder was done or stopped before the answer came"
+    assert {BOSS, CODER} <= seen["loaded"], "one threw the other out of the memory"
+    assert not any(m.halt for m in c.members), "it stopped the coder"
+    return os.path.exists(os.path.join(folder, "texts.py"))
+
+
+for _ in range(2):
+    try:
+        if between():
+            break
+    except AssertionError as e:
+        print("no:", e, flush=True)
+    HOME = tempfile.mkdtemp()
+else:
+    sys.exit("the person wasn't answered while the coder worked")
 print("good")

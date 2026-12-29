@@ -95,6 +95,8 @@ of an online one it uses 10 agents at most, and you can untick any. Say how many
 on one task share it out, write to each other, put it together and check it. One file is only ever changed by one of them at a
 time. They run on this PC, the home PC and every PC that's a Connected AI in Server Link. As many think at the
 same time as fit in this PC's memory, one on each other PC, and the rest take turns. See [`crew.py`](src/mcos_local_ai/crew.py).
+You can write to the manager while its agents work: it answers you and says how far they are, and they go on. They only stop
+when you ask for that or press stop.
 
 ## GitHub
 

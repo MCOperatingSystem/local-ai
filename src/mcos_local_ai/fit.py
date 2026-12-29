@@ -134,6 +134,13 @@ def together(ais, specs, ctx):
     return n
 
 
+def beside(model, size, ctx, others, specs, free):
+    """Whether an AI can answer on the processor while others, [(entry, size, their ctx)], are at work. free: memory
+    that's free now."""
+    need = size + kv_cache(model, ctx) + OVERHEAD
+    return need + 1 * GB <= free and need + sum(_check(e, s, specs, c).need_ram for e, s, c in others) <= specs.ram_total - RAM_RESERVED
+
+
 def _too_big(size, kv, specs):
     need = (size + kv + OVERHEAD) / GB
     have = (max(0, specs.vram - VRAM_RESERVED) + max(0, specs.ram_total - RAM_RESERVED)) / GB

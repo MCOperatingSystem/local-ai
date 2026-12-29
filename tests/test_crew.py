@@ -451,6 +451,76 @@ class Crew(unittest.TestCase):
         with open(path) as f:
             self.assertEqual(f.read(), "A and B")
 
+    def test_the_person_is_answered_while_a_coder_works(self):
+        go, coder, seen = threading.Event(), threading.Event(), []
+        real, wrote = self.act, {"text": "How far is the coder?", "files": []}
+
+        def act(me, messages, text):
+            if me == "Coder 1":
+                coder.set()
+                while not go.wait(0.05):
+                    if self.crew.members[1].brain.cancelled():
+                        raise providers.Cancelled()
+            elif self.crew.aside:
+                seen.append(self.crew.how_far())
+                self.used[-1] = (*self.used[-1], providers.beside.get())
+                return self.between.pop(0)
+            return real(me, messages, text)
+
+        def person():
+            coder.wait(5)
+            self.heard = self.crew.hear(wrote)
+
+        def ran(between, place=True):
+            coder.clear(), go.clear(), seen.clear(), self.used.clear(), self.events.clear()
+            wrote.pop("taken", None)
+            self.chat["messages"], self.between = [], between
+            self.boss = [use("agents_start", kind="code", task="The game"), use("team_wait"), say("Finished"), say("Finished")]
+            threading.Thread(target=person).start()
+            with mock.patch.object(self, "act", act), mock.patch.object(crew.Crew, "own_place", lambda s: place):
+                return self.talk()
+
+        # the coder goes on, and only once the answer is there it gets done
+        def answered():
+            until = time.monotonic() + 10
+            while not any("It writes" in m["text"] for m in self.chat["messages"]) and time.monotonic() < until:
+                time.sleep(0.02)
+            go.set()
+        t = threading.Thread(target=answered)
+        self.chat["messages"] = []
+        t.start()
+        self.assertEqual(ran([say("It writes the game")]), "Finished")
+        t.join()
+        self.assertTrue(self.heard)
+        said = [m["text"] for m in self.chat["messages"] if m["role"] != "tool"]
+        self.assertLess(said.index("How far is the coder?"), said.index("It writes the game"))
+        self.assertIn("Coder 1 is ready", json.dumps(self.chat["messages"]), "its work wasn't lost")
+        self.assertIn("Coder 1, at work", seen[0])
+        mine = next(u for u in self.used if len(u) > 6)
+        self.assertEqual((mine[3], set(mine[5]), mine[6]), (crew.READS, {"team_send", "agents_stop"}, True))
+        self.assertEqual([e[1][0] for e in self.events if e[0] == "person"], [wrote])
+        self.assertFalse(self.crew.aside)
+        self.assertFalse(self.crew.hear(wrote), "nobody works any more: it's sent as usual")
+
+        # only when they want it, the coder stops, and the team gets on
+        self.assertEqual(ran([use("agents_stop"), say("It's stopped")]), "Finished")
+        self.assertIn("It was stopped, because the person wanted that", json.dumps(self.chat["messages"]))
+        self.assertFalse(self.crew.working)
+
+    def test_room_beside_the_coder(self):
+        big = hardware.Specs(**{**vars(hardware.detect(self.home, local=True)), "ram_total": 64 * GB})
+        boss = fit.beside
+        entry = next(m for m in LIST if m["id"].startswith("qwen3"))
+        self.assertTrue(boss(entry, 4 * GB, 8192, [(entry, 20 * GB, 16384)], big, 30 * GB))
+        self.assertFalse(boss(entry, 4 * GB, 8192, [(entry, 20 * GB, 16384)], big, 3 * GB))
+        big.ram_total = 16 * GB
+        self.assertFalse(boss(entry, 4 * GB, 8192, [(entry, 20 * GB, 16384)], big, 30 * GB))
+        token = providers.beside.set(True)
+        try:
+            self.assertEqual(providers._ollama_body(GEMMA, "s", [], [], 8192)["options"]["num_gpu"], 0)
+        finally:
+            providers.beside.reset(token)
+
     def test_a_broken_ai_and_stop(self):
         fails = []
 
