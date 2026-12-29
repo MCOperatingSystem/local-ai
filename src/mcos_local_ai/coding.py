@@ -339,6 +339,24 @@ def not_there(messages):
     return None
 
 
+BLOCK = re.compile(r"```(\w*)[^\n]*\n(.*?)(?:```|\Z)", re.S)
+SHELL = ("bash", "sh", "shell", "console", "zsh")
+
+
+def written(said, messages):
+    """What to tell a small AI that writes its change or command into its message, instead of calling a tool with it."""
+    blocks = [(kind.lower(), text.strip("\n")) for kind, text in BLOCK.findall(said) if text.strip()]
+    code = [text for kind, text in blocks if kind and kind not in SHELL]
+    paths = [str(c["args"].get("path") or "") for m in messages for c in m.get("calls") or [] if c["name"] in ("safe_edit", "safe_read", "safe_write")]
+    if code and paths and in_safe(messages):
+        path = next((p for p in reversed(paths) if FILES.search(p)), paths[-1])
+        return (f"code in a message changes no file. Call safe_edit now, for example with path {path}, old: the lines as they are in the file now, "
+                f"new: the right lines. You wrote:\n{code[-1][:600]}\n")
+    if blocks and in_safe(messages):
+        return f"a command in a message isn't run. Call safe_computer now, with command: {blocks[-1][1][:400]}\n"
+    return None
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
@@ -352,6 +370,8 @@ def unfinished(messages):
         return ("(Note from MCOS AI: you stopped without saying anything. If something the person asked for isn't done yet, do "
                 "it now with your tools. When it's all done, say what you did.)")
     if LATER.search(said[-300:]):
+        if do := written(said, messages):
+            return f"(Note from MCOS AI: {do} Answer only with the tool call.)"
         return ("(Note from MCOS AI: you only said what you'd do, but didn't do it:\n" + said[-600:] +
                 "\nDo it now: answer with the tool call, without announcing it again.)")
     last = next((m for m in reversed(messages[:-1]) if m["role"] in ("tool", "user")), {})

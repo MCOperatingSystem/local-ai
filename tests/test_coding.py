@@ -160,6 +160,18 @@ class Steps(unittest.TestCase):
             self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
                 "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
 
+    def test_code_in_a_message(self):
+        """A small AI wrote the right code and "Let me run it" four times, and never called a tool."""
+        chat = [said("Fix calc"), {"role": "assistant", "text": "", "calls": [{"id": "1", "name": "safe_read", "args": {"path": "calc/calc.c"}}]},
+                {"role": "tool", "id": "1", "name": "safe_read", "text": "…"}]
+
+        def told(text):
+            return coding.unfinished([*chat, {"role": "assistant", "text": text, "calls": []}])
+        run = "```bash\ncd calc && make test\n```\n\nLet me execute this command."
+        self.assertIn("safe_computer now, with command: cd calc && make test", told(run))
+        self.assertIn("safe_edit now, for example with path calc/calc.c", told("```c\nreturn a + b;\n```\n" + run))
+        self.assertIn("only said what", told("Let me run it."))
+
     def test_which_of_the_places(self):
         """A small AI sent the same edit six times, because it wasn't told what would be the right one."""
         text = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a + b\n"
