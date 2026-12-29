@@ -66,7 +66,7 @@ def main(target):
     else:
         assert glob.glob("made/*.rpm")
         subprocess.run(["sudo", "apt-get", "install", "-y", "-q", *(os.path.abspath(p) for p in glob.glob("made/*.deb"))], check=True)
-        start("/opt/tiny-game/bin/tiny-game")
+        start("/usr/bin/tiny-game")
     # another language, with the packages made by packer.py itself
     os.makedirs("../hello")
     os.chdir("../hello")

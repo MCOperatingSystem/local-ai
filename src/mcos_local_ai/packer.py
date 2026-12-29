@@ -203,8 +203,9 @@ def java(target):
     elif target == "mac":
         jpackage("dmg")
     else:
-        for kind in ("deb", "rpm"):
-            jpackage(kind, "--linux-shortcut", "--linux-package-name", name.lower())
+        # (jpackage's own .deb and .rpm only install where the menus and libraries are like on the computer that made them)
+        jpackage("app-image", to=TMP)
+        pack(target, os.path.join(TMP, name), f"bin/{name}", bool(re.search(r"\b(javax\.swing|java\.awt|javafx|lwjgl)\b", "".join(read(f) for f in files(".java")))))
 
 
 def gradle(what):
