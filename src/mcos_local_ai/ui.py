@@ -791,8 +791,10 @@ class Composer(QFrame):
                 lambda m=m: self.change(m), "small", "Waiting. Click to change it")
             if m["files"]:
                 words.setText("📎 " + words.text())
-            r = row(tool("Send now", lambda m=m: self.win.send_now(m), "small",
-                         "Stops what it's doing and sends this one"),
+            soon, later = self.win.heard_by_team(m), self.win.agents_at_work()
+            # (while agents work nothing here stops them: only the stop button does)
+            r = row(lab("Answers in a moment" if soon else "After the agents", "soft") if soon or later else
+                    tool("Send now", lambda m=m: self.win.send_now(m), "small", "Stops what it's doing and sends this one"),
                     tool("✕", lambda m=m: self.win.take_out(m), "small", "Don't send it"),
                     stretch=-1)
             r.insertStretch(0, 1)
@@ -816,6 +818,8 @@ class Composer(QFrame):
     def change(self, m):
         """A waiting message goes back into the box, before what's already there."""
         self.win.take_out(m)
+        if m.get("taken"):                # it's being answered already
+            return
         self.begin("\n".join(x for x in (m["text"], self.box.toPlainText()) if x))
         self.files = m["files"] + self.files
         self.show_files()
@@ -2032,7 +2036,9 @@ class Window(QMainWindow):
         """Sends it, or lets it wait its turn while the AI is busy. instead: the earlier message it
         replaces; what came after that one goes."""
         if self.worker:
-            self.waiting.append({"text": text, "files": list(files), "research": research})
+            m = {"text": text, "files": list(files), "research": research}
+            self.waiting.append(m)
+            self.offer_team()
             self.composer.show_queue()
             return True
         if self.choice is None and not self.private():
@@ -2063,11 +2069,33 @@ class Window(QMainWindow):
         if self.waiting:
             self.send_now(self.waiting[0])
 
+    def crew(self):
+        """The manager's team that's at work, or None."""
+        t = self.worker.team if self.worker else None
+        return t if isinstance(t, crew.Crew) and not t.closed else None
+
+    def agents_at_work(self):
+        return bool((c := self.crew()) and c.working)
+
+    def heard_by_team(self, m):
+        return bool((c := self.crew()) and any(x is m for x in c.said))
+
+    def offer_team(self):
+        """While agents work, the manager answers what's waiting without stopping them."""
+        if c := self.crew():
+            for m in self.waiting:
+                if not m.get("research") and not any(x is m for x in c.said):
+                    c.hear(m)
+
     def take_out(self, m):
+        if c := self.crew():
+            c.unhear(m)
         self.waiting = [x for x in self.waiting if x is not m]
         self.composer.show_queue()
 
     def drop_waiting(self):
+        for m in self.waiting:
+            self.take_out(m)
         self.waiting = []
         self.composer.show_queue()
 
@@ -2248,6 +2276,14 @@ class Window(QMainWindow):
                                            else self.talk.lay.count() - 1, lab(
                     f"🔒 {company} doesn't get {' or '.join(hidden)}, only a random stand-in.",
                     "soft"))
+        elif kind == "person":            # a waiting message that's answered now, while the agents go on
+            waited, new = data
+            self.waiting = [x for x in self.waiting if x is not waited]
+            self.composer.show_queue()
+            self.end_thinking()
+            self.talk.add_user(new)
+            self.talk.follow = True
+            self.start_thinking()
         elif kind == "output":
             if self.step:
                 self.step.output(guard.shown(self.chat, data))
@@ -2341,6 +2377,9 @@ class Window(QMainWindow):
         step = self.mates.get(key)
         if self.step:
             self.step.heard()
+        if what in ("start", "done") and self.waiting:
+            self.offer_team()
+            self.composer.show_queue()
         if what == "start":
             name, ai, task = data
             step = self.mates[key] = self.talk.add(Step(name, " ".join(task.split())[:70], f"{ai}\n\n{task}\n"))
@@ -2427,6 +2466,7 @@ class Window(QMainWindow):
             self.worker.wait()
         self.slow = self.worker.slow
         self.worker = None
+        self.composer.show_queue()
         # anything a stopped step left open is closed, so the chat can go on
         self.chat["messages"][:] = providers.repair(self.chat["messages"])
         if err is not None and not self.private():

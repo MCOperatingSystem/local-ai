@@ -370,6 +370,28 @@ assert w.worker is None and waiting() == ["after the stop", "and the last"]
 press("Send now", 1)
 until(lambda: w.worker is None and not w.waiting)
 assert asked()[-3:] == ["wait again", "and the last", "after the stop"], asked()
+# while a manager's agents work, it's told right away: nothing there stops them
+write(w, "wait for the agents")
+until(lambda: w.pending)
+c = w.worker.team = ui.crew.Crew.__new__(ui.crew.Crew)
+c.closed, c.said, c.working, c.changed = False, [], {1: "Coder 1"}, threading.Condition()
+write(w, "how is it going?")
+buttons = [b.text() for b in w.composer.queue.widget().findChildren(ui.QToolButton)]
+assert "Send now" not in buttons and "✕" in buttons and c.said == w.waiting, buttons
+shot(w, "4-queue-agents")
+mine, answered = c.said.pop(), {"role": "user", "text": "how is it going?", "files": []}
+mine["taken"] = True
+worker = w.worker
+worker.event.emit("person", (mine, answered)) if hasattr(worker, "event") else worker.on_event("person", (mine, answered))
+app.processEvents()
+assert not w.waiting and w.worker is worker and w.composer.queue.isHidden()
+write(w, "take this back")
+press("✕", 0)
+assert not w.waiting and not c.said
+worker.team = None
+slow.set()
+until(lambda: w.worker is None)
+slow.clear()
 # another chat never gets them
 write(w, "wait once more")
 until(lambda: w.pending)

@@ -70,6 +70,7 @@ class Member:
         self.pace = {}                            # for providers.hurried
         self.at = ["", 0, 0]                      # (thinking or text, how many letters, when the window was told)
         self.group, self.wrote = 0, set()         # for crew.py
+        self.halt, self.since, self.does = False, 0, ""       # stopped alone; when it began, what it's at
 
     def makers(self):
         """Who may be behind it. Never empty, so that an unknown one counts too."""
@@ -167,6 +168,7 @@ class Team:
     most = MOST
 
     # (what a team with a manager does differently, see crew.py)
+    aside = False
 
     def mates(self, me):
         """Who it can write to."""
@@ -183,6 +185,14 @@ class Team:
     def unfinished(self, me):
         """Whether it has to wait for others before its answer can end."""
         return False
+
+    def person_waits(self, me):
+        """What to tell it when it should stop waiting, because the person wrote something."""
+        return None
+
+    def person_said(self, me):
+        """What the person wrote while it works, as a message, or None."""
+        return None
 
     def stream(self, me):
         """What it answers with."""
@@ -252,6 +262,8 @@ class Team:
                     if not busy:
                         return ("Nobody in your team is working on anything now, so nothing will come. "
                                 "Go on with what you have.")
+                    if note := self.person_waits(me):
+                        return note
                     if busy != said:
                         said = busy
                         me.brain.status(f"Waiting for {' and '.join(busy)}")

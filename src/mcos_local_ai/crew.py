@@ -16,9 +16,12 @@ Agents run on this computer and on every other one that shares its AI: as many t
 the memory of each, the others take turns. Everything about who may do and send what is as in team.py."""
 
 import contextlib
+import copy
 import os
 import re
 import threading
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import assistant, catalog, coding, connections, fit, hardware, localai, ollama, overseers, paths, providers, ratings, remote
@@ -40,6 +43,18 @@ NUMBERS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "five": 5, "s
 CODERS = ("coder", "coders", "programmer", "programmers", "developer", "developers")
 MANY = re.compile(rf"\b(\d{{1,3}}|{'|'.join(NUMBERS)})\s+(?:[a-z]+\s+)?({'|'.join(CODERS)}|(?:sub-?)?agents?)\b"
                   r"(?!\s+(?:is|are|was|were|failed|did|didn't|has|have|got|stopped)\b)", re.I)
+
+ASIDE = """You're MCOS AI, the manager of a team of AI agents, and you talk with the person. Your agents are working right now and \
+go on while you talk. The person just wrote something. Answer that right away, in a few sentences, in the person's language.
+- How far the agents are is below, from their real steps. Say only what's there. Never say that something is finished when it isn't.
+- If the person wants something changed or added in what the agents make, tell the agent with team_send.
+- Only if the person wants the work to stop: agents_stop.
+- Anything else you can't do right now, like searching the web, opening files or starting other agents: say that you do it as \
+soon as the agents are done.
+
+The agents:
+{work}"""
+READS = 8192                  # what the manager reads of it all while its agents work: then it answers soon
 
 ABOUT = """
 
@@ -117,6 +132,16 @@ You said:
 Fix what's really wrong, and try it again. Then say briefly what was made, where it is, and what doesn't work yet."""
 
 
+STOP = assistant._tool("agents_stop", "Stop agents that are working. Only when the person wants the work to stop: what they're at gets lost.",
+                       [], name=("string", "One agent's name. Leave it out to stop all"))
+
+
+def free_memory():
+    """Bytes of memory that are free now, or could be."""
+    with open("/proc/meminfo") as f:
+        return next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable"))
+
+
 def manager():
     """The own AI that manages unless the person picks another: the best Gemma that's set up, or None."""
     have = [(strengths.own(n, "general"), n) for n, _, _ in connections.local_models()
@@ -183,6 +208,10 @@ def _label(model):
     return entry["name"] if entry else model.rsplit("/", 1)[-1]
 
 
+class Left(Exception):
+    """It doesn't wait for its turn any more."""
+
+
 class Gate:
     """Lets n in at a time; the others wait."""
 
@@ -196,10 +225,12 @@ class Gate:
         return True
 
     @contextlib.contextmanager
-    def turn(self, cancelled):
+    def turn(self, cancelled, leave=lambda: False):
         while not self.free.acquire(timeout=0.3):
             if cancelled():
                 raise providers.Cancelled()
+            if leave():
+                raise Left()
         try:
             yield
         finally:
@@ -218,6 +249,8 @@ class Crew(team.Team):
         self.lead_key = conn["id"] if conn["kind"] != "local" else remote.key(remote.active()) \
             if remote.active() else "here"
         self.setting = threading.RLock()
+        self.said = []                # what the person wrote while agents work: the window's own messages
+        self.aside = False            # the manager answers one of those now
 
     # --- what the manager and the agents see ----------------------------------------------------------
 
@@ -254,7 +287,7 @@ class Crew(team.Team):
                 count=("integer", f"How many agents work on it together. 1 if left out, up to {MOST}"),
                 ai=("string", "Only when the person wants a certain AI for it: its name"))]
             out[0]["parameters"]["properties"]["kind"]["enum"] = list(strengths.KINDS)
-            return out + (super().tools(me) if len(self.members) > 1 else [])
+            return out + (super().tools(me) + [STOP] if len(self.members) > 1 else [])
         out = []
         if me.leads:
             out.append(assistant._tool(
@@ -358,7 +391,8 @@ class Crew(team.Team):
             n = self.names[what] = self.names.get(what, 0) + 1
             m = team.Member(f"{what} {n}", s.conn, s.model, self.make(f"{what} {n}"), s.place, s.home)
             m.group, m.seat, m.leads, m.plan, m.wrote, m.turn = gid, s, False, None, set(), 0
-            m.brain.team, m.brain.me, m.brain.cancelled = self, m, self.over
+            m.brain.team, m.brain.me, m.brain.cancelled = self, m, lambda m=m: self.over() or m.halt
+            m.since = time.monotonic()
             m.brain.person = lambda: lead.messages
             m.brain.guard = assistant.guard.Guard(lead.guard.chat)
             m.brain.under, m.brain.company = set(under), s.company
@@ -474,10 +508,143 @@ class Crew(team.Team):
                     gate = self.gates[key] = Gate(n)
             if gate.full():
                 self.now(me, "waiting for its turn, another one is thinking")
-            with gate.turn(cancelled), ollama.crew() if here and self.runner else contextlib.nullcontext():
-                self.now(me, "reading")
-                return providers.stream(conn, model, system, messages, tools, event, cancelled, ctx)
+            try:
+                with gate.turn(cancelled, lambda: not self.aside and bool(self.person_waits(me))), \
+                        ollama.crew() if here and self.runner else contextlib.nullcontext():
+                    self.now(me, "reading")
+                    return providers.stream(conn, model, system, messages, tools, event, cancelled, ctx)
+            except Left:              # (the manager: team_wait gives it what the person wrote)
+                return {"role": "assistant", "text": "", "calls": [{"id": "wait_" + uuid.uuid4().hex[:8], "name": "team_wait", "args": {}}]}
         return stream
+
+    # --- the person writes while agents work ----------------------------------------------------------------
+
+    def hear(self, m):
+        """From the window: a message the person sent. True when the manager answers it while its agents go on. It
+        says so with event("person", m) when it does."""
+        with self.changed:
+            if self.closed or not self.working:
+                return False
+            self.said.append(m)
+            self.changed.notify_all()
+            return True
+
+    def unhear(self, m):
+        """The person took it back."""
+        with self.changed:
+            self.said = [x for x in self.said if x is not m]
+
+    def person_waits(self, me):
+        if me is self.lead and self.said and self.working:
+            return "(The person wrote something. The agents go on working. Answer the person now." + (
+                f" How far the agents are:\n{self.how_far()}" if me.brain.company else "") + ")"
+        return None
+
+    def person_said(self, me):
+        if me is not self.lead:
+            return None
+        with self.changed:
+            if not self.said or not self.working:
+                return None           # (without agents at work the window sends it as usual)
+            m = self.said.pop(0)
+            m["taken"] = True
+        new = {"role": "user", "text": m["text"], "files": m["files"]}
+        self.event("person", (m, new))
+        self.aside = not me.brain.company
+        return new
+
+    def how_far(self):
+        """What the agents did so far, from their steps."""
+        out = []
+        for m in [m for m in self.members[1:] if m.group in self.working][:12]:
+            calls = {c["id"]: c for x in m.messages for c in x.get("calls") or []}
+            steps = [(calls[x["id"]], x) for x in list(m.messages) if x["role"] == "tool" and x["id"] in calls]
+            rows = []
+            for c, x in steps[-6:]:
+                what = next((str(c["args"][k]) for k in ("command", "path", "folder", "query", "target", "message") if c["args"].get(k)), "")
+                rows.append(f"  - {c['name']}: {' '.join(what.split())[:160]}" + (
+                    f" → didn't work: {' '.join(x['text'].split())[:200]}" if x.get("error") else " → worked"))
+            task = next((x["text"] for x in m.messages if x["role"] == "user"), "")
+            out.append(f"{m.name}, at work for {max(1, round((time.monotonic() - m.since) / 60))} minutes, {len(steps)} steps so far. "
+                       f"Now: {m.does or 'starting'}.\n  Its task: {self.cut(' '.join(task.split()), 500)}" + ("\n  Its last steps:\n" + "\n".join(rows) if rows else ""))
+        return "\n".join(out) or "(none at work)"
+
+    def short(self, messages):
+        """The end of the chat with the person, without tools: what the manager reads to answer in between."""
+        out, room = [], 6000
+        for m in reversed(messages):
+            text = (m.get("text") or "").strip()
+            if m["role"] == "tool" or not text and not m.get("files"):
+                continue
+            text = text if len(text) <= 1500 else text[:750] + " … " + text[-750:]
+            room -= len(text)
+            if out and room < 0:
+                break
+            out.append({"role": m["role"], "text": text, **({"files": m.get("files") or []} if m["role"] == "user" else {"calls": []})})
+        while len(out) > 1 and out[-1]["role"] != "user":
+            out.pop()
+        return out[::-1]
+
+    def own_place(self):
+        """Whether the manager can answer on the processor while the agents have the graphics card or the runner."""
+        with self.changed:
+            busy = [m for m in self.members[1:] if m.group in self.working and m.seat.here]
+        if not busy or not self.at_home or self.runner or any(m.model == self.lead.model for m in busy):
+            return False
+        try:
+            with remote.at(None):
+                specs = hardware.detect(paths.root(), local=True)
+                have = {n: c for n, _, c in connections.local_models()}
+
+            def entry(model):
+                e = ratings._entry(model, catalog.load(refresh=False)) or ratings._by_size(model)
+                return e, catalog.estimated_size(e)
+            others = [(*entry(n), coding.memory(n, have.get(n) or localai.CTX) or localai.CTX) for n in {m.model for m in busy}]
+            if vm.running():
+                specs = copy.copy(specs)
+                specs.ram_total -= 4 * hardware.GB
+            return fit.beside(*entry(self.lead.model), READS, others, specs, free_memory())
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return False
+
+    def answer_aside(self, messages, event, cancelled):
+        """The manager's answer to what the person wrote in between, or the tool call it makes for it."""
+        lead = self.lead
+        tools = [t for t in self.tools(lead) if t["name"] in ("team_send", "agents_stop")]
+        at = max(i for i, m in enumerate(messages) if m["role"] == "user")
+        view = self.short(messages[:at + 1]) + [           # (and what a tool said to it in this answer)
+            {**m, "calls": m.get("calls") or []} if m["role"] == "assistant" else m for m in messages[at + 1:]]
+        system = ASIDE.format(work=self.how_far())
+        if self.own_place():
+            token = providers.beside.set(True)
+            try:
+                with providers.thinking("quick"):
+                    return providers.stream(lead.conn, lead.model, system, view, tools, event, cancelled, READS)
+            finally:
+                providers.beside.reset(token)
+        with self.changed:
+            gate = self.gates.get(self.lead_key)
+        if gate and gate.full():
+            event("status", "There's only room for one AI at a time, so your answer comes after the agent's step. " + self.brief())
+        with providers.thinking("quick"):       # (with the memory it has anyway: another size would load it again)
+            return self.stream(lead)(lead.conn, lead.model, system, view, tools, event, cancelled, lead.brain.room or lead.brain.ways[3] or READS)
+
+    def brief(self):
+        """In a few words, for the window, while the manager can't answer yet."""
+        return " ".join(f"{m.name}: {m.does or 'starting'}." for m in self.members[1:] if m.group in self.working and m.state == "working")[:300]
+
+    def halt(self, me, a):
+        name = str(a.get("name") or "").strip()
+        m = self.find(me, name) if name else None
+        if name and m is None:
+            return f"There's no one called that. You have: {self.team_text(me)}.", True
+        with self.changed:
+            gids = [m.group] if m else list(self.working)
+            stop = [x for x in self.members[1:] if x.group in gids and x.group in self.working]
+            for x in stop:
+                x.halt = True
+            self.changed.notify_all()
+        return f"Stopped: {', '.join(x.name for x in stop)}." if stop else "None of them is working."
 
     # --- messages ------------------------------------------------------------------------------------------
 
@@ -496,6 +663,8 @@ class Crew(team.Team):
 
     def deliver(self, me, to, text):
         if self.lead in (me, to):
+            if to.group not in self.working:
+                to.halt = False       # it was stopped, and gets something new to do
             return super().deliver(me, to, text)
         self.event("crew", (me.group, "note", f"💬 {me.name} → {to.name}: {text}"))
         with self.changed:
@@ -527,6 +696,7 @@ class Crew(team.Team):
         if self.over():
             return
         if kind == "call":
+            me.does = f"doing {data['name']}"
             self.event("crew", (me.group, "call", (me.name, data)))
         elif kind == "status":
             self.now(me, data)
@@ -535,6 +705,7 @@ class Crew(team.Team):
 
     def now(self, me, text):
         if me is not self.lead and not self.over():
+            me.does = text
             self.event("crew", (me.group, "now", (me.name, text)))
 
     # --- files --------------------------------------------------------------------------------------------
@@ -567,7 +738,9 @@ class Crew(team.Team):
             if len(group) > 1 and not failed:
                 text = self.checked(group, task, text)
         except providers.Cancelled:
-            return
+            if self.over():
+                return
+            text, failed = "It was stopped, because the person wanted that.", True
         except Exception as e:  # noqa: BLE001 — the manager is told
             text, failed = f"It didn't work: {e}", True
         text += self.lead.brain.package_facts()
@@ -595,7 +768,7 @@ class Crew(team.Team):
             gate = self.gates.setdefault("job " + me.seat.key, Gate(1))
         if gate.full():
             self.now(me, "waits until another one is done")
-        with gate.turn(self.over):
+        with gate.turn(me.brain.cancelled):
             return self._job(me, text, fresh)
 
     def _job(self, me, text, fresh):
@@ -604,7 +777,7 @@ class Crew(team.Team):
                 if self.over():
                     raise providers.Cancelled()
                 self.changed.wait(0.3)
-            if self.over():
+            if me.brain.cancelled():
                 raise providers.Cancelled()
             me.state, me.turn = "working", me.turn + 1
             me.asked_by, me.wrote = [], set()
