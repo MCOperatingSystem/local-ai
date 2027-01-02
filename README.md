@@ -60,7 +60,7 @@ their text and always need your yes and password.
 
 - **Artifacts**: small apps, charts, diagrams and documents open beside the chat, with all their versions. An app runs
   without internet and can't send anything away ([`artifact_panel.py`](src/mcos_local_ai/artifact_panel.py)).
-- **Word, Excel, PowerPoint and PDF** files: makes and reads them. It also looks at pictures on your computer, if the AI can see.
+- **Word, Excel, PowerPoint and PDF** files: makes and reads them. Reads **.zip** files too, without unpacking them on your PC. It also looks at pictures on your computer, if the AI can see.
 - **Research** (＋ under the message box): reads many websites and writes a report with sources.
 - **Projects**: chats that share instructions, files and a folder.
 - **Memory**: what you write under Settings → About you, and what it's told to remember. What your own AI remembers isn't

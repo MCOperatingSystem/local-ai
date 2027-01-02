@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A real small model uses what extras.py gives it: makes an app and office files, remembers, looks
-into a project, uses a skill, plans a task and researches on the real web. And the real voice says
+into a project, reads zip files, uses a skill, plans a task and researches on the real web. And the real voice says
 something and understands itself. Run by CI, needs internet."""
 
 import array
@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import time
+import zipfile
 
 HOME = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = os.path.join(HOME, "own")
@@ -45,7 +46,7 @@ def ask(text, project=None, **more):
     a = assistant.Assistant(lambda req: None, auto=True)
     chat = chats.new(assistant.system_prompt(False), project)
     a.guard = guard.Guard(chat)
-    chat["messages"].append({"role": "user", "text": text, "files": [], **more})
+    chat["messages"].append({"role": "user", "text": text, **{"files": [], **more}})
     began = time.monotonic()
     a.ask(connections.LOCAL, MODEL, chat["system"], chat["messages"], lambda *e: None, ctx=16384)
     print(f"\n> {text}\n  used:", [c["name"] for m in chat["messages"] for c in m.get("calls") or []],
@@ -83,6 +84,12 @@ case("memory", "Please remember for all later chats: I'm allergic to nuts.",
      lambda _: any("nut" in i["text"].lower() for i in memory.items()))
 case("remembered", "Is a walnut cake a good idea for me?", lambda t: "allerg" in t.lower())
 case("project", "What's the greenhouse code word?", lambda t: "blueberry" in t.lower(), project=garden["id"])
+with zipfile.ZipFile(f"{HOME}/trip.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("trip/packing.txt", "Socks, a torch, the blue tent.\n" + "Keep it light.\n" * 800)
+    z.writestr("trip/hotel.txt", "The hotel is called Silver Heron. The door code is 4471.")
+case("zip", f"What's the door code of the hotel? It's somewhere in {HOME}/trip.zip", lambda t: "4471" in t)
+case("attached zip", "How is the hotel called?", lambda t: "heron" in t.lower(),
+     files=[{"name": "trip.zip", "kind": "text", "data": assistant.zip_text(f"{HOME}/trip.zip")}])
 case("skill", "Write the text of a birthday card for my aunt Rose.", lambda t: "hip hip" in t.lower())
 case("schedule", "Every morning at 8, give me a summary of the news about space.",
      lambda _: any(t["repeat"] == "daily" and t["time"] == "08:00" for t in schedule.every()))
@@ -107,4 +114,4 @@ for text, want in (("Search the web: how many refugees are there in the world ri
         bad.append("un")
 web.search = search
 print("\ndidn't work:", bad or "none")
-assert len(bad) <= 2 and "un" not in bad, bad
+assert len(bad) <= 2 and not {"un", "zip", "attached zip"} & set(bad), bad
