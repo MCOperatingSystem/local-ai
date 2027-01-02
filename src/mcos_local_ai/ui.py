@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QHBoxLa
 
 from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, coding, config, connections, crew, export,
                github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
-               projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web)
+               projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web, zips)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode, osdep
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -528,6 +528,8 @@ def attach_file(path):
         if got is None:
             raise ValueError("this picture can't be opened")
         return got
+    if not path.lower().endswith(office.READS) and zips.split(path):
+        return {"name": name, "kind": "text", "data": assistant.zip_text(path)}
     text = assistant.file_text(path)
     if len(text) > 400_000:
         raise ValueError("it's too long. Ask about it with its place on the computer instead, "

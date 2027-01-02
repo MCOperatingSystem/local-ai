@@ -144,7 +144,7 @@ class ProjectPage(Page):
         bad = []
         for path in files:
             try:
-                projects.add_file(projects.load(self.pid), os.path.basename(path), assistant.file_text(path, 20_000_000))
+                projects.add_file(projects.load(self.pid), os.path.basename(path), assistant.project_text(path))
             except (OSError, ValueError) as e:
                 bad.append(f"{os.path.basename(path)}: {e}")
         if files:

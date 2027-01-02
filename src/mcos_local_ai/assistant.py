@@ -55,7 +55,7 @@ import urllib.parse
 import uuid
 
 from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               modrinth, office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
+               modrinth, office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web, zips)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -114,7 +114,7 @@ TOOLS = [
     _tool("find_files", "Find files by name in a folder and the folders inside it.",
           ["folder", "name"], folder=("string", "Where to look, e.g. ~"),
           name=("string", "Part of the name, or a pattern like *.pdf")),
-    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint or a "
+    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint, .zip or a "
           "picture.", ["path"],
           path=("string", "File"), page=("integer", "Part of a long file, from 1")),
     _tool("write_file", "Create a file, or replace a whole file.", ["path", "content"],
@@ -952,6 +952,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
 
     def do_list_folder(self, a):
         p = real(a["path"])
+        if not os.path.isdir(p) and (found := zips.split(p)):
+            return self.read_zip(*found, a)
         if no := self.may_read(p, is_folder=True):
             return no, True
         rows = []
@@ -989,8 +991,33 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 break
         return "\n".join(out) or "Nothing with that name."
 
+    def read_zip(self, path, name, a):
+        """read_file and list_folder for a zip and for what's in it."""
+        if no := self.may_read(path):
+            return no, True
+        if not name and path.lower().endswith(office.READS):
+            return part(file_text(path), a)
+        with zips.at(path, name) as place:
+            whole = f"{path}/{place.name}"
+            # (only now it's sure which file it is)
+            if place.name and SECRET.search("/" + place.name) and (no := self.may_read(whole)):
+                return no, True
+            if place.info is None:
+                text = f"{shown(whole.rstrip('/'))}, in this zip:\n{place.listing()}"
+                if place.files:
+                    text += (f"\n\n(Nothing was unpacked. Read one of these with read_file and the path {shown(whole.rstrip('/'))}/ "
+                             "with its name behind it.)")
+                return part(text, a)
+            with place.file() as f:
+                if pic := extras.picture_of(f):
+                    self.picture = pic
+                    return "This is the picture."
+                return part(file_text(f), a)
+
     def do_read_file(self, a):
         p = real(a["path"])
+        if found := zips.split(p):
+            return self.read_zip(*found, a)
         if no := self.may_read(p):
             return no, True
         if os.path.isdir(p):
@@ -1240,7 +1267,13 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if no := self.start_safe():
             return no, True
         self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
-        lines = vm.read_file(a["path"]).split("\n")
+        try:
+            lines = vm.read_file(a["path"]).split("\n")
+        except vm.VmError:
+            if not str(a["path"]).strip().lower().endswith((".zip", ".jar")):
+                raise
+            z = shlex.quote(vm.inside(a["path"]))
+            return f"That's a zip. With safe_computer, see what's in it: unzip -l {z} and unpack it: unzip -q {z} -d unpacked", True
         out, used, most = [], 0, MAX_TEXT if self.company else self.output
         first = min(len(lines), max(1, int(a.get("line") or 1)))
         if not a.get("line") and (page := int(a.get("page") or 1)) > 1:
@@ -1754,6 +1787,22 @@ def file_text(path, limit=5_000_000):
     if b"\0" in raw[:8000]:
         raise ValueError("this isn't a text file")
     return raw.decode("utf-8", "replace")
+
+
+def zip_text(path):
+    """A zip the person attached: what's in it and its small texts. The AI reads the rest from where it is."""
+    text, left = zips.whole(path, 8000, 150, lambda name: SECRET.search("/" + name))
+    if left:
+        text += (f"\n\n(Not shown here: {', '.join(left[:20])}{f' and {len(left) - 20} more' if len(left) > 20 else ''}. "
+                 f"Read them with read_file and a path like {shown(real(path))}/{left[0]})")
+    return text
+
+
+def project_text(path):
+    """A file for a project, as text. Of a zip it's what's in it, and its text files."""
+    if path.lower().endswith(office.READS) or not zips.split(path):
+        return file_text(path, 20_000_000)
+    return zips.whole(path, 2_000_000, skip=lambda name: SECRET.search("/" + name))[0]
 
 
 def pdf_text(path):
