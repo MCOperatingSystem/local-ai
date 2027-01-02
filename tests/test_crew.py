@@ -250,14 +250,14 @@ class Crew(unittest.TestCase):
         self.assertEqual(self.crews, [4])
         at = {who: api for who, _, api, *_ in self.used if who != "boss"}
         self.assertEqual(at["Coder 1"], at["Coder 2"])
-        go = threading.Event()
 
         def act(me, messages, text):
+            # the first one is still at work when the second one comes: it only ends then
             if me == "boss":
-                if len(self.boss) == 3:
-                    go.set()
                 return self.boss.pop(0)
-            go.wait(30)
+            if len(self.crew.members) < 3:
+                time.sleep(0.02)
+                return use("country_facts", country=f"Nowhere {len(messages)}")
             return say("ready")
         self.act, self.crews[:] = act, []
         self.boss = [use("agents_start", kind="code", task="A"), use("agents_start", kind="code", task="B"), *[say("ok")] * 3]
