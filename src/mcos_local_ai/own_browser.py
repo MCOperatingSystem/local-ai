@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The AI's one browser: MC-Browser in a window of its own, with its own cookies. Everything MCOS AI
-does on the web happens there, so the person sees all of it, and can click and type in it too, for
-example to sign in. There's no second, hidden way: web.py reads its pages here as well.
+does on the web happens there. It stays off the screen until the person presses "Open browser"; then they see
+all of it, and can click and type in it too, for example to sign in. There's no second, hidden way: web.py reads its pages here as well.
 
 * Browser is what the assistant uses for sites that need clicking: one tab, with the sign-ins.
 * fetch() is for searching and reading: a new tab for each page, in a container without the sign-ins,
@@ -238,7 +238,7 @@ class Link:
             return self.result(self.start(method, **params).get(timeout=wait))
         except queue.Empty:
             raise TimeoutError("the browser didn't answer. The page may be asking something in a small "
-                               "window: the person has to answer that first") from None
+                               "window: the person has to press \"Open browser\" and answer that first") from None
 
 
 class Window:
@@ -324,7 +324,7 @@ class Window:
 
     def new_tab(self, reading=False):
         with self.moving:
-            t = self.link.ask("browsingContext.create", type="tab",
+            t = self.link.ask("browsingContext.create", type="tab", background=True,
                               **({"userContext": self.reading} if reading else {}))["context"]
         with self.lock:
             if reading:
@@ -334,6 +334,7 @@ class Window:
             else:
                 self.tabs.setdefault(t, None)
                 old = []
+        self.show(t)
         for x in old:
             self.close_tab(x)
         return t
@@ -346,10 +347,8 @@ class Window:
             pass                           # the person was faster
 
     def show(self, tab):
-        try:
-            self.link.ask("browsingContext.activate", context=tab)
-        except Refused:
-            pass
+        """Makes it the tab in front. The window stays where it is: the person may be doing something else."""
+        mcbrowser.tell(self.program.door, f"tab {tab}")
 
     def js(self, tab, code):
         r = self.link.ask("script.evaluate", expression=code, awaitPromise=False, userActivation=True,
@@ -363,7 +362,7 @@ class Window:
         open tabs, so one empty tab stays for next time."""
         try:
             tabs = [t["context"] for t in self.link.ask("browsingContext.getTree", wait=5, maxDepth=0)["contexts"]]
-            self.link.ask("browsingContext.create", wait=5, type="tab")
+            self.link.ask("browsingContext.create", wait=5, type="tab", background=True)
             for t in tabs:
                 self.link.ask("browsingContext.close", wait=5, context=t)
             self.link.ask("browser.close", wait=5)
@@ -391,6 +390,13 @@ def window(status=lambda text: None, cancelled=lambda: False):
         return _window
     finally:
         _opening.release()
+
+
+def show(status=lambda text: None):
+    """The person wants to see it: on the screen and in front, also when it wasn't open yet."""
+    if not mcbrowser.show():
+        window(status)
+        mcbrowser.show()
 
 
 @atexit.register

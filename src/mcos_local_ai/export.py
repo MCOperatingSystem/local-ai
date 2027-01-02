@@ -151,6 +151,9 @@ def _step(name, args, result, pages, who=""):
         pages.append((url.group() if url else str(args.get("url") or "?"), how))
     elif how and args.get("url"):
         pages.append((str(args["url"]), how + ", didn't work"))
+    if name == "web_search" and result:       # it reads the first results right away
+        where = HOW["open_page"] if result.get("window") else HIDDEN
+        pages += [(u, where) for u in re.findall(r"^From (https?://\S+):$", text, re.M)]
     if SECRET.search(given.replace("\"", "/").replace("'", "/").replace(" ", "/").replace("\n", "/")):
         text = "(left out: this is about files that can hold passwords or keys)"
     return (f"### {who}{name}{FAILED if bad else ''}\n\n" + (f"*{how}*\n\n" if how else "")

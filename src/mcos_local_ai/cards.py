@@ -551,8 +551,8 @@ class BrowsersCard(QFrame):
         lay.addWidget(lab("Your own browsers", "sub"))
         lay.addWidget(lab("No AI can open them, see their windows or read their cookies, "
                           "passwords and history. The AI has its own MC-Browser with its own "
-                          "cookies, in a window marked \"MCOS AI's browser\". Everything it does on "
-                          "the web happens there.", "soft"))
+                          "cookies, marked \"MCOS AI's browser\". Everything it does on the web "
+                          "happens there. It stays out of your way until you open it.", "soft"))
         found = browsers.names()
         lay.addWidget(lab("✓ " + ", ".join(found) if found else "None found on this PC.",
                           "soft"))
@@ -566,7 +566,7 @@ class BrowsersCard(QFrame):
             if not sip.isdeleted(self):
                 self.note.setText(text)
         say("Opening…")
-        background(lambda w: own_browser.window(w.progress.emit) and None, lambda _: say("It's open."),
+        background(lambda w: own_browser.show(w.progress.emit), lambda _: say("It's open."),
                    lambda e: say(f"That didn't work: {e}"), say)
 
 
