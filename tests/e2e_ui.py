@@ -307,7 +307,12 @@ write(w, "Is The Hobbit in the library? Use the browser")
 allow(w, 1)                                # this site for the whole chat
 until(lambda: w.worker is None)
 assert w.chat["messages"][-1]["text"] == "They have it.", w.chat["messages"][-3:]
+w.tick()
+assert w.composer.look.isVisible()         # the button that shows it
 shot(w, "4-browser")
+with mock.patch.object(own_browser, "show") as show:       # (e2e_browser.py has the real one: here it would take the keys)
+    w.composer.look.click()
+    until(lambda: show.called)
 assert w.browser.read()["title"] and own_browser.window().alive()
 
 # a stopped answer keeps what was written, and the chat goes on

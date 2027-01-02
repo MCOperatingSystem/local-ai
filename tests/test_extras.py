@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Projects, memory, long chats, artifacts, office files, research, skills, schedules and connectors."""
 
+import base64
 import datetime
 import http.server
 import json
@@ -576,6 +577,34 @@ class Rest(Case):
         self.assertFalse(self.exported(c, guard.NotReady())[2], "it says that nobody looked")
         guard.add(c, "Hunter22!")
         self.assertNotIn("Hunter22", json.dumps(guard.for_disk({**c, "log": [{"text": "Hunter22!"}]})))
+
+    def test_pictures_are_in_what_is_saved(self):
+        try:
+            from PyQt6.QtGui import QImage
+            from PyQt6.QtWidgets import QApplication
+            from mcos_local_ai import ui
+        except ImportError as e:
+            self.skipTest(str(e))
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        type(self).app = QApplication.instance() or QApplication([])
+        c = chats.new("s")
+        for w, h, form in ((2000, 900, QImage.Format.Format_RGB32), (60, 40, QImage.Format.Format_ARGB32)):
+            img = QImage(w, h, form)
+            img.fill(0xff3366aa)
+            c["messages"] += [{**user("is there a mod for this?"), "files": [ui.attach_image(img, "Pasted [picture]")]}, ai("Yes.")]
+        jpg, png = (c["messages"][i]["files"][0]["data"] for i in (0, 2))
+        for text in (self.exported(c)[1], chats.as_text(c)):
+            self.assertIn("![Pasted picture][picture-1]", text)
+            self.assertTrue(text.index("is there a mod") < text.index("[picture-1]: data:image/jpeg;base64," + jpg))
+            self.assertTrue(text.endswith("[picture-2]: data:image/png;base64," + png + "\n"))
+        made = os.path.join(tempfile.mkdtemp(), "chat.docx")
+        office.make(made, chats.as_text(c, True))
+        with zipfile.ZipFile(made) as z:
+            self.assertEqual(z.read("word/media/picture2.png"), base64.b64decode(png))
+            self.assertIn('cx="5731510"', z.read("word/document.xml").decode())
+        office.make(made[:-4] + "pdf", chats.as_text(c, True))
+        with open(made[:-4] + "pdf", "rb") as f:
+            self.assertEqual(f.read().count(b"/Subtype /Image"), 2)
 
     def test_a_private_chat_can_be_exported_without_its_key(self):
         chat = {"id": None, "title": "Private chat", "vault": secure.Vault("p", b"the key itself", b"salt"),

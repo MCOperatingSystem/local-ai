@@ -99,10 +99,48 @@ said = []
 app = mcbrowser.get(said.append)
 print("got it in", round(time.monotonic() - t, 1), "s:", sorted({s.split(" (")[0] for s in said}))
 assert mcbrowser.get() == app
+
+
+def on_screen():
+    """Whether its window can be seen (X11)."""
+    tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True, check=True).stdout
+    ids = [line.split()[0] for line in tree.splitlines() if '("Navigator"' in line]
+    return any("IsViewable" in subprocess.run(["xwininfo", "-id", i], capture_output=True, text=True).stdout for i in ids)
+
+
+def close_window():
+    """What the X in its corner does."""
+    from Xlib import display, protocol
+    d = display.Display()
+    tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True, check=True).stdout
+    w = d.create_resource_object("window", int(next(x.split()[0] for x in tree.splitlines() if '("Navigator"' in x), 16))
+    w.send_event(protocol.event.ClientMessage(window=w, client_type=d.intern_atom("WM_PROTOCOLS"), data=(
+        32, [d.intern_atom("WM_DELETE_WINDOW"), 0, 0, 0, 0])))
+    d.sync()
+
+
+assert not mcbrowser.is_open() and not mcbrowser.show()
 t = time.monotonic()
 b = own_browser.Browser()
 b.open(AT + "/")
 print("first page after", round(time.monotonic() - t, 1), "s")
+
+# it stays off the screen until the person asks for it, and pages load all the same
+assert not on_screen() and mcbrowser.is_open()
+b._js("window.wrappedJSObject.n = 0; window.wrappedJSObject.eval('(function f() { n++; requestAnimationFrame(f) })()')")
+time.sleep(3)
+assert b._js("window.wrappedJSObject.n") > 2
+own_browser.show()
+time.sleep(0.5)
+assert on_screen()
+close_window()
+time.sleep(0.5)
+assert not on_screen() and b.read()["title"] == "Library"
+b.open(AT + "/late")
+own_browser.fetch(AT + "/who")
+assert not on_screen()
+own_browser.show()
+b.open(AT + "/")
 
 # clicking and typing
 p = b.read()
@@ -187,9 +225,11 @@ assert not os.path.exists(TOR + ".ran")               # the port for that is for
 # sign-ins outlast closing it, and it comes back when the person closed it
 own_browser.close()
 assert w.program.p.returncode == 0, w.program.p.returncode
+assert not mcbrowser.is_open()
 seen.clear()
 b.open(AT + "/again")
 assert "signed=yes" in b.read()["text"], b.read()
+assert not on_screen()
 w = own_browser.window()
 assert len(w.tabs) == 1, w.tabs
 w.program.p.kill()

@@ -8,6 +8,7 @@ import html.parser
 import ipaddress
 import re
 import socket
+import threading
 import urllib.parse
 import urllib.request
 
@@ -19,8 +20,8 @@ MAX_TEXT = 12000
 ENGINES = [("https://html.duckduckgo.com/html/", "q", True),
            ("https://lite.duckduckgo.com/lite/", "q", True),
            ("https://www.mojeek.com/search", "q", False)]
-# How pages are loaded: own_browser.fetch wherever there's a screen, so the person sees every one of
-# them. Without a screen (None) they're read as plain text.
+# How pages are loaded: own_browser.fetch wherever there's a screen, so the person can see every one
+# of them. Without a screen (None) they're read as plain text.
 through = None
 OWN = ("duckduckgo.com", "mojeek.com", "mojeek.co.uk")
 
@@ -213,6 +214,41 @@ def search(q, get=None, un=False):
             raise why
     found = list({r[1]: r for r in reversed(found)}.values())[::-1]
     return sorted(found, key=lambda r: not is_un(r[1]))
+
+
+PAGES = 3                     # results of a search that are read right away
+
+
+def read_results(found, q, most, cancelled=lambda: False):
+    """[(url, text)]: what the first results say about it, up to most letters of each. AIs, above all small
+    ones, otherwise answer from the results' few words and never open any."""
+    from .projects import best
+    rows, hosts = [], set()
+    for _, url, _ in found:
+        host = urllib.parse.urlparse(url).hostname
+        if host in hosts or knowledge.is_wikipedia(url) or is_private(url):
+            continue
+        hosts.add(host)
+        rows.append([url, ""])
+        if len(rows) == PAGES + 1:         # (one more than needed: some don't load)
+            break
+
+    def load(row):
+        try:
+            kind, body = _get(row[0], timeout=12, allow=lambda u: not is_private(u))
+            text = page_text(body)[1] if "html" in kind or body.lstrip()[:1] == "<" else body
+            if len(text) > 200:
+                row[1] = text if len(text) <= most else "\n…\n".join(
+                    t for _, t in best([("", text)], q, most)) or text[:most]
+        except Exception:  # noqa: BLE001 — some pages don't load; others do
+            pass
+    jobs = [threading.Thread(target=load, args=(r,), daemon=True) for r in rows]
+    for j in jobs:
+        j.start()
+    for j in jobs:
+        while j.is_alive() and not cancelled():
+            j.join(0.2)
+    return [tuple(r) for r in rows if r[1]][:PAGES]
 
 
 def _search(q, get=None):

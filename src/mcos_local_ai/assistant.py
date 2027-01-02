@@ -55,7 +55,7 @@ import urllib.parse
 import uuid
 
 from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               office, ollama, osdep, overseers, own_browser, packer, paths, providers, pull_requests, remote, store, vm, web)
+                modrinth, office, ollama, osdep, overseers, own_browser, packer, paths, providers, pull_requests, remote, store, vm, web, zips)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -91,7 +91,8 @@ LONG = ("You get the answer when it's done. It's stopped when nothing moves for 
         "your own programs with `timeout 20 ...`, and start a server with & behind it.")
 MINUTES = ("integer", f"Only for long builds: how long it may take, up to {jobs.LONGEST // 60}")
 TOOLS = [
-    _tool("web_search", "Search the web in your browser. Returns titles, links and short texts. Use it for "
+    _tool("web_search", "Search the web in your browser. Returns titles and links, and what the first few pages say "
+          "about it. Read more of them, or other results, with open_page. Use it for "
           "anything that may have changed or that you aren't sure about.", ["query"],
           query=("string", "What to search for"),
           un=("boolean", "Also look for United Nations documents. Only for what the UN works on: countries and their "
@@ -113,7 +114,7 @@ TOOLS = [
     _tool("find_files", "Find files by name in a folder and the folders inside it.",
           ["folder", "name"], folder=("string", "Where to look, e.g. ~"),
           name=("string", "Part of the name, or a pattern like *.pdf")),
-    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint or a "
+    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint, .zip or a "
           "picture.", ["path"],
           path=("string", "File"), page=("integer", "Part of a long file, from 1")),
     _tool("write_file", "Create a file, or replace a whole file.", ["path", "content"],
@@ -141,6 +142,19 @@ WIKI_TOOL = _tool(
     "fits best and the names of others. It doesn't have the latest news.", ["query"],
     query=("string", "An article's title or a few English words"),
     page=("integer", "Part of a long article, from 1"))
+MODRINTH_TOOLS = [
+    _tool("modrinth_search", "Find Minecraft mods, modpacks, resource packs, shaders, data packs or plugins on Modrinth. "
+          "Use it instead of web_search for these, and never name one from memory.", ["words"],
+          words=("string", "One or two words that would be in its name or description, not a sentence. Several tries with "
+                 "commas between them, e.g. for popups in the corner: toast, notification, popup"),
+          version=("string", "Minecraft version, e.g. 1.21.11. Leave it out if you don't know it"),
+          loader=("string", "fabric, forge, neoforge or quilt. Leave it out if you don't know it"),
+          kind=("string", "mod (normally), modpack, resourcepack, shader, datapack or plugin")),
+    _tool("modrinth_project", "Read about one project on Modrinth: what it does, the newest file for a Minecraft version "
+          "and loader, and what else it needs.", ["name"], name=("string", "Its name or link from modrinth_search"),
+          version=("string", "Minecraft version"), loader=("string", "fabric, forge, neoforge or quilt"),
+          page=("integer", "Part of a long description, from 1")),
+]
 STORE_TOOLS = [
     _tool("mcos_store_apps", "List the apps in the MCOS Store, the app store on this computer, "
           "and which ones are installed.", []),
@@ -152,8 +166,8 @@ STORE_TOOLS = [
           "happened.", []),
 ]
 BROWSER_TOOLS = [
-    _tool("browser_open", "Open a website in your browser window, which the person sees "
-          "too. Use it instead of open_page when a site needs clicking, typing or the "
+    _tool("browser_open", "Open a website in your browser. The person can watch it with "
+          "the button \"Open browser\". Use it instead of open_page when a site needs clicking, typing or the "
           "person's sign-in. Returns the page's text and its numbered links, buttons and "
           "boxes.", ["url"], url=("string", "The address")),
     _tool("browser_read", "Read the page that's open in the browser again, with its numbered "
@@ -254,8 +268,8 @@ def system_prompt(browser, today=None):
             osdep.system_name()
     except OSError:
         system = "Linux"
-    beside = (" You have a browser of your own (MC-Browser) in its own window, where the person sees "
-              "everything you do. Use browser_open and the other browser tools for sites that need "
+    beside = (" You have a browser of your own (MC-Browser). Its window is out of the person's way; "
+              "with the button \"Open browser\" under the chat they can watch everything you do in it. Use browser_open and the other browser tools for sites that need "
               "clicking or a sign-in." if browser else "")
     if vm.possible():
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
@@ -290,7 +304,8 @@ unless that's exactly what they asked for.
 - The app keeps the person's own web browsers closed to every AI. You have your own browser with \
 its own cookies: use that for websites, or give the person the link. If they still want you to \
 try theirs, try it with the tool and say what the tool answered.
-- Never type passwords or card numbers. The person does that in the browser themselves.
+- Never type passwords or card numbers. The person does that themselves, after pressing "Open \
+browser" under the chat.
 - Say honestly when something failed or when you aren't sure.
 - You only work until your answer ends: nothing goes on after it. So never say that something is \
 still running or being built, or that you'll be back with it. Use your tools until it's done, or \
@@ -430,7 +445,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def tools(self):
         if self.private:
             return []
-        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + MODRINTH_TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
         if self.team:
             tools = self.team.only(self.me, tools)
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
@@ -573,7 +588,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
                        "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
                        **({} if self.company or call["name"] in PUBLIC else {"home": True}),
-                       **({"window": True} if web.through and call["name"] == "open_page" else {})}
+                       **({"window": True} if web.through and call["name"] in ("open_page", "web_search") else {})}
                 if call["name"].startswith("machine_") and self.machine and call["name"] != "machine_list":
                     res["machine"] = self.machine.info["id"]
                     if call["name"] == "machine_new" and self.machine.info["id"] in self.made:
@@ -900,7 +915,14 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return ("The MCOS Store isn't a website, it's an app on this computer. Get an app from it "
                     "with mcos_store_install.\n" + store.listing())
         res = web.search(str(a["query"]), **({"un": True} if a.get("un") is True else {}))
-        return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
+        self.status("Reading what it found")
+        read = web.read_results(res, str(a["query"]), 2500 if self.company else 1500, self.cancelled)
+        if self.cancelled():
+            raise providers.Cancelled()
+        return "\n\n".join([f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1)] + [
+            f"From {u}:\n{t}" for u, t in read] + ([
+                "(That's only a part of these pages. If the answer isn't in it, read on with open_page.)"] if read else [
+                "(None of these pages could be read by itself. Open the ones that fit with open_page before you answer.)"]))
 
     def do_wikipedia(self, a):
         return knowledge.wikipedia(str(a["query"]), int(a.get("page") or 1))
@@ -908,6 +930,15 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def do_country_facts(self, a):
         return knowledge.country_facts(**{k: a[k] for k in (
             "countries", "language", "region", "sort", "smallest", "limit") if a.get(k)})
+
+    def do_modrinth_search(self, a):
+        return modrinth.search(str(a["words"]), a.get("kind"), a.get("version"), a.get("loader"))
+
+    def do_modrinth_project(self, a):
+        got = modrinth.project(str(a["name"]), a.get("version"), a.get("loader"))
+        if got is None:
+            return "Modrinth has nothing with that name. Look for it with modrinth_search.", True
+        return f"{got[0]}\n\n{part(got[1], a)}"
 
     def do_open_page(self, a):
         url = str(a["url"]).strip()
@@ -931,6 +962,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
 
     def do_list_folder(self, a):
         p = real(a["path"])
+        if not os.path.isdir(p) and (found := zips.split(p)):
+            return self.read_zip(*found, a)
         if no := self.may_read(p, is_folder=True):
             return no, True
         rows = []
@@ -968,8 +1001,33 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 break
         return "\n".join(out) or "Nothing with that name."
 
+    def read_zip(self, path, name, a):
+        """read_file and list_folder for a zip and for what's in it."""
+        if no := self.may_read(path):
+            return no, True
+        if not name and path.lower().endswith(office.READS):
+            return part(file_text(path), a)
+        with zips.at(path, name) as place:
+            whole = f"{path}/{place.name}"
+            # (only now it's sure which file it is)
+            if place.name and SECRET.search("/" + place.name) and (no := self.may_read(whole)):
+                return no, True
+            if place.info is None:
+                text = f"{shown(whole.rstrip('/'))}, in this zip:\n{place.listing()}"
+                if place.files:
+                    text += (f"\n\n(Nothing was unpacked. Read one of these with read_file and the path {shown(whole.rstrip('/'))}/ "
+                             "with its name behind it.)")
+                return part(text, a)
+            with place.file() as f:
+                if pic := extras.picture_of(f):
+                    self.picture = pic
+                    return "This is the picture."
+                return part(file_text(f), a)
+
     def do_read_file(self, a):
         p = real(a["path"])
+        if found := zips.split(p):
+            return self.read_zip(*found, a)
         if no := self.may_read(p):
             return no, True
         if os.path.isdir(p):
@@ -1258,7 +1316,13 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if no := self.start_safe():
             return no, True
         self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
-        lines = vm.read_file(a["path"]).split("\n")
+        try:
+            lines = vm.read_file(a["path"]).split("\n")
+        except vm.VmError:
+            if not str(a["path"]).strip().lower().endswith((".zip", ".jar")):
+                raise
+            z = shlex.quote(vm.inside(a["path"]))
+            return f"That's a zip. With safe_computer, see what's in it: unzip -l {z} and unpack it: unzip -q {z} -d unpacked", True
         out, used, most = [], 0, MAX_TEXT if self.company else self.output
         first = min(len(lines), max(1, int(a.get("line") or 1)))
         if not a.get("line") and (page := int(a.get("page") or 1)) > 1:
@@ -1700,7 +1764,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return self.page_now()
         if item.get("secret"):
             return ("That box is for a password or card. Only the person fills it in: ask them "
-                    "to do it in your browser window (\"MCOS AI's browser\")."), True
+                    "to press the button \"Open browser\" under the chat and do it there."), True
         if item["kind"] != "box":
             return "That isn't a box to type in.", True
         send = a.get("send") is True
@@ -1715,7 +1779,8 @@ _safe = threading.Lock()
 _built = set()                 # safe computers whose compilers were looked after
 # what these say is no secret of the person's, so an online AI may see it later in the chat
 ONLINE = ("web_search", "open_page", "deep_research", "browser_open")      # what needs the browser
-PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research")
+PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research",
+          "modrinth_search", "modrinth_project")
 # what the small AI looks at before an online AI does it
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",
            "browser_type", "make_document", "save_skill")
@@ -1773,6 +1838,22 @@ def file_text(path, limit=5_000_000):
     if b"\0" in raw[:8000]:
         raise ValueError("this isn't a text file")
     return raw.decode("utf-8", "replace")
+
+
+def zip_text(path):
+    """A zip the person attached: what's in it and its small texts. The AI reads the rest from where it is."""
+    text, left = zips.whole(path, 8000, 150, lambda name: SECRET.search("/" + name))
+    if left:
+        text += (f"\n\n(Not shown here: {', '.join(left[:20])}{f' and {len(left) - 20} more' if len(left) > 20 else ''}. "
+                 f"Read them with read_file and a path like {shown(real(path))}/{left[0]})")
+    return text
+
+
+def project_text(path):
+    """A file for a project, as text. Of a zip it's what's in it, and its text files."""
+    if path.lower().endswith(office.READS) or not zips.split(path):
+        return file_text(path, 20_000_000)
+    return zips.whole(path, 2_000_000, skip=lambda name: SECRET.search("/" + name))[0]
 
 
 def pdf_text(path):

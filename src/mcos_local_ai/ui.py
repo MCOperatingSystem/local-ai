@@ -12,16 +12,16 @@ import threading
 import time
 
 from PyQt6.QtCore import (QBuffer, QEvent, QIODevice, QSize, Qt, QThread, QTimer, pyqtSignal)
-from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QImage, QKeySequence, QPalette,
+from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QImage, QKeySequence, QPalette, QPixmap,
                          QShortcut, QTextBlockFormat, QTextCursor, QTextDocument, QTextOption)
-from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
                              QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                              QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
                              QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import (artifact_panel, artifacts, assistant, block, catalog, chatgpt, chats, coding, config, connections, crew, export,
                github_page, guard, hardware, home, localai, machines, mcbrowser, office, ollama, overseers, own_browser, pages, paths, picker,
-               projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web)
+               projects, providers, ratings, remote, schedule, secure, strengths, support, team, vm, voice, web, zips)
 from .cards import BrowsersCard, GitHubCard, HomeCard, HomePage, LocalCard, MinecraftCard, PrivatePage, SecurityCard, Setup, place
 from . import dark_mode, osdep
 from .connect import KeyForm, WelcomePage, load_models, sign_in
@@ -256,6 +256,7 @@ class Answer(QWidget):
 STEPS = {"web_search": ("Search the web in the browser", "query"), "open_page": ("Read a web page in the browser", "url"),
          "wikipedia": ("Read offline Wikipedia", "query"),
          "country_facts": ("Look up countries", "countries"),
+         "modrinth_search": ("Search Modrinth", "words"), "modrinth_project": ("Look at it on Modrinth", "name"),
          "list_folder": ("Look in a folder", "path"),
          "find_files": ("Look for files", "name"), "read_file": ("Read a file", "path"),
          "write_file": ("Write a file", "path"), "edit_file": ("Change a file", "path"),
@@ -466,6 +467,57 @@ def attach_image(img, name):
             "data": base64.b64encode(bytes(buf.data())).decode()}
 
 
+def image_of(f):
+    """An attached picture, to show it. Null when it can't be read."""
+    try:
+        return QImage.fromData(base64.b64decode(f["data"]))
+    except (KeyError, TypeError, ValueError):
+        return QImage()
+
+
+def scaled(img, w, h, ratio):
+    """A picture that fits into w x h, sharp on this screen, and never bigger than it is."""
+    size = img.size()
+    if size.width() > w or size.height() > h:
+        size = size.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio).expandedTo(QSize(1, 1))
+    pix = QPixmap.fromImage(img.scaled(size * ratio, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                       Qt.TransformationMode.SmoothTransformation))
+    pix.setDevicePixelRatio(ratio)
+    return pix
+
+
+class Picture(QLabel):
+    """A picture in a message; click it to see it big."""
+
+    def __init__(self, img, name):
+        super().__init__()
+        self.img, self.name = img, name
+        self.setObjectName("picture")
+        self.setAccessibleName(name)
+        self.setToolTip(name)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setPixmap(scaled(img, 480, 320, self.devicePixelRatioF()))
+        self.setFixedSize(self.pixmap().deviceIndependentSize().toSize())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.big()
+
+    def big(self):
+        d = QDialog(self.window())
+        d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        d.setWindowTitle(self.name)
+        lay = QVBoxLayout(d)
+        lay.setContentsMargins(0, 0, 0, 0)
+        room = self.screen().availableSize() * 0.85
+        x = QLabel()
+        x.setPixmap(scaled(self.img, room.width(), room.height(), self.devicePixelRatioF()))
+        x.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(x)
+        d.open()
+        return d
+
+
 def attach_file(path):
     """A file ready to send; ValueError with a plain reason when it can't be."""
     name = os.path.basename(path)
@@ -477,6 +529,8 @@ def attach_file(path):
         if got is None:
             raise ValueError("this picture can't be opened")
         return got
+    if not path.lower().endswith(office.READS) and zips.split(path):
+        return {"name": name, "kind": "text", "data": assistant.zip_text(path)}
     text = assistant.file_text(path)
     if len(text) > 400_000:
         raise ValueError("it's too long. Ask about it with its place on the computer instead, "
@@ -582,6 +636,10 @@ class Composer(QFrame):
         self.mates.aboutToShow.connect(self.fill_team)
         self.team.setMenu(self.mates)
         line.addWidget(self.team)
+        self.look = tool("Open browser", self.win.open_browser, "small", "See what the AI does in its browser. Closing that "
+                         "window only puts it away again")
+        self.look.hide()
+        line.addWidget(self.look)
         line.addStretch(1)
         self.model = tool("", None, "small", "Which AI answers")
         self.model.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -764,8 +822,11 @@ class Composer(QFrame):
     def show_files(self):
         clear(self.chips)
         for f in self.files:
-            self.chips.addWidget(btn(f"{f['name'][:28]}  ✕", lambda f=f: self.drop(f), "line",
-                                     "Take it out"))
+            b = btn(f"{f['name'][:28]}  ✕", lambda f=f: self.drop(f), "line", "Take it out")
+            if f["kind"] == "image" and not (img := image_of(f)).isNull():
+                b.setIcon(QIcon(scaled(img, 64, 40, self.devicePixelRatioF())))
+                b.setIconSize(QSize(64, 40))
+            self.chips.addWidget(b)
         if self.research:
             self.chips.addWidget(tool("Research  ✕", lambda: self.set_research(False), "small", "Don't research"))
         if self.editing:
@@ -1148,7 +1209,8 @@ class Conversation(Page):
     def add_user(self, m):
         f, lay = box("bubble", 12, 4)
         for x in m.get("files") or []:
-            lay.addWidget(lab("📎 " + x["name"], "soft"))
+            img = image_of(x) if x["kind"] == "image" else QImage()
+            lay.addWidget(lab("📎 " + x["name"], "soft") if img.isNull() else Picture(img, x["name"]))
         if m["text"]:
             text = guard.shown(self.win.chat or {}, m["text"])
             t = lab(text)
@@ -1268,7 +1330,7 @@ class Window(QMainWindow):
         self.system = assistant.system_prompt(own_browser.AVAILABLE)
         self.browser = own_browser.Browser() if own_browser.AVAILABLE else None
         if self.browser and mcbrowser.screen():
-            web.through = own_browser.fetch       # the person sees every page an AI reads
+            web.through = own_browser.fetch       # the person can see every page an AI reads
             background(lambda w: mcbrowser.get(fresh=True), failed=lambda e: None)   # so it's there in time
         chats.import_old(self.system)
         self.choice = connections.default_choice()
@@ -1527,7 +1589,7 @@ class Window(QMainWindow):
         if not path:
             return
         try:
-            (office.make if path.endswith(office.KINDS) else assistant.save_text)(path, chats.as_text(chat))
+            (office.make if path.endswith(office.KINDS) else assistant.save_text)(path, chats.as_text(chat, path.endswith(office.KINDS)))
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, NAME, f"This couldn't be saved: {e}")
 
@@ -1546,6 +1608,7 @@ class Window(QMainWindow):
                 return                    # they closed it meanwhile
             self.note("")
             title, text, checked = made
+            pictures = any(f["kind"] == "image" for m in chat["messages"] for f in m.get("files") or [])
             path, _ = QFileDialog.getSaveFileName(self, "Export this chat", os.path.join(
                 os.path.expanduser("~"), export.file_name(title)), "Text (*.md)")
             if not path:
@@ -1557,6 +1620,7 @@ class Window(QMainWindow):
             self.note(f"Saved as {assistant.shown(path)}. " + (
                 "It isn't encrypted: whoever has the file can read it." if private else
                 "The files and pages the AI read are in it too.")
+                      + (" Your pictures are in it as they are, so check them for passwords." if pictures else "")
                       + ("" if checked else " The small AI that looks for passwords isn't ready, so check it for "
                          "passwords before you send it."))
 
@@ -1923,6 +1987,9 @@ class Window(QMainWindow):
                                     t.state, ""))
         self.composer.refresh()
 
+    def open_browser(self):
+        background(lambda w: own_browser.show(), failed=lambda e: self.note(f"The AI's browser didn't open: {e}"))
+
     def show_level(self, x):
         self.level.setValue(int(x * 100))
 
@@ -2245,6 +2312,7 @@ class Window(QMainWindow):
             self.live.show_text(guard.shown(self.chat, self.pending))
 
     def tick(self):
+        self.composer.look.setVisible(mcbrowser.is_open())
         if self.worker is not None and self.ask_card is None:
             for step in (self.step, self.thinking, *self.mates.values()):
                 if step is not None:

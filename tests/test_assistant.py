@@ -1086,6 +1086,34 @@ class McosStore(Base):
             self.a.run("web_search", {"query": "app store alternatives"})
             search.assert_called_once()
 
+    def test_a_search_reads_the_first_results(self):
+        sites = {"https://one.example/a": "<p>" + "The T-Rex jumps with the space bar. " * 200, "https://one.example/b": "x" * 900,
+                 "https://two.example/": OSError("gone"), "http://192.168.1.1/": "y" * 900,
+                 "https://three.example/": "<p>" + "Cacti come faster every second. " * 20}
+        opened = []
+
+        def get(url, timeout=30, data=None, allow=None):
+            opened.append(url)
+            if isinstance(sites[url], Exception):
+                raise sites[url]
+            return "text/html", sites[url]
+        with mock.patch.object(web, "search", return_value=[("t", u, "s") for u in sites]), mock.patch.object(web, "_get", get), \
+                mock.patch.object(web, "is_private", lambda u: "192." in u):
+            text, bad = self.a.run("web_search", {"query": "dino game jump"})
+            self.assertEqual(sorted(opened), ["https://one.example/a", "https://three.example/", "https://two.example/"])
+            self.assertFalse(bad)
+            self.assertIn("From https://one.example/a:\n", text)
+            self.assertIn("The T-Rex jumps", text)
+            self.assertIn("From https://three.example/:\nCacti", text)
+            self.assertNotIn("From https://two", text)
+            self.assertLess(len(text), 4000)
+            sites.update(dict.fromkeys(sites, OSError("gone")))
+            self.assertIn("open_page before you answer", self.a.run("web_search", {"query": "dino"})[0])
+        from mcos_local_ai import export
+        said = export._step("web_search", {"query": "dino"}, {"text": text, "window": True}, pages := [])
+        self.assertIn("T-Rex", said)
+        self.assertEqual([p[0] for p in pages], ["https://one.example/a", "https://three.example/"])
+
     def test_update(self):
         update = lambda: self.a.run("update_computer", {})  # noqa: E731
         zero = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
@@ -2119,6 +2147,26 @@ class Machines(Base):
         code, text, _ = opens("no-such-thing")
         self.assertEqual(code, machines.NOT_THERE)
         self.assertIn("Zork", text)
+
+    def test_an_ai_that_cant_see_says_so(self):
+        pic = {"name": "Pasted picture", "kind": "image", "mime": "image/png", "data": "UE5H"}
+        asked = {"role": "user", "text": "what's this?", "files": [pic]}
+        told = {"role": "tool", "id": "1", "name": "machine_look", "text": "a", "image": "UElD"}
+        for caps, sees in ((["completion", "vision"], True), (["completion", "tools"], False), (None, True)):
+            ollama._sees.clear()
+            with mock.patch.object(ollama, "call", return_value={"capabilities": caps}):
+                if sees:
+                    self.assertEqual(providers.seen_by("m", [asked]), [asked])
+                    continue
+                with self.assertRaises(providers.ProviderError) as e:
+                    providers.seen_by("m", [asked])
+                self.assertIn("can't look at pictures", str(e.exception))
+                # an older one doesn't block the rest of the chat
+                later = providers.seen_by("m", [asked, told, {"role": "user", "text": "thanks", "files": []}])
+                self.assertNotIn("UE", json.dumps(later))
+                self.assertIn(providers.UNSEEN, later[0]["text"])
+        self.assertEqual(asked["files"], [pic])
+        ollama._sees.clear()
 
     def test_pictures_reach_every_kind_of_ai(self):
         call = {"id": "c1", "name": "machine_look", "args": {}}

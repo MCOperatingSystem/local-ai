@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A real small model uses what extras.py gives it: makes an app and office files, remembers, looks
-into a project, uses a skill, plans a task and researches on the real web. And the real voice says
+into a project, reads zip files, uses a skill, plans a task and researches on the real web. And the real voice says
 something and understands itself. Run by CI, needs internet."""
 
 import array
@@ -10,12 +10,16 @@ import os
 import sys
 import tempfile
 import time
+import zipfile
 
 HOME = tempfile.mkdtemp()
 os.environ["MCOS_LOCAL_AI_HOME"] = os.path.join(HOME, "own")
 os.environ["MCOS_AI_SKILLS"] = os.path.join(HOME, "skills")
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from PyQt6.QtCore import QBuffer, QIODevice, QPointF  # noqa: E402
+from PyQt6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPolygonF  # noqa: E402
+
 from mcos_local_ai import (artifacts, assistant, chats, connections, guard, memory, office, ollama, overseers,  # noqa: E402
                            projects, schedule, skills, voice, web)
 
@@ -45,7 +49,7 @@ def ask(text, project=None, **more):
     a = assistant.Assistant(lambda req: None, auto=True)
     chat = chats.new(assistant.system_prompt(False), project)
     a.guard = guard.Guard(chat)
-    chat["messages"].append({"role": "user", "text": text, "files": [], **more})
+    chat["messages"].append({"role": "user", "text": text, **{"files": [], **more}})
     began = time.monotonic()
     a.ask(connections.LOCAL, MODEL, chat["system"], chat["messages"], lambda *e: None, ctx=16384)
     print(f"\n> {text}\n  used:", [c["name"] for m in chat["messages"] for c in m.get("calls") or []],
@@ -74,6 +78,22 @@ def app(_):
     return bool(a) and "<script" in artifacts.read(a)
 
 
+# a pasted picture really reaches it
+app_ = QGuiApplication([])
+shape = QImage(500, 400, QImage.Format.Format_RGB32)
+shape.fill(QColor("white"))
+p = QPainter(shape)
+p.setBrush(QColor("blue"))
+p.drawPolygon(QPolygonF([QPointF(250, 50), QPointF(60, 350), QPointF(440, 350)]))
+p.end()
+buf = QBuffer()
+buf.open(QIODevice.OpenModeFlag.WriteOnly)
+shape.save(buf, "PNG")
+print("can it see?", ollama.call("/api/show", {"model": MODEL}).get("capabilities"), flush=True)
+case("picture", "Which shape is in this picture, and what colour does it have?", lambda t: "triangle" in t.lower() and "blue" in t.lower(),
+     files=[{"name": "Pasted picture", "kind": "image", "mime": "image/png", "data": base64.b64encode(bytes(buf.data())).decode()}])
+case("modrinth", "Is there a Fabric mod for Minecraft 1.21.11 that removes the toast popups in the top right corner?",
+     lambda t: "modrinth.com/" in t)
 case("app", "Make me a small tip calculator app I can use here beside the chat.", app)
 case("word", f"Make a Word document {HOME}/plan.docx with a short plan for a garden party: a heading, a sentence, and a list "
      "with the three things to buy: lemonade, cake, balloons.", lambda _: made("plan.docx", "lemonade", "balloons"))
@@ -83,6 +103,12 @@ case("memory", "Please remember for all later chats: I'm allergic to nuts.",
      lambda _: any("nut" in i["text"].lower() for i in memory.items()))
 case("remembered", "Is a walnut cake a good idea for me?", lambda t: "allerg" in t.lower())
 case("project", "What's the greenhouse code word?", lambda t: "blueberry" in t.lower(), project=garden["id"])
+with zipfile.ZipFile(f"{HOME}/trip.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("trip/packing.txt", "Socks, a torch, the blue tent.\n" + "Keep it light.\n" * 800)
+    z.writestr("trip/hotel.txt", "The hotel is called Silver Heron. The door code is 4471.")
+case("zip", f"What's the door code of the hotel? It's somewhere in {HOME}/trip.zip", lambda t: "4471" in t)
+case("attached zip", "How is the hotel called?", lambda t: "heron" in t.lower(),
+     files=[{"name": "trip.zip", "kind": "text", "data": assistant.zip_text(f"{HOME}/trip.zip")}])
 case("skill", "Write the text of a birthday card for my aunt Rose.", lambda t: "hip hip" in t.lower())
 case("schedule", "Every morning at 8, give me a summary of the news about space.",
      lambda _: any(t["repeat"] == "daily" and t["time"] == "08:00" for t in schedule.every()))
@@ -107,4 +133,4 @@ for text, want in (("Search the web: how many refugees are there in the world ri
         bad.append("un")
 web.search = search
 print("\ndidn't work:", bad or "none")
-assert len(bad) <= 2 and "un" not in bad, bad
+assert len(bad) <= 2 and not {"un", "zip", "attached zip", "picture"} & set(bad), bad

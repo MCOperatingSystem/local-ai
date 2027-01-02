@@ -36,6 +36,13 @@ this computer answers it, or one on a server in your own [Server Link](https://g
 network when you pick that: never a company, a proxy or an Ollama cloud model, and it has
 no web, files or browser. No setting changes that.
 
+**Minecraft mods**: it looks for mods, modpacks, resource packs, shaders and plugins on
+[Modrinth](https://modrinth.com) itself, for your Minecraft version and loader. Only the search words, the version
+and the loader are sent there.
+
+**Pictures** you paste or add are shown in the chat, and they're in a chat you export or save too. Passwords in pictures
+aren't looked for.
+
 **Passwords and keys** don't reach online AIs. A small AI on this computer, next to fixed rules, looks
 for them in what you write, and the company gets a random stand-in; your chat looks the same. The
 root password is only given to `sudo` itself, after your yes. What it can't catch is listed at the top of
@@ -48,8 +55,9 @@ See [`overseers.py`](src/mcos_local_ai/overseers.py). They can be wrong: what mu
 blocked by code, not by them.
 
 **Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own
-[MC-Browser](https://github.com/Kinggregv2/MC-Browser), with its own cookies, in a window marked "MCOS AI's browser".
-Every search and every page it reads or uses opens there, so you see all of it: there is no second, hidden way
+[MC-Browser](https://github.com/Kinggregv2/MC-Browser), with its own cookies, marked "MCOS AI's browser".
+It stays off your screen while the AI works; the button "Open browser" under the chat shows it, and closing it only puts it
+away again. Every search and every page it reads or uses opens there, so you can see all of it: there is no second way
 ([`own_browser.py`](src/mcos_local_ai/own_browser.py)). Pages it only reads open without your sign-ins.
 It's copied from the installed MC-Browser, or downloaded the first time (about 100 MB). [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
 Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs
@@ -60,7 +68,7 @@ their text and always need your yes and password.
 
 - **Artifacts**: small apps, charts, diagrams and documents open beside the chat, with all their versions. An app runs
   without internet and can't send anything away ([`artifact_panel.py`](src/mcos_local_ai/artifact_panel.py)).
-- **Word, Excel, PowerPoint and PDF** files: makes and reads them. It also looks at pictures on your computer, if the AI can see.
+- **Word, Excel, PowerPoint and PDF** files: makes and reads them. Reads **.zip** files too, without unpacking them on your PC. It also looks at pictures on your computer, if the AI can see.
 - **Research** (＋ under the message box): reads many websites and writes a report with sources.
 - **Projects**: chats that share instructions, files and a folder.
 - **Memory**: what you write under Settings → About you, and what it's told to remember. What your own AI remembers isn't
