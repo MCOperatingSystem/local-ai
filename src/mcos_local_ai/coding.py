@@ -20,9 +20,9 @@ ABOUT = re.compile(
     r"\b(app|game|program|software|mod|plugin|website|web ?page|bot|script|server|library|extension|emulator)s?\b",
     re.I | re.S)
 FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go|rb|php|lua|sh|swift|gradle|toml|"
-                   r"html|css|sql|gd|glsl)$", re.I)
-BUILDS = ("safe_computer", "build_project", "machine_command", "run_command")
-TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command", "build_project",
+                   r"html|css|sql|gd|glsl)$|(?:^|/)(?:(?:GNU)?Makefile|CMakeLists\.txt|meson\.build|PKGBUILD)$", re.I)
+BUILDS = ("safe_computer", "build_project", "machine_command", "run_command", "make_package")
+TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command", "build_project", "make_package",
          "github_clone", "github_pull_request")
 GITHUB = r"git|\bpr\b|pull|issue|merg|review|comment|releas|repo|check|\bci\b|branch|draft|label"
 # An own AI's memory is small, and the description of every tool takes a part of it. These stay out of a
@@ -56,13 +56,17 @@ def fewer(tools, messages):
     return [t for t in tools if t["name"] not in ASIDE or re.search(ASIDE[t["name"]], new, re.I)]
 
 
+# (left to themselves small AIs pack a folder with tar and call it a package)
+PACK = (f"{'A .deb' if vm.ARM else 'An Arch package (.pkg.tar.zst)'} is made with make_package from the project's folder. Don't write one by hand, and never use tar for it.")
+
+
 def rules(safe):
     """What the AI is told on top in a chat about code."""
     where = f"""
 - Build and run things in your safe computer. It has compilers for C and C++, Python, Node.js, git, cmake \
 and ripgrep; install others with `{vm.INSTALL} ...`. Make files there with safe_write and change them with \
 safe_edit, never with echo or cat. A project that's on the person's computer goes in with safe_computer_put, \
-and what's finished comes out with safe_computer_copy. The safe computer and the person's computer don't see \
+and what's finished comes out with safe_computer_copy. {PACK} The safe computer and the person's computer don't see \
 each other's files: what you made with a safe_ tool is only there for safe_ tools.""" if safe else ""
     return f"""
 
@@ -74,6 +78,8 @@ If the same fix failed twice, do something different: read more of the code, or 
 - Don't guess how a library works: look at its files or its documentation on the web.
 - It's done when it builds without errors and you ran it or its tests and saw the right result. Never say that \
 something works when you didn't see it work.
+- In a game or a program with a window, put the rules (moving, jumping, hitting, points) in a class without a window, \
+with one function for one step. Test them with a small program that plays a few hundred steps.
 - Don't stop to ask what you can find out or decide yourself."""
 
 
@@ -230,6 +236,45 @@ def in_safe(messages):
     return any(c["name"].startswith("safe_") for m in messages for c in m.get("calls") or [])
 
 
+LOSSY = ("(Note from MCOS AI: where it says [lossy-conversions], the fraction is cut off every time, because the variable is an int or a long. "
+         "In a game that makes things stop or never come down, like a speed that gets += 0.6 and stays 0. Make the variable a double.)")
+# a program somebody looks at and plays or works with
+WINDOW = re.compile(r"\b(javax\.swing|java\.awt|javafx|lwjgl|libgdx|badlogic|pygame|tkinter|PyQt\d|PySide\d|raylib|SDL2?|SFML|arcade|pyglet|macroquad|ebiten|love\.graphics)\b")
+TRIED = re.compile(r"xdotool|pytest|unittest|[a-z]Tests?\b|\bTest\w+|\btest_\w+|\w_test\b|\b(?:make|npm|mvn|gradlew?|cargo|go|dotnet)\s(?:[^\n]*\s)?test\b")
+NO_TRY = re.compile(r"\s*(?:sudo\s+)?(?:javac|cat|ls|rm|mkdir|cp|mv|echo|cd|rg|grep|find|test|sed|head|tail|git|\[)\s")
+
+
+# what a command says -> what helps
+HINTS = ((re.compile(r"HeadlessException|No X11 DISPLAY|cannot open display|could not connect to display|no display name", re.I),
+          "the safe computer has no screen. Start programs with a window with: timeout 10 xvfb-run -a …"),
+         (re.compile(r"ERROR: (?:Integrity checks|A failure occurred in (?:build|package)|install file|.* is not available|Missing)|PKGBUILD (?:does not exist|contains)"),
+          "make_package makes the finished Arch package from the project's folder, without a PKGBUILD."))
+OWN_PKGBUILD = ("\n(Note from MCOS AI: for a finished package you don't need a PKGBUILD. Build the program, then call make_package with "
+                "the project's folder. Go on with this file only if the person asked for a PKGBUILD.)")
+NOBODY = ("**MCOS AI:** nobody has tried out what this program does yet, only that it builds. It may not work right.")
+
+
+def hints(out):
+    return "".join(f"\n(Note from MCOS AI: {text})" for what, text in HINTS if what.search(out))
+
+
+def untried(messages):
+    """Whether it made a program with a window in this answer and never tried what the program does: that it builds and
+    starts says nothing about its rules. (A coder handed over a game whose first jump never ended.)"""
+    done = {m["id"]: not m.get("error") for m in messages if m["role"] == "tool"}
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    window = tried = False
+    for c in (c for m in messages[at:] for c in m.get("calls") or [] if done.get(c["id"])):
+        if c["name"] in ("safe_write", "write_file") and FILES.search(str(c["args"].get("path") or "")):
+            if WINDOW.search(str(c["args"].get("content") or "")):
+                window, tried = True, False           # written anew: what was tried is gone
+        elif c["name"] in BUILDS:
+            tried = tried or any(TRIED.search(part) and not NO_TRY.match(part) for part in re.split(r"&&|\|\||[;|\n]", str(c["args"].get("command") or "")))
+        elif c["name"] == "machine_use":
+            tried = True
+    return window and not tried
+
+
 def unbuilt(messages):
     """Whether it changed a program after it last built or ran something, in this answer."""
     done = {m["id"]: not m.get("error") for m in messages if m["role"] == "tool"}
@@ -358,6 +403,22 @@ def written(said, messages):
     return None
 
 
+MAKE = re.compile(r"\b(make|create|write|build|develop)\b", re.I)
+CANT = re.compile(r"\b(?:I|we) (?:can(?:no|')?t|can’t|am (?:not able|unable)|'?m (?:not able|unable)|won't be able)\b|\b(?:not possible|impossible) (?:for me )?to\b", re.I)
+
+
+def gave_up(messages):
+    """What to tell an own AI that says it can't make a program and never tried. (A small one wrote a page about why a
+    game can't be made, with everything there that it takes.)"""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    if any(m.get("calls") for m in messages[at:]) or not MAKE.search(messages[at].get("text") or "") or \
+            not CANT.search(messages[-1].get("text") or ""):
+        return None
+    return ("(Note from MCOS AI: you didn't try. You can do this: you have a safe computer with compilers and the internet, where you may "
+            "install anything. Begin with a simple version of what the person asked for: write the first file with safe_write now, then compile and run it. "
+            "Don't ask them for something else instead.)")
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""
@@ -388,4 +449,9 @@ def unfinished(messages):
     if unbuilt(messages[:-1]):
         return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
                 "tools, and look at what it really prints. Then answer.)")
+    if untried(messages[:-1]):
+        return ("(Note from MCOS AI: this isn't done, and don't describe it again. You only know that it builds, not that it does the right thing. "
+                "Answer only with a tool call: safe_write, for a small test program with Test in its name that works without a window and plays the program step by step, a few hundred steps: what does each key do, does a jump come "
+                "down again, does a collision end the game, does a new round start fresh? Let it stop with an error when something is "
+                "wrong. Then run it, fix what it finds in the program, and make the finished files again when something changed.)")
     return None

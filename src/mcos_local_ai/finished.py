@@ -2,10 +2,12 @@
 """Whether finished packages are really there. Small AIs say that they made a program for every system although
 nothing was built, and a manager passes on what its agents say. So the files are looked at, not the words."""
 
+import json
 import os
 import re
+import shlex
 
-from . import vm
+from . import intact, paths, vm
 
 # system: (how people call it, how its packages are called)
 SYSTEMS = {
@@ -17,6 +19,7 @@ SYSTEMS = {
     "macOS": (r"mac(?: ?os(?: ?x)?)?|osx", r"\.(dmg|pkg)$|mac(?:os)?[^/]*\.zip$|\.app\.zip$"),
     "Android": (r"android", r"\.(apk|aab)$"),
 }
+FILE = re.compile(r"\.(exe|msi|rpm|deb|pkg\.tar\.\w+|appimage|dmg|pkg|apk|jar)\b", re.I)
 EVERY = ("Windows", "Fedora", "Debian", "macOS", "Android")
 PACK = re.compile(r"\b(packag\w*|installers?|releas\w*|builds?|compil\w*|exports?|make|made|versions?|get|available)\b", re.I)
 ALL = re.compile(r"\b(everything|all (?:the |of the )?(?:\w+ )?(?:systems|platforms|oses|operating systems|packages|versions)|"
@@ -59,6 +62,37 @@ def there(copied=()):
     return out
 
 
+def broken(files):
+    """{file: why} of those that can't be opened or started, in the safe computer or on this one."""
+    there = [f for f in files if f.startswith(vm.WORK + "/")]
+    bad = _look(" ".join(shlex.quote(f) for f in there[-40:])) if there else {}
+    here = [f for f in files if f not in there]
+    # what crashed in the safe computer does so as a copy too
+    copies = {os.path.basename(f): why for f, why in bad.items()}
+    return {**{f: copies[os.path.basename(f)] for f in here if os.path.basename(f) in copies}, **intact.problems(here), **bad}
+
+
+def made(minutes):
+    """The same for what was made in the safe computer in the last minutes. The newest Arch package is installed and started there, or else the newest Java program."""
+    return _look(f"--start $(find {vm.WORK} -type f \\( " + " -o ".join(f"-iname '*.{e}'" for e in (
+        "exe", "msi", "rpm", "deb", "pkg.tar.*", "appimage", "dmg", "pkg", "apk", "jar")) +
+        f" \\) -size +0 -mmin -{minutes} -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/.gradle/*' | head -40)", "IFS=$'\\n'; ")
+
+
+def _look(which, before=""):
+    with open(paths.bundled("intact.py") or intact.__file__, encoding="utf-8") as f:
+        code = f.read()
+    try:
+        return json.loads(vm._quick(f"{before}timeout 120 python3 -I -c {shlex.quote(code)} {which}", 125) or "{}")
+    except (ValueError, OSError):
+        return {}
+
+
+def warn(bad):
+    """What an AI is told about them."""
+    return "\n".join(f"(MCOS AI looked at {f}: {why}. So this isn't done: make it again and try it.)" for f, why in list(bad.items())[:3])
+
+
 def missing(systems, files):
     return [s for s in systems if not any(re.search(SYSTEMS[s][1], f, re.I) for f in files)]
 
@@ -77,9 +111,12 @@ def words(names):
     return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
-def facts(systems, files):
-    """What an AI is told about the packages that should be there."""
+def facts(systems, files, bad=None):
+    """What an AI is told about the packages that should be there. bad: those of the files that are broken."""
+    bad = {f: why for f, why in (bad or {}).items() if any(re.search(SYSTEMS[s][1], f, re.I) for s in systems)}
+    files = [f for f in files if f not in bad]
     gone = missing(systems, files)
     have = [f for f in files if any(re.search(SYSTEMS[s][1], f, re.I) for s in systems)]
-    return ("(MCOS AI looked at the files itself. " + (f"Packages that are there: {', '.join(have[:12])}. " if have else "There are no packages. ") +
+    return ("(MCOS AI looked at the files itself. " + (f"Packages that are there: {', '.join(have[:12])}. " if have else "There are no packages that work. " if bad else "There are no packages. ") +
+            "".join(f"BROKEN: {f}, {why}. " for f, why in list(bad.items())[:5]) +
             (f"NOT there: {words(gone)}. So that part isn't done, whatever is said above." if gone else "None is missing.") + ")")

@@ -35,7 +35,7 @@ RULE = """
 Android, Windows, Linux packages, web and more. The safe computer is for running things, tests and quick tries. Build only for \
 the systems the person wants. Never for mac or ios unless they asked for that."""
 PACKAGES = """
-- Finished packages (.deb, .rpm, a Windows .zip, a Mac .dmg, an Android .apk) come from build_project with every system the \
+- Finished packages (.deb, .rpm and Arch's .pkg.tar.zst for linux, a Windows .zip, a Mac .dmg, an Android .apk) come from build_project with every system the \
 person wants in target, like "linux, windows, mac, android". It takes a few minutes. Your safe computer can only make things for its \
 own Linux, so don't try the others there. What it says it made is what there is: tell exactly that, also what failed."""
 

@@ -55,7 +55,7 @@ import urllib.parse
 import uuid
 
 from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               modrinth, office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web, zips)
+                modrinth, office, ollama, osdep, overseers, own_browser, packer, paths, providers, pull_requests, remote, store, vm, web, zips)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -195,6 +195,10 @@ SAFE_TOOLS = [
           path=("string", "File in the work folder"),
           old=("string", "The exact lines to replace, without line numbers; they must be in the file only once"),
           new=("string", "The new lines")),
+    _tool("make_package", "Make the finished " + ("Debian package (.deb)" if vm.ARM else "Arch Linux package (.pkg.tar.zst)") + " of a program from its "
+          "source code in the safe computer, with everything it needs, a start command and a menu entry. It compiles the code, installs the package there, starts "
+          "it and says what's wrong. For Java, Python, Rust, Go, CMake and Electron. Use it instead of writing a PKGBUILD.", ["path"],
+          path=("string", "The project's own folder in the safe computer"), name=("string", "The program's name, e.g. dino-game")),
     _tool("safe_computer_put", "Copy a file or folder from the person's computer into the safe computer's work "
           "folder, to work on it there. Theirs stays as it is.", ["path"], path=("string", "The file or folder")),
     _tool("safe_computer_copy", "Copy what's in the safe computer's work folder to a new "
@@ -534,8 +538,12 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             messages.append(msg)
             gone = [] if msg["calls"] or broken else self.only_claimed(msg.get("text") or "")
             if gone:
-                msg["text"] += (f"\n\n**MCOS AI looked at the files:** there's no finished package for {finished.words(gone)}, although "
+                msg["text"] += (f"\n\n**MCOS AI looked at the files:** there's no finished package for {finished.words(gone)} that works, although "
                                 "the AI says so.")
+                msg.pop("raw", None)
+            elif not msg["calls"] and not broken and not self.company and self.coding and nudges >= coding.NUDGES and \
+                    (msg.get("text") or "").strip() and coding.untried(messages[:-1]):
+                msg["text"] += "\n\n" + coding.NOBODY        # it was told to, and wouldn't
                 msg.pop("raw", None)
             event("message", msg)
             if not msg["calls"]:
@@ -550,6 +558,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                     continue
                 more = not self.company and ctx and nudges < coding.NUDGES and (
                     coding.unreadable(messages) if broken else
+                    (self.coding and self.safe and nudges < 2 and coding.gave_up(messages)) or
                     (self.coding or coding.in_machine(messages)) and coding.unfinished(messages))
                 if not more:
                     return
@@ -597,13 +606,13 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                                       "on\" if it should carry on.")
 
     def packages_there(self):
-        """(the systems the person wants packages for, the files that could be some), or None when there's nothing to check."""
+        """(the systems the person wants packages for, the files that could be some, {file: why} of the broken ones), or None when there's nothing to check."""
         if self.private or not self.safe:
             return None
         said = [m.get("text") or "" for m in reversed(self.messages) if m["role"] == "user" and not m.get("from")][:3]
         want = finished.wanted(said)
         files = finished.there(self.copied) if want else None
-        return None if files is None else (want, files)
+        return None if files is None else (want, files, finished.broken(files))
 
     def package_facts(self):
         got = self.packages_there()
@@ -613,7 +622,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         """The systems whose packages it says are finished, although there are none. (Agents are checked by crew.py.)"""
         if self.person or not finished.DONE.search(text) or not (got := self.packages_there()):
             return []
-        return finished.claimed(text, finished.missing(*got))
+        want, files, bad = got
+        return finished.claimed(text, finished.missing(want, [f for f in files if f not in bad]))
 
     def ask_person(self, title, detail, note):
         return bool(self.approve(Request(title, detail, note=note)))
@@ -1077,8 +1087,9 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return no + " Nothing was done.", True
         if knowledge.loads_wikipedia(command):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
-        if self.person and self.safe and self.coding and coding.INSTALL.search(command) and not any(
-                re.search(r"\binstall", m["text"], re.I) for m in self.person() if m["role"] == "user"):
+        if self.safe and self.coding and coding.INSTALL.search(command) and not any(
+                re.search(r"\b(install|set ?up|on (my|this) (pc|computer|laptop))", m.get("text") or "", re.I)
+                for m in (self.person or (lambda: self.messages))() if m["role"] == "user"):
             return ("Nothing was installed: this is the person's own computer. What you need for building goes into the safe computer, "
                     f"with safe_computer: {vm.INSTALL} …"), True
         if not command.startswith("sudo ") and not osdep.WINDOWS:
@@ -1249,6 +1260,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         most = jobs.limit(a.get("minutes"))
         command = str(a["command"]).replace("\\u0026", "&")       # (small AIs write && like that)
+        began = time.monotonic()
         code, out = vm.run(command, most, jobs.QUIET, self.cancelled, self.tell,
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
@@ -1257,7 +1269,44 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if code and self.at_work and self.at_work not in command:
             note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.at_work}. If it was for the project, start "
                      f"the command with: cd {vm.WORK}/{self.at_work} && )")
-        return f"exit code {code}\n{self.clip(out)}{note}", code != 0
+        note += coding.hints(out)
+        if "[lossy-conversions]" in out:
+            note += "\n" + coding.LOSSY
+        # a package that nobody can open is found now, while the AI still knows how it made it
+        bad = finished.made(int((time.monotonic() - began) / 60) + 1) if not code and finished.FILE.search(command + out) else {}
+        if bad:
+            note += "\n" + finished.warn(bad)
+        return f"exit code {code}\n{self.clip(out)}{note}", bool(code or bad)
+
+    def do_make_package(self, a):
+        if no := self.start_safe():
+            return no, True
+        path = posixpath.normpath(posixpath.join(vm.WORK, vm.inside(str(a["path"]))))
+        self.bring(path)
+        if not (path + "/").startswith(vm.WORK + "/") or not vm.exists(path + "/."):
+            return f"There's no folder {path} in the safe computer. Say the folder with the program's source code.", True
+        name = re.sub(r"[^A-Za-z0-9]+", "-", str(a.get("name") or "")).strip("-")
+        inside = f"cd {shlex.quote(path)} && "
+        tell = (self.cancelled, self.tell, lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, jobs.LIMIT)))
+        self.status("Making the package…")
+        code, out = vm.run(inside + "{ [ -z \"$(find . -name '*.java' | head -1)\" ] || command -v jpackage; }", 60)
+        if code:
+            code, out = vm.run(f"{vm.REFRESH} && {vm.INSTALL} " + ("default-jdk" if vm.ARM else "jdk-openjdk"), jobs.LIMIT, jobs.QUIET, *tell)
+        if not code:
+            with open(paths.bundled("packer.py") or packer.__file__, encoding="utf-8") as f:
+                code, out = vm.run(f"{inside}{'MCOS_NAME=' + name + ' ' if name else ''}python3 -c {shlex.quote(f.read())} {'deb' if vm.ARM else 'arch'}",
+                                   jobs.LIMIT, jobs.QUIET, *tell)
+        if self.cancelled():
+            raise providers.Cancelled()
+        if code:
+            return f"The package couldn't be made:\n{self.clip(out)}", True
+        note = "\n" + coding.LOSSY if "[lossy-conversions]" in out else ""
+        if bad := finished.made(1):
+            return f"{self.clip(out)}\n{finished.warn(bad)}{note}", True
+        made = next((f"{path}/made/{n}" for n in re.findall(r"[^\s,]+", out.rpartition("Made: ")[2]) if n.endswith((".zst", ".deb"))), path + "/made")
+        return (f"Made {made}. MCOS AI tried to install and start it and found nothing wrong. What the program does is still for you to test.{note}\n"
+                f"To give it to the person: safe_computer_copy with path {made} and a new folder. They install it with: sudo "
+                f"{'apt install ./' if vm.ARM else 'pacman -U '}{posixpath.basename(made)}")
 
     def do_safe_read(self, a):
         path = str(a["path"]).strip()
@@ -1297,7 +1346,9 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return no, True
         brought = self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
         out = self.put_safe(a["path"], str(a["content"]), "Saved")
-        return out if isinstance(out, tuple) else out + brought
+        if isinstance(out, tuple):
+            return out
+        return out + brought + (coding.OWN_PKGBUILD if posixpath.basename(str(a["path"]).strip()) == "PKGBUILD" else "")
 
     def do_safe_edit(self, a):
         if no := self.start_safe():

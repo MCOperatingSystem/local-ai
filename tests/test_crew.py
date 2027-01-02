@@ -250,14 +250,14 @@ class Crew(unittest.TestCase):
         self.assertEqual(self.crews, [4])
         at = {who: api for who, _, api, *_ in self.used if who != "boss"}
         self.assertEqual(at["Coder 1"], at["Coder 2"])
-        go = threading.Event()
 
         def act(me, messages, text):
+            # the first one is still at work when the second one comes: it only ends then
             if me == "boss":
-                if len(self.boss) == 3:
-                    go.set()
                 return self.boss.pop(0)
-            go.wait(30)
+            if len(self.crew.members) < 3:
+                time.sleep(0.02)
+                return use("country_facts", country=f"Nowhere {len(messages)}")
             return say("ready")
         self.act, self.crews[:] = act, []
         self.boss = [use("agents_start", kind="code", task="A"), use("agents_start", kind="code", task="B"), *[say("ok")] * 3]
@@ -279,8 +279,20 @@ class Crew(unittest.TestCase):
         told = next(t for t in got if "stopped without saying" in t)
         self.assertIn("NOT there: Windows, Fedora, macOS and Android", told)
         self.assertIn("game.deb", told)
-        self.assertTrue(any("there's no finished package for Windows, Fedora, macOS and Android" in t for t in got))
+        self.assertTrue(any("there's no finished package for Windows, Fedora, macOS and Android that works" in t for t in got))
         self.assertNotIn("MCOS AI looked", end)
+
+    def test_a_broken_package_is_not_there(self):
+        """A folder packed with tar was called an Arch package, and the manager told the person to install it."""
+        bad = {"/home/ai/work/trex/trex-1.0-1-x86_64.pkg.tar.zst": "pacman calls it \"invalid or corrupted\""}
+        self.boss = [use("agents_start", kind="code", task="The game"), use("team_wait"),
+                     say("The game is ready as an Arch Linux package."), say("The Arch package couldn't be made.")]
+        with mock.patch.object(finished, "there", lambda copied: list(bad)), mock.patch.object(finished, "broken", lambda files: bad), \
+                mock.patch.object(vm, "possible", lambda: True):
+            self.talk("can you make the dyno game in java and give it to me as a arch program?")
+        got = [m["text"] for m in self.chat["messages"]]
+        self.assertTrue(any("BROKEN: /home/ai/work/trex/trex-1.0-1-x86_64.pkg.tar.zst, pacman calls it" in t and "NOT there: Arch" in t for t in got), got)
+        self.assertTrue(any("there's no finished package for Arch that works" in t for t in got))
 
     def test_what_is_claimed(self):
         gone = list(finished.EVERY)

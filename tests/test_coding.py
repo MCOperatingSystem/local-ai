@@ -106,8 +106,8 @@ class Steps(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def go(self, *answers, run=lambda c, *more: (0, "fine")):
-        msgs, saw, answers, self.before = [said("compile it")], [], list(answers), []
+    def go(self, *answers, run=lambda c, *more: (0, "fine"), ask="compile it"):
+        msgs, saw, answers, self.before = [said(ask)], [], list(answers), []
 
         def stream(conn, model, system, messages, tools, event, cancelled, ctx):
             saw.append(messages[-1]["text"])
@@ -132,6 +132,14 @@ class Steps(unittest.TestCase):
         self.assertIn("the last command failed", saw[2])
         self.assertFalse(any("Note from MCOS AI" in m["text"] for m in msgs))     # not in the chat
         self.assertEqual(msgs[-1]["text"], "It builds now.")
+
+    def test_changed_makefile_is_run_too(self):
+        """A small AI changed only the Makefile and said that the test passes. It never ran it."""
+        with mock.patch.object(vm, "read_file", lambda *a: "cc a.c"), mock.patch.object(vm, "write_file", lambda *a: (0, "")), \
+                mock.patch.object(vm, "mistakes", lambda p: ""), mock.patch.object(assistant.Assistant, "bring", lambda *a: ""):
+            _, saw = self.go(("safe_edit", {"path": "/home/ai/work/calc/Makefile", "old": "cc", "new": "cc -Wall"}), "I built it and it passes.",
+                             ("safe_computer", {"command": "make"}), "It builds now.")
+        self.assertIn("after you last ran it", saw[2])
 
     def test_two_things_in_turns_are_getting_nowhere_too(self):
         with self.assertRaisesRegex(assistant.providers.ProviderError, "without getting any further"):
@@ -164,6 +172,74 @@ class Steps(unittest.TestCase):
             self.assertTrue(a.run("list_folder", {"path": "/not/there"})[1])
             self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
                 "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
+
+    def test_a_game_nobody_played(self):
+        """The coder's game compiled, and its first jump never ended."""
+        write = ("safe_write", {"path": "src/Game.java", "content": "import javax.swing.*;\npublic class Game {}"})
+        build = ("safe_computer", {"command": "cd src && javac Game.java && ls -l Game.class"})
+        test = ("safe_computer", {"command": "javac GameTest.java && java GameTest"})
+        with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), mock.patch.object(vm, "exists", lambda p: True):
+            _, saw = self.go(write, build, "It's ready.", ("safe_computer", {"command": "javac GameTest.java"}), "It's ready.", test, "It's ready.")
+            self.assertIn("only know that it builds", saw[3])
+            self.assertIn("only know that it builds", saw[5], "compiling a test isn't running it")
+            self.go(write, test, "It's ready.")
+            self.go(("safe_write", {**write[1], "content": "class Game {}"}), build, "It's ready.")      # (no window)
+        for command, tried in (("python3 test_game.py", True), ("./gradlew test", True), ("test -f latest.jar", False), ("ls GameTest.java", False),
+                               ("cd testing-repo && java Game", False), ("python3 -m pytest", True)):
+            chat = [said("a game"), {"role": "assistant", "text": "", "calls": [{"id": "1", "name": write[0], "args": write[1]}, {"id": "2", "name": "safe_computer", "args": {"command": command}}]},
+                    {"role": "tool", "id": "1", "text": ""}, {"role": "tool", "id": "2", "text": ""}]
+            self.assertEqual(coding.untried(chat), not tried, command)
+
+    def test_gives_up_without_trying(self):
+        """Asked for the game, a small AI explained why it can't be made, and asked whether a clicker would do."""
+        no = "I can't create a full game like that.\n\nWould you like a simple clicker instead?"
+        msgs, saw = self.go(no, ("safe_computer", {"command": "make"}), "It's made.", ask="make a game in java")
+        self.assertIn("you didn't try", saw[1])
+        self.go(no, no, no, ask="make a game in java")       # (but not forever)
+        self.go(no, ask="how does this java code work?")
+
+    def test_says_so_when_it_will_not_test(self):
+        """A real one was told four times to try its game, and answered four times that it's ready."""
+        write = ("safe_write", {"path": "Game.java", "content": "import javax.swing.*;"})
+        with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), mock.patch.object(vm, "exists", lambda p: True):
+            msgs, _ = self.go(write, ("safe_computer", {"command": "javac Game.java"}), *["It's ready!"] * (1 + coding.NUDGES))
+        self.assertTrue(msgs[-1]["text"].endswith(coding.NOBODY))
+        self.assertEqual(sum(coding.NOBODY in m["text"] for m in msgs), 1)
+
+    def test_makes_a_package(self):
+        a, ran = assistant.Assistant(lambda r: None, auto=True), []
+        a.safe = True
+
+        def run(c, *more):
+            ran.append(c)
+            return 0, "Made: dino-1.0.0-1-x86_64.pkg.tar.zst, dino.jar"
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", run), \
+                mock.patch.object(vm, "exists", lambda p: "gone" not in p), mock.patch.object(assistant.finished, "made", lambda n: {}):
+            text = a.do_make_package({"path": "~/work/dino", "name": "Dino; rm x"})
+            self.assertIn("path /home/ai/work/dino/made/dino-1.0.0-1-x86_64.pkg.tar.zst and a new folder", text)
+            self.assertIn("MCOS_NAME=Dino-rm-x python3 -c", ran[-1])
+            self.assertTrue(a.do_make_package({"path": "gone"})[1])
+            self.assertTrue(a.do_make_package({"path": "/etc"})[1])
+            with mock.patch.object(assistant.finished, "made", lambda n: {"/x.zst": "it crashed"}):
+                self.assertTrue(a.do_make_package({"path": "dino"})[1])
+
+    def test_writes_its_own_pkgbuild(self):
+        a = assistant.Assistant(lambda req: "once")
+        with mock.patch.object(a, "start_safe", return_value=None), mock.patch.object(a, "bring", return_value=""), \
+                mock.patch.object(a, "put_safe", return_value="Saved"):
+            self.assertIn("make_package", a.do_safe_write({"path": "dino/PKGBUILD", "content": "x"}))
+            self.assertEqual(a.do_safe_write({"path": "dino/Main.java", "content": "x"}), "Saved")
+
+    def test_hints(self):
+        self.assertIn("xvfb-run", coding.hints("java.awt.HeadlessException"))
+        self.assertIn("make_package", coding.hints("==> ERROR: Integrity checks are missing for: source"))
+        self.assertEqual(coding.hints("fine"), "")
+
+    def test_lost_fractions(self):
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe = True
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", lambda c, *m: (0, "A.java:2: warning: [lossy-conversions] x")):
+            self.assertIn("Make the variable a double", a.do_safe_computer({"command": "make"})[0])
 
     def test_code_in_a_message(self):
         """A small AI wrote the right code and "Let me run it" four times, and never called a tool."""
