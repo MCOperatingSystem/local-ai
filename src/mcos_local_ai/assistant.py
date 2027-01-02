@@ -519,7 +519,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             messages.append(msg)
             gone = [] if msg["calls"] or broken else self.only_claimed(msg.get("text") or "")
             if gone:
-                msg["text"] += (f"\n\n**MCOS AI looked at the files:** there's no finished package for {finished.words(gone)}, although "
+                msg["text"] += (f"\n\n**MCOS AI looked at the files:** there's no finished package for {finished.words(gone)} that works, although "
                                 "the AI says so.")
                 msg.pop("raw", None)
             event("message", msg)
@@ -582,13 +582,13 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                                       "on\" if it should carry on.")
 
     def packages_there(self):
-        """(the systems the person wants packages for, the files that could be some), or None when there's nothing to check."""
+        """(the systems the person wants packages for, the files that could be some, {file: why} of the broken ones), or None when there's nothing to check."""
         if self.private or not self.safe:
             return None
         said = [m.get("text") or "" for m in reversed(self.messages) if m["role"] == "user" and not m.get("from")][:3]
         want = finished.wanted(said)
         files = finished.there(self.copied) if want else None
-        return None if files is None else (want, files)
+        return None if files is None else (want, files, finished.broken(files))
 
     def package_facts(self):
         got = self.packages_there()
@@ -598,7 +598,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         """The systems whose packages it says are finished, although there are none. (Agents are checked by crew.py.)"""
         if self.person or not finished.DONE.search(text) or not (got := self.packages_there()):
             return []
-        return finished.claimed(text, finished.missing(*got))
+        want, files, bad = got
+        return finished.claimed(text, finished.missing(want, [f for f in files if f not in bad]))
 
     def ask_person(self, title, detail, note):
         return bool(self.approve(Request(title, detail, note=note)))
@@ -1191,6 +1192,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return knowledge.NOT_ONLINE + "Use the wikipedia tool if you have it.", True
         most = jobs.limit(a.get("minutes"))
         command = str(a["command"]).replace("\\u0026", "&")       # (small AIs write && like that)
+        began = time.monotonic()
         code, out = vm.run(command, most, jobs.QUIET, self.cancelled, self.tell,
                            lambda why: why == "cancelled" or self.event("stuck", jobs.note(why, most)))
         if self.cancelled():
@@ -1199,7 +1201,11 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if code and self.at_work and self.at_work not in command:
             note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.at_work}. If it was for the project, start "
                      f"the command with: cd {vm.WORK}/{self.at_work} && )")
-        return f"exit code {code}\n{self.clip(out)}{note}", code != 0
+        # a package that nobody can open is found now, while the AI still knows how it made it
+        bad = finished.made(int((time.monotonic() - began) / 60) + 1) if not code and finished.FILE.search(command + out) else {}
+        if bad:
+            note += "\n" + finished.warn(bad)
+        return f"exit code {code}\n{self.clip(out)}{note}", bool(code or bad)
 
     def do_safe_read(self, a):
         path = str(a["path"]).strip()

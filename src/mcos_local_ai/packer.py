@@ -3,7 +3,7 @@
 computers, so it needs nothing else: python3 packer.py linux|windows|mac|android [file with bash commands]
 
 Java, Python, Rust, Go, CMake and Electron projects are found out by themselves, for anything else there are the
-commands. Everything ends up in the folder "made": .deb and .rpm for Linux, a .zip with the .exe for Windows, a
+commands. Everything ends up in the folder "made": .deb, .rpm and an Arch package for Linux, a .zip with the .exe for Windows, a
 .dmg for Mac, an .apk for Android."""
 
 import glob
@@ -65,6 +65,9 @@ def version():
     return "1.0.0"
 
 
+WINDOW = ("libxtst", "libxi", "libxrender", "alsa-lib", "freetype2", "harfbuzz", "fontconfig")      # what Java needs on Arch to open one
+
+
 # --- a program that's a folder with something to start in it ------------------------------------------------
 
 def zipped(folder, name):
@@ -98,6 +101,14 @@ def pack(target, folder, start, window):
                 f"%global debug_package %{{nil}}\n%description\n{name}\n%install\ncp -a {shlex.quote(root)}/. %{{buildroot}}/\n"
                 f"%files\n/opt/{low}\n/usr/bin/{low}\n/usr/share/applications/{low}.desktop\n")
     run("rpmbuild", "-bb", "--define", f"_rpmdir {OUT}", "--define", f"_topdir {TMP}/rpm", "--define", "_build_name_fmt %%{NAME}-%%{VERSION}.%%{ARCH}.rpm", spec)
+    # (pacman only reads what's called ".PKGINFO", not "./.PKGINFO", and it has to be the first)
+    size = sum(os.lstat(os.path.join(top, n)).st_size for top, _, names in os.walk(root) for n in names)
+    cpu = os.uname().machine
+    with open(f"{root}/.PKGINFO", "w") as f:
+        f.write(f"pkgname = {low}\npkgbase = {low}\npkgver = {v}-1\npkgdesc = {name}\nbuilddate = {int(time.time())}\npackager = {low}\n"
+                f"size = {size}\narch = {cpu}\n" + "".join(f"depend = {d}\n" for d in WINDOW if window))
+    run("tar", "--zstd", "--owner=0", "--group=0", "--numeric-owner", "-C", root, "-cf", f"{OUT}/{low}-{v}-1-{cpu}.pkg.tar.zst", ".PKGINFO", "opt", "usr")
+    os.remove(f"{root}/.PKGINFO")
     os.makedirs(f"{root}/DEBIAN")
     with open(f"{root}/DEBIAN/control", "w") as f:
         f.write(f"Package: {low}\nVersion: {v}\nArchitecture: {'arm64' if arm else 'amd64'}\nMaintainer: {low} <nobody@localhost>\nDescription: {name}\n")

@@ -55,13 +55,18 @@ def fewer(tools, messages):
     return [t for t in tools if t["name"] not in ASIDE or re.search(ASIDE[t["name"]], new, re.I)]
 
 
+# (left to themselves small AIs pack a folder with tar and call it a package)
+PACK = ("A .deb is made with dpkg-deb from a folder that has a DEBIAN/control." if vm.ARM else
+        "An Arch package (.pkg.tar.zst) is only made with a PKGBUILD and makepkg -f, never with tar.")
+
+
 def rules(safe):
     """What the AI is told on top in a chat about code."""
     where = f"""
 - Build and run things in your safe computer. It has compilers for C and C++, Python, Node.js, git, cmake \
 and ripgrep; install others with `{vm.INSTALL} ...`. Make files there with safe_write and change them with \
 safe_edit, never with echo or cat. A project that's on the person's computer goes in with safe_computer_put, \
-and what's finished comes out with safe_computer_copy. The safe computer and the person's computer don't see \
+and what's finished comes out with safe_computer_copy. {PACK} The safe computer and the person's computer don't see \
 each other's files: what you made with a safe_ tool is only there for safe_ tools.""" if safe else ""
     return f"""
 

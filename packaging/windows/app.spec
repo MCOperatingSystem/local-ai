@@ -12,6 +12,7 @@ hidden += ["AppKit", "Foundation"] if sys.platform == "darwin" else []
 datas = [(os.path.join(root, "data", f), "data") for f in ("catalog.json", "countries.json", "version")]
 datas.append((os.path.join(root, "data", "lib"), "data/lib"))        # (what artifacts are drawn with)
 datas.append((os.path.join(src, "mcos_local_ai", "packer.py"), "data"))   # (goes to GitHub, see builds.py)
+datas.append((os.path.join(src, "mcos_local_ai", "intact.py"), "data"))   # (goes to the safe computer, see finished.py)
 # (the Mac asks the person with this)
 mac_info = {"NSMicrophoneUsageDescription": "Only used while you talk to the AI. No sound is saved or sent anywhere."}
 
