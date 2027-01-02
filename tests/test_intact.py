@@ -114,7 +114,7 @@ class Intact(unittest.TestCase):
             text, bad = a.do_safe_computer({"command": "tar -C trex -czf 'my trex-1-1-any.pkg.tar.gz' ."})
             self.assertTrue(bad)
             self.assertIn("no .PKGINFO", text)
-            self.assertIn("run makepkg -f", text)
+            self.assertIn("call make_package", text)
             p = os.path.join(self.d, "my trex-1-1-any.pkg.tar.gz")
             self.assertEqual(list(finished.broken([p])), [p])
             os.remove(p)

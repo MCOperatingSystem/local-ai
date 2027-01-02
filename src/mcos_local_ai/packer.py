@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Makes the finished packages of a project for the system it runs on. builds.py sends this file to GitHub's
-computers, so it needs nothing else: python3 packer.py linux|windows|mac|android [file with bash commands]
+computers, so it needs nothing else: python3 packer.py linux|arch|deb|windows|mac|android [file with bash commands]
 
 Java, Python, Rust, Go, CMake and Electron projects are found out by themselves, for anything else there are the
 commands. Everything ends up in the folder "made": .deb, .rpm and an Arch package for Linux, a .zip with the .exe for Windows, a
-.dmg for Mac, an .apk for Android."""
+.dmg for Mac, an .apk for Android. arch and deb make only that one: the AI's safe computer has no tools for the others."""
 
 import glob
 import json
@@ -53,7 +53,7 @@ def files(*endings):
 def title():
     """A name for the program that every system takes."""
     said = re.search(r"rootProject\.name\s*=\s*[\"']([^\"']+)", read("settings.gradle") + read("settings.gradle.kts"))
-    name = said[1] if said else os.environ.get("MCOS_NAME") or os.path.basename(os.getcwd())
+    name = os.environ.get("MCOS_NAME") or said and said[1] or os.path.basename(os.getcwd())
     return re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "program"
 
 
@@ -95,13 +95,27 @@ def pack(target, folder, start, window):
     with open(f"{root}/usr/share/applications/{low}.desktop", "w") as f:
         f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/{low}\nTerminal={'false' if window else 'true'}\nCategories=Utility;\n")
     arm = os.uname().machine == "aarch64"
+    if target in ("linux", "arch"):
+        arch_package(root, low, v, name, window)
+    if target in ("linux", "deb"):
+        os.makedirs(f"{root}/DEBIAN")
+        with open(f"{root}/DEBIAN/control", "w") as f:
+            f.write(f"Package: {low}\nVersion: {v}\nArchitecture: {'arm64' if arm else 'amd64'}\nMaintainer: {low} <nobody@localhost>\nDescription: {name}\n")
+        run("dpkg-deb", "--root-owner-group", "-b", root, f"{OUT}/{low}_{v}.deb")
+        shutil.rmtree(f"{root}/DEBIAN")
+    if target != "linux":
+        return None
     spec = os.path.join(TMP, "it.spec")
     with open(spec, "w") as f:
         f.write(f"Name: {low}\nVersion: {v}\nRelease: 1\nSummary: {name}\nLicense: Unknown\nAutoReqProv: no\n%global __os_install_post %{{nil}}\n"
                 f"%global debug_package %{{nil}}\n%description\n{name}\n%install\ncp -a {shlex.quote(root)}/. %{{buildroot}}/\n"
                 f"%files\n/opt/{low}\n/usr/bin/{low}\n/usr/share/applications/{low}.desktop\n")
     run("rpmbuild", "-bb", "--define", f"_rpmdir {OUT}", "--define", f"_topdir {TMP}/rpm", "--define", "_build_name_fmt %%{NAME}-%%{VERSION}.%%{ARCH}.rpm", spec)
-    # (pacman only reads what's called ".PKGINFO", not "./.PKGINFO", and it has to be the first)
+    return None
+
+
+def arch_package(root, low, v, name, window):
+    """(pacman only reads what's called ".PKGINFO", not "./.PKGINFO", and it has to be the first)"""
     size = sum(os.lstat(os.path.join(top, n)).st_size for top, _, names in os.walk(root) for n in names)
     cpu = os.uname().machine
     with open(f"{root}/.PKGINFO", "w") as f:
@@ -109,11 +123,6 @@ def pack(target, folder, start, window):
                 f"size = {size}\narch = {cpu}\n" + "".join(f"depend = {d}\n" for d in WINDOW if window))
     run("tar", "--zstd", "--owner=0", "--group=0", "--numeric-owner", "-C", root, "-cf", f"{OUT}/{low}-{v}-1-{cpu}.pkg.tar.zst", ".PKGINFO", "opt", "usr")
     os.remove(f"{root}/.PKGINFO")
-    os.makedirs(f"{root}/DEBIAN")
-    with open(f"{root}/DEBIAN/control", "w") as f:
-        f.write(f"Package: {low}\nVersion: {v}\nArchitecture: {'arm64' if arm else 'amd64'}\nMaintainer: {low} <nobody@localhost>\nDescription: {name}\n")
-    run("dpkg-deb", "--root-owner-group", "-b", root, f"{OUT}/{low}_{v}.deb")
-    return None
 
 
 def binaries(target, found, window=False):
@@ -289,8 +298,14 @@ def electron(target):
     run("npm", "install")
     if "build" in (json.loads(read("package.json")).get("scripts") or {}):
         run("npm", "run", "build")
-    how = {"linux": ["--linux", "deb", "rpm"], "windows": ["--win"], "mac": ["--mac", "dmg"]}[target]
+    how = {"linux": ["--linux", "deb", "rpm"], "arch": ["--linux", "dir"], "deb": ["--linux", "deb"], "windows": ["--win"], "mac": ["--mac", "dmg"]}[target]
     run("npx", "--yes", "electron-builder", *how, "--publish", "never", env={"CSC_IDENTITY_AUTO_DISCOVERY": "false"})
+    if target == "arch":
+        folder = next(iter(glob.glob("dist/linux*-unpacked")), "")
+        names = [os.path.basename(p) for p in sorted(programs(folder), key=os.path.getsize) if "chrome" not in p]
+        if not names:
+            raise No("the build made no program to start")
+        return pack(target, folder, names[-1], True)
     collect(0)
 
 
@@ -331,6 +346,7 @@ def main(target, commands=""):
         python(target)
     else:
         raise No("it isn't clear how this project is built. Say the commands")
+    shutil.rmtree(TMP, ignore_errors=True)
     made = sorted(os.listdir(OUT))
     if not made:
         raise No("it built, but there's no finished package")

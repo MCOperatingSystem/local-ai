@@ -190,6 +190,36 @@ class Steps(unittest.TestCase):
         self.go(no, no, no, ask="make a game in java")       # (but not forever)
         self.go(no, ask="how does this java code work?")
 
+    def test_says_so_when_it_will_not_test(self):
+        """A real one was told four times to try its game, and answered four times that it's ready."""
+        write = ("safe_write", {"path": "Game.java", "content": "import javax.swing.*;"})
+        with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), mock.patch.object(vm, "exists", lambda p: True):
+            msgs, _ = self.go(write, ("safe_computer", {"command": "javac Game.java"}), *["It's ready!"] * (1 + coding.NUDGES))
+        self.assertTrue(msgs[-1]["text"].endswith(coding.NOBODY))
+        self.assertEqual(sum(coding.NOBODY in m["text"] for m in msgs), 1)
+
+    def test_makes_a_package(self):
+        a, ran = assistant.Assistant(lambda r: None, auto=True), []
+        a.safe = True
+
+        def run(c, *more):
+            ran.append(c)
+            return 0, "Made: dino-1.0.0-1-x86_64.pkg.tar.zst, dino.jar"
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", run), \
+                mock.patch.object(vm, "exists", lambda p: "gone" not in p), mock.patch.object(assistant.finished, "made", lambda n: {}):
+            text = a.do_make_package({"path": "~/work/dino", "name": "Dino; rm x"})
+            self.assertIn("path /home/ai/work/dino/made/dino-1.0.0-1-x86_64.pkg.tar.zst and a new folder", text)
+            self.assertIn("MCOS_NAME=Dino-rm-x python3 -c", ran[-1])
+            self.assertTrue(a.do_make_package({"path": "gone"})[1])
+            self.assertTrue(a.do_make_package({"path": "/etc"})[1])
+            with mock.patch.object(assistant.finished, "made", lambda n: {"/x.zst": "it crashed"}):
+                self.assertTrue(a.do_make_package({"path": "dino"})[1])
+
+    def test_hints(self):
+        self.assertIn("xvfb-run", coding.hints("java.awt.HeadlessException"))
+        self.assertIn("make_package", coding.hints("==> ERROR: Integrity checks are missing for: source"))
+        self.assertEqual(coding.hints("fine"), "")
+
     def test_lost_fractions(self):
         a = assistant.Assistant(lambda r: None, auto=True)
         a.safe = True

@@ -21,8 +21,8 @@ ABOUT = re.compile(
     re.I | re.S)
 FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go|rb|php|lua|sh|swift|gradle|toml|"
                    r"html|css|sql|gd|glsl)$", re.I)
-BUILDS = ("safe_computer", "build_project", "machine_command", "run_command")
-TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command", "build_project",
+BUILDS = ("safe_computer", "build_project", "machine_command", "run_command", "make_package")
+TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command", "build_project", "make_package",
          "github_clone", "github_pull_request")
 GITHUB = r"git|\bpr\b|pull|issue|merg|review|comment|releas|repo|check|\bci\b|branch|draft|label"
 # An own AI's memory is small, and the description of every tool takes a part of it. These stay out of a
@@ -56,8 +56,7 @@ def fewer(tools, messages):
 
 
 # (left to themselves small AIs pack a folder with tar and call it a package)
-PACK = ("A .deb is made with dpkg-deb from a folder that has a DEBIAN/control." if vm.ARM else
-        "An Arch package (.pkg.tar.zst) is only made with a PKGBUILD and makepkg -f, never with tar.")
+PACK = (f"{'A .deb' if vm.ARM else 'An Arch package (.pkg.tar.zst)'} is made with make_package from the project's folder. Don't write one by hand, and never use tar for it.")
 
 
 def rules(safe):
@@ -242,6 +241,18 @@ LOSSY = ("(Note from MCOS AI: where it says [lossy-conversions], the fraction is
 WINDOW = re.compile(r"\b(javax\.swing|java\.awt|javafx|lwjgl|libgdx|badlogic|pygame|tkinter|PyQt\d|PySide\d|raylib|SDL2?|SFML|arcade|pyglet|macroquad|ebiten|love\.graphics)\b")
 TRIED = re.compile(r"xdotool|pytest|unittest|[a-z]Tests?\b|\bTest\w+|\btest_\w+|\w_test\b|\b(?:make|npm|mvn|gradlew?|cargo|go|dotnet)\s(?:[^\n]*\s)?test\b")
 NO_TRY = re.compile(r"\s*(?:sudo\s+)?(?:javac|cat|ls|rm|mkdir|cp|mv|echo|cd|rg|grep|find|test|sed|head|tail|git|\[)\s")
+
+
+# what a command says -> what helps
+HINTS = ((re.compile(r"HeadlessException|No X11 DISPLAY|cannot open display|could not connect to display|no display name", re.I),
+          "the safe computer has no screen. Start programs with a window with: timeout 10 xvfb-run -a …"),
+         (re.compile(r"ERROR: (?:Integrity checks|A failure occurred in (?:build|package)|install file|.* is not available|Missing)|PKGBUILD (?:does not exist|contains)"),
+          "make_package makes the finished Arch package from the project's folder, without a PKGBUILD."))
+NOBODY = ("**MCOS AI:** nobody has tried out what this program does yet, only that it builds. It may not work right.")
+
+
+def hints(out):
+    return "".join(f"\n(Note from MCOS AI: {text})" for what, text in HINTS if what.search(out))
 
 
 def untried(messages):
@@ -436,8 +447,8 @@ def unfinished(messages):
         return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
                 "tools, and look at what it really prints. Then answer.)")
     if untried(messages[:-1]):
-        return ("(Note from MCOS AI: so far you only know that it builds, not that it does the right thing. Write a small test program now, with "
-                "Test in its name, that works without a window and plays the program step by step, a few hundred steps: what does each key do, does a jump come "
+        return ("(Note from MCOS AI: this isn't done, and don't describe it again. You only know that it builds, not that it does the right thing. "
+                "Answer only with a tool call: safe_write, for a small test program with Test in its name that works without a window and plays the program step by step, a few hundred steps: what does each key do, does a jump come "
                 "down again, does a collision end the game, does a new round start fresh? Let it stop with an error when something is "
-                "wrong. Run it, fix what it finds in the program, and make the finished files again when something changed.)")
+                "wrong. Then run it, fix what it finds in the program, and make the finished files again when something changed.)")
     return None

@@ -19,7 +19,7 @@ MOST = 400_000_000       # bigger ones take too long to look through
 STARTS = {".rpm": b"\xed\xab\xee\xdb", ".exe": b"MZ", ".msi": b"\xd0\xcf\x11\xe0", ".appimage": b"\x7fELF", ".pkg": b"xar!"}
 HOW = {".rpm": "rpmbuild", ".exe": "a compiler for Windows", ".msi": "a Windows installer tool", ".appimage": "appimagetool", ".pkg": "pkgbuild on a Mac"}
 ARCH = re.compile(r"\.pkg\.tar\.\w+$", re.I)
-MAKEPKG = "Don't put it together with tar: write a PKGBUILD and run makepkg -f in its folder"
+MAKEPKG = "Don't put it together with tar: call make_package with the project's folder, it makes a right one"
 
 
 def needs(data):
@@ -81,9 +81,11 @@ def arch(path):
     about = tar("-xOf", path, ".PKGINFO").stdout.decode("utf-8", "replace")
     if gone := [k for k in ("pkgname", "pkgver", "arch") if not re.search(rf"^{k} = \S", about, re.M)]:
         return f"pacman can't install it, its .PKGINFO has no {' and no '.join(gone)}. {MAKEPKG}"
-    wanted = [n for n in names if n.endswith(".jar") or re.match(r"usr/(local/)?bin/[^/]+$", n)]
+    wanted = [n for n in names if re.search(r"\.(jar|java|class|py)$|^usr/games/", n) and not re.match(r"usr/lib/", n) or re.match(r"usr/(local/)?bin/[^/]+$", n)]
     if not wanted:
         return ""
+    if not any(re.match(r"usr/(local/)?bin/[^/]+$", n) for n in names):
+        return f"there's nothing in its /usr/bin, so nobody can start the program. {MAKEPKG}"
     with tempfile.TemporaryDirectory() as d:
         tar("-xf", path, "-C", d, "--", *wanted[:200])
         for n in wanted[:200]:
@@ -162,9 +164,10 @@ def problems(paths):
     return {p: why for p in paths if (why := problem(p))}
 
 
-CRASH = re.compile(r"^(?:Exception in thread .*|Error: (?!.*JavaFX).*|Caused by: .*)(?:\n.*){0,6}", re.M)
+CRASH = re.compile(r"^(?:Exception in thread .*|Traceback \(most recent.*|Error: (?!.*JavaFX).*|Caused by: .*)(?:\n.*){0,6}", re.M)
+GONE = re.compile(r"^.*(?:not found|No such file or directory|Permission denied|cannot execute).*", re.M)      # when it ended by itself
 # nobody types anything here, it gets no file to open, and a library may be missing here: that it ends then is no mistake
-ALONE = re.compile(r"cannot open shared object file|HeadlessException|No X11 DISPLAY|NoSuchElementException|java\.util\.Scanner|length 0\b|Connection ?Exception|UnknownHost|BindException")
+ALONE = re.compile(r"EOFError|KeyboardInterrupt|cannot open shared object file|HeadlessException|No X11 DISPLAY|NoSuchElementException|java\.util\.Scanner|length 0\b|Connection ?Exception|UnknownHost|BindException")
 TIME = 9
 KEYS = """"$@" & P=$!
 if command -v xdotool >/dev/null; then
@@ -175,21 +178,44 @@ fi
 wait $P"""
 
 
+def installed(path):
+    """What goes wrong when an Arch package is installed and its program started. Only for the safe computer."""
+    if not shutil.which("pacman") or not shutil.which("sudo"):
+        return ""
+    got = subprocess.run(["sudo", "-n", "pacman", "-U", "--noconfirm", path], capture_output=True, text=True, errors="replace", timeout=90)
+    if got.returncode:
+        bad = re.findall(r"^(?:error: |warning: cannot resolve ).*", got.stderr, re.M)
+        # (a download that fails says nothing about the package)
+        return "" if re.search(r"failed retrieving|failed to (?:synchronize|retrieve)", got.stderr) or not bad else "pacman can't install it:\n" + "\n".join(bad)[:600] + "\n"
+    name = subprocess.run(["pacman", "-Qpq", path], capture_output=True, text=True).stdout.strip()
+    listed = subprocess.run(["pacman", "-Qlq", name], capture_output=True, text=True).stdout.splitlines()
+    for p in [f for f in listed if re.match(r"/usr/(local/)?bin/[^/]+$", f)][:2]:
+        if not os.access(p, os.X_OK):
+            return f"{p} in it can't be started, it isn't marked as a program (chmod 755)"
+        if why := crash([p]):
+            return f"{p} " + why
+    return ""
+
+
 def start(path):
     """What a Java program says when it's started and crashes. Only for the safe computer: this runs it."""
     with zipfile.ZipFile(path) as z:
         if "META-INF/MANIFEST.MF" not in z.namelist() or b"Main-Class:" not in z.read("META-INF/MANIFEST.MF"):
             return ""
-    if not shutil.which("java"):
-        return ""
+    return crash(["java", "-jar", os.path.abspath(path)]) if shutil.which("java") else ""
+
+
+def crash(command):
+    """What a program says when it's started, gets some keys and crashes."""
     # with a screen of its own it also gets a click and some keys: many mistakes only show then
     screen = ["xvfb-run", "-a", "sh", "-c", KEYS, "sh"] if shutil.which("xvfb-run") else []
     with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryDirectory() as d:
-        p = subprocess.Popen([*screen, "java", "-jar", os.path.abspath(path)], cwd=d, stdin=subprocess.DEVNULL, stdout=out,
+        p = subprocess.Popen([*screen, *command], cwd=d, stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, start_new_session=True)
         ends = time.monotonic() + TIME
         while p.poll() is None and time.monotonic() < ends:
             time.sleep(0.2)
+        ended = p.poll()
         for how in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(p.pid, how)
@@ -199,7 +225,7 @@ def start(path):
         p.wait()
         out.seek(0)
         said = out.read(200_000)
-    m = CRASH.search(said)
+    m = CRASH.search(said) or (GONE.search(said) if ended else None)
     return f"it was started to try it, and it crashed:\n{m[0][:900]}\n" if m and not ALONE.search(said) else ""
 
 
@@ -207,10 +233,16 @@ def main(argv):
     started = argv[:1] == ["--start"]
     paths = argv[started:]
     bad = problems(paths)
-    if jars := [p for p in paths if started and p.endswith(".jar") and p not in bad]:
-        newest = max(jars, key=os.path.getmtime)
-        if why := zipped(newest, start):
-            bad[newest] = why
+    for ending, look in ((ARCH, installed), (re.compile(r"\.jar$"), start)) if started else ():
+        if these := [p for p in paths if ending.search(p) and p not in bad]:
+            newest = max(these, key=os.path.getmtime)
+            try:
+                why = zipped(newest, look)
+            except (OSError, subprocess.SubprocessError):
+                why = ""
+            if why:
+                bad[newest] = why
+            break                       # (the .jar is in the package)
     return bad
 
 

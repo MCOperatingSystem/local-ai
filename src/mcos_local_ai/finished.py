@@ -69,7 +69,7 @@ def broken(files):
 
 
 def made(minutes):
-    """The same for what was made in the safe computer in the last minutes. The newest Java program is also started there."""
+    """The same for what was made in the safe computer in the last minutes. The newest Arch package is installed and started there, or else the newest Java program."""
     return _look(f"--start $(find {vm.WORK} -type f \\( " + " -o ".join(f"-iname '*.{e}'" for e in (
         "exe", "msi", "rpm", "deb", "pkg.tar.*", "appimage", "dmg", "pkg", "apk", "jar")) +
         f" \\) -size +0 -mmin -{minutes} -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/.gradle/*' | head -40)", "IFS=$'\\n'; ")
@@ -79,7 +79,7 @@ def _look(which, before=""):
     with open(paths.bundled("intact.py") or intact.__file__, encoding="utf-8") as f:
         code = f.read()
     try:
-        return json.loads(vm._quick(f"{before}timeout 40 python3 -I -c {shlex.quote(code)} {which}", 45) or "{}")
+        return json.loads(vm._quick(f"{before}timeout 120 python3 -I -c {shlex.quote(code)} {which}", 125) or "{}")
     except (ValueError, OSError):
         return {}
 
