@@ -215,6 +215,13 @@ class Steps(unittest.TestCase):
             with mock.patch.object(assistant.finished, "made", lambda n: {"/x.zst": "it crashed"}):
                 self.assertTrue(a.do_make_package({"path": "dino"})[1])
 
+    def test_writes_its_own_pkgbuild(self):
+        a = assistant.Assistant(lambda req: "once")
+        with mock.patch.object(a, "start_safe", return_value=None), mock.patch.object(a, "bring", return_value=""), \
+                mock.patch.object(a, "put_safe", return_value="Saved"):
+            self.assertIn("make_package", a.do_safe_write({"path": "dino/PKGBUILD", "content": "x"}))
+            self.assertEqual(a.do_safe_write({"path": "dino/Main.java", "content": "x"}), "Saved")
+
     def test_hints(self):
         self.assertIn("xvfb-run", coding.hints("java.awt.HeadlessException"))
         self.assertIn("make_package", coding.hints("==> ERROR: Integrity checks are missing for: source"))

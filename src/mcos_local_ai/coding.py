@@ -248,6 +248,8 @@ HINTS = ((re.compile(r"HeadlessException|No X11 DISPLAY|cannot open display|coul
           "the safe computer has no screen. Start programs with a window with: timeout 10 xvfb-run -a …"),
          (re.compile(r"ERROR: (?:Integrity checks|A failure occurred in (?:build|package)|install file|.* is not available|Missing)|PKGBUILD (?:does not exist|contains)"),
           "make_package makes the finished Arch package from the project's folder, without a PKGBUILD."))
+OWN_PKGBUILD = ("\n(Note from MCOS AI: for a finished package you don't need a PKGBUILD. Build the program, then call make_package with "
+                "the project's folder. Go on with this file only if the person asked for a PKGBUILD.)")
 NOBODY = ("**MCOS AI:** nobody has tried out what this program does yet, only that it builds. It may not work right.")
 
 

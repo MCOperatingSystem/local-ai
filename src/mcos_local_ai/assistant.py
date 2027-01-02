@@ -1282,7 +1282,9 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return no, True
         brought = self.bring(posixpath.join(vm.WORK, str(a["path"]).strip()))
         out = self.put_safe(a["path"], str(a["content"]), "Saved")
-        return out if isinstance(out, tuple) else out + brought
+        if isinstance(out, tuple):
+            return out
+        return out + brought + (coding.OWN_PKGBUILD if posixpath.basename(str(a["path"]).strip()) == "PKGBUILD" else "")
 
     def do_safe_edit(self, a):
         if no := self.start_safe():

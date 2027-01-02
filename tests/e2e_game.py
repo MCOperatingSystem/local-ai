@@ -61,6 +61,10 @@ ok = False
 try:
     ollama.start(print)
     assert ollama.pull(MODEL), "pull failed"
+    # without a graphics card a long file takes longer than the app waits, and nothing arrives until it's all written
+    request = ollama.request
+    ollama.request = lambda path, body=None, timeout=30, method=None: request(
+        path, body, 7200 if path == "/api/chat" else timeout, method)
     a = assistant.Assistant(lambda req: "once", auto=True)
     a.cancelled = lambda: time.monotonic() - began > HOURS * 3600
     try:
