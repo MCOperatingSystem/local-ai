@@ -48,8 +48,9 @@ See [`overseers.py`](src/mcos_local_ai/overseers.py). They can be wrong: what mu
 blocked by code, not by them.
 
 **Your own browsers** are off limits to every AI, also with "Works on its own". The AI has its own
-[MC-Browser](https://github.com/Kinggregv2/MC-Browser), with its own cookies, in a window marked "MCOS AI's browser".
-Every search and every page it reads or uses opens there, so you see all of it: there is no second, hidden way
+[MC-Browser](https://github.com/Kinggregv2/MC-Browser), with its own cookies, marked "MCOS AI's browser".
+It stays off your screen while the AI works; the button "Open browser" under the chat shows it, and closing it only puts it
+away again. Every search and every page it reads or uses opens there, so you can see all of it: there is no second way
 ([`own_browser.py`](src/mcos_local_ai/own_browser.py)). Pages it only reads open without your sign-ins.
 It's copied from the installed MC-Browser, or downloaded the first time (about 100 MB). [`browsers.py`](src/mcos_local_ai/browsers.py) finds Firefox- and
 Chromium-based browsers, and commands run in a sandbox (bubblewrap) without the browsers' programs

@@ -1086,6 +1086,34 @@ class McosStore(Base):
             self.a.run("web_search", {"query": "app store alternatives"})
             search.assert_called_once()
 
+    def test_a_search_reads_the_first_results(self):
+        sites = {"https://one.example/a": "<p>" + "The T-Rex jumps with the space bar. " * 200, "https://one.example/b": "x" * 900,
+                 "https://two.example/": OSError("gone"), "http://192.168.1.1/": "y" * 900,
+                 "https://three.example/": "<p>" + "Cacti come faster every second. " * 20}
+        opened = []
+
+        def get(url, timeout=30, data=None, allow=None):
+            opened.append(url)
+            if isinstance(sites[url], Exception):
+                raise sites[url]
+            return "text/html", sites[url]
+        with mock.patch.object(web, "search", return_value=[("t", u, "s") for u in sites]), mock.patch.object(web, "_get", get), \
+                mock.patch.object(web, "is_private", lambda u: "192." in u):
+            text, bad = self.a.run("web_search", {"query": "dino game jump"})
+            self.assertEqual(sorted(opened), ["https://one.example/a", "https://three.example/", "https://two.example/"])
+            self.assertFalse(bad)
+            self.assertIn("From https://one.example/a:\n", text)
+            self.assertIn("The T-Rex jumps", text)
+            self.assertIn("From https://three.example/:\nCacti", text)
+            self.assertNotIn("From https://two", text)
+            self.assertLess(len(text), 4000)
+            sites.update(dict.fromkeys(sites, OSError("gone")))
+            self.assertIn("open_page before you answer", self.a.run("web_search", {"query": "dino"})[0])
+        from mcos_local_ai import export
+        said = export._step("web_search", {"query": "dino"}, {"text": text, "window": True}, pages := [])
+        self.assertIn("T-Rex", said)
+        self.assertEqual([p[0] for p in pages], ["https://one.example/a", "https://three.example/"])
+
     def test_update(self):
         update = lambda: self.a.run("update_computer", {})  # noqa: E731
         zero = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."

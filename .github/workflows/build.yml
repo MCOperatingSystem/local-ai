@@ -139,8 +139,8 @@ jobs:
           python-version: "3.12"
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libegl1 libxkbcommon0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2t64 libgbm1 libgtk-3-0t64 xvfb imagemagick bubblewrap > /dev/null
-          pip install -q "PyQt6==6.11.*" "PyQt6-WebEngine==6.11.*" cryptography numpy
+          sudo apt-get install -y -qq libegl1 libxkbcommon0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2t64 libgbm1 libgtk-3-0t64 xvfb imagemagick x11-utils bubblewrap > /dev/null
+          pip install -q python-xlib "PyQt6==6.11.*" "PyQt6-WebEngine==6.11.*" cryptography numpy
       - run: xvfb-run -a -s "-screen 0 1400x900x24" python3 tests/e2e_browser.py
       - run: xvfb-run -a -s "-screen 0 1400x900x24" python3 tests/e2e_ui.py
         env:

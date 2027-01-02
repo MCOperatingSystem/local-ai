@@ -583,6 +583,10 @@ class Composer(QFrame):
         self.mates.aboutToShow.connect(self.fill_team)
         self.team.setMenu(self.mates)
         line.addWidget(self.team)
+        self.look = tool("Open browser", self.win.open_browser, "small", "See what the AI does in its browser. Closing that "
+                         "window only puts it away again")
+        self.look.hide()
+        line.addWidget(self.look)
         line.addStretch(1)
         self.model = tool("", None, "small", "Which AI answers")
         self.model.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -1269,7 +1273,7 @@ class Window(QMainWindow):
         self.system = assistant.system_prompt(own_browser.AVAILABLE)
         self.browser = own_browser.Browser() if own_browser.AVAILABLE else None
         if self.browser and mcbrowser.screen():
-            web.through = own_browser.fetch       # the person sees every page an AI reads
+            web.through = own_browser.fetch       # the person can see every page an AI reads
             background(lambda w: mcbrowser.get(fresh=True), failed=lambda e: None)   # so it's there in time
         chats.import_old(self.system)
         self.choice = connections.default_choice()
@@ -1924,6 +1928,9 @@ class Window(QMainWindow):
                                     t.state, ""))
         self.composer.refresh()
 
+    def open_browser(self):
+        background(lambda w: own_browser.show(), failed=lambda e: self.note(f"The AI's browser didn't open: {e}"))
+
     def show_level(self, x):
         self.level.setValue(int(x * 100))
 
@@ -2246,6 +2253,7 @@ class Window(QMainWindow):
             self.live.show_text(guard.shown(self.chat, self.pending))
 
     def tick(self):
+        self.composer.look.setVisible(mcbrowser.is_open())
         if self.worker is not None and self.ask_card is None:
             for step in (self.step, self.thinking, *self.mates.values()):
                 if step is not None:
