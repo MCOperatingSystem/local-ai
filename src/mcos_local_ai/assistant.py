@@ -55,7 +55,7 @@ import urllib.parse
 import uuid
 
 from . import (browsers, builds, coding, compact, config, connections, extras, finished, github_tools, guard, hardware, jobs, knowledge, machines, mcbrowser,
-               office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
+               modrinth, office, ollama, osdep, overseers, own_browser, paths, providers, pull_requests, remote, store, vm, web)
 
 SAME_IN_SAFE = {"list_folder": "safe_computer", "read_file": "safe_read", "write_file": "safe_write", "edit_file": "safe_edit",
                 "run_command": "safe_computer"}
@@ -142,6 +142,19 @@ WIKI_TOOL = _tool(
     "fits best and the names of others. It doesn't have the latest news.", ["query"],
     query=("string", "An article's title or a few English words"),
     page=("integer", "Part of a long article, from 1"))
+MODRINTH_TOOLS = [
+    _tool("modrinth_search", "Find Minecraft mods, modpacks, resource packs, shaders, data packs or plugins on Modrinth. "
+          "Use it instead of web_search for these, and never name one from memory.", ["words"],
+          words=("string", "One or two words that would be in its name or description, not a sentence. Several tries with "
+                 "commas between them, e.g. for popups in the corner: toast, notification, popup"),
+          version=("string", "Minecraft version, e.g. 1.21.11. Leave it out if you don't know it"),
+          loader=("string", "fabric, forge, neoforge or quilt. Leave it out if you don't know it"),
+          kind=("string", "mod (normally), modpack, resourcepack, shader, datapack or plugin")),
+    _tool("modrinth_project", "Read about one project on Modrinth: what it does, the newest file for a Minecraft version "
+          "and loader, and what else it needs.", ["name"], name=("string", "Its name or link from modrinth_search"),
+          version=("string", "Minecraft version"), loader=("string", "fabric, forge, neoforge or quilt"),
+          page=("integer", "Part of a long description, from 1")),
+]
 STORE_TOOLS = [
     _tool("mcos_store_apps", "List the apps in the MCOS Store, the app store on this computer, "
           "and which ones are installed.", []),
@@ -428,7 +441,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def tools(self):
         if self.private:
             return []
-        tools = TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
+        tools = TOOLS + MODRINTH_TOOLS + ([WIKI_TOOL] if knowledge.has_wikipedia() else []) + (STORE_TOOLS if self.store else []) + (BROWSER_TOOLS if self.browser else []) + (SAFE_TOOLS if self.safe else []) + ([BUILD_TOOL] if self.builds else []) + self.github_tools() + (self.team.tools(self.me) if self.team else []) + (machine_tools(self.thousand()) if self.machines else []) + self.more_tools()
         if self.team:
             tools = self.team.only(self.me, tools)
         return coding.fewer(tools, self.messages) if self.coding and not self.company else tools
@@ -907,6 +920,15 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
     def do_country_facts(self, a):
         return knowledge.country_facts(**{k: a[k] for k in (
             "countries", "language", "region", "sort", "smallest", "limit") if a.get(k)})
+
+    def do_modrinth_search(self, a):
+        return modrinth.search(str(a["words"]), a.get("kind"), a.get("version"), a.get("loader"))
+
+    def do_modrinth_project(self, a):
+        got = modrinth.project(str(a["name"]), a.get("version"), a.get("loader"))
+        if got is None:
+            return "Modrinth has nothing with that name. Look for it with modrinth_search.", True
+        return f"{got[0]}\n\n{part(got[1], a)}"
 
     def do_open_page(self, a):
         url = str(a["url"]).strip()
@@ -1673,7 +1695,8 @@ _safe = threading.Lock()
 _built = set()                 # safe computers whose compilers were looked after
 # what these say is no secret of the person's, so an online AI may see it later in the chat
 ONLINE = ("web_search", "open_page", "deep_research", "browser_open")      # what needs the browser
-PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research")
+PUBLIC = ("web_search", "wikipedia", "country_facts", "mcos_store_apps", "deep_research",
+          "modrinth_search", "modrinth_project")
 # what the small AI looks at before an online AI does it
 CHECKED = ("run_command", "write_file", "edit_file", "move_to_trash", "open_on_screen",
            "browser_type", "make_document", "save_skill")

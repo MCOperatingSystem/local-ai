@@ -108,16 +108,36 @@ def listing(search=""):
     return [(c["id"], c["title"], c["updated"]) for c in rows(search)]
 
 
-def as_text(chat):
+class Pictures:
+    """The pictures of a chat in its Markdown. Their data is a wall of letters, so it's all at the
+    end, where nobody has to read past it; inline: right where the picture is."""
+
+    def __init__(self, inline=False):
+        self.inline, self.end = inline, []
+
+    def add(self, f):
+        name = re.sub(r"[\[\]\\\s]+", " ", f["name"]).strip() or "Picture"
+        data = f"data:{f['mime']};base64,{f['data']}"
+        if self.inline:
+            return f"![{name}]({data})"
+        self.end.append(f"[picture-{len(self.end) + 1}]: {data}")
+        return f"![{name}][picture-{len(self.end)}]"
+
+    def rest(self):
+        return "\n" + "\n".join(self.end) + "\n" if self.end else ""
+
+
+def as_text(chat, inline=False):
     """A chat as Markdown, for a file of the person's own."""
+    pictures = Pictures(inline)
     out = [f"# {guard.shown(chat, chat.get('title') or 'Chat')}"]
     for m in chat["messages"]:
         text = guard.shown(chat, guard.mask(chat, m.get("text") or "", False)).strip()
         if m["role"] == "tool" or not (text or m.get("files")):
             continue
-        files = "".join(f"*Attached: {f['name']}*\n\n" for f in m.get("files") or [])
+        files = "".join((pictures.add(f) if f["kind"] == "image" else f"*Attached: {f['name']}*") + "\n\n" for f in m.get("files") or [])
         out.append(f"## {'You' if m['role'] == 'user' else 'MCOS AI'}\n\n{files}{text}")
-    return "\n\n".join(out) + "\n"
+    return "\n\n".join(out) + "\n" + pictures.rest()
 
 
 def title_from(text, files=()):

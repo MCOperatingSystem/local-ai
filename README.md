@@ -36,6 +36,13 @@ this computer answers it, or one on a server in your own [Server Link](https://g
 network when you pick that: never a company, a proxy or an Ollama cloud model, and it has
 no web, files or browser. No setting changes that.
 
+**Minecraft mods**: it looks for mods, modpacks, resource packs, shaders and plugins on
+[Modrinth](https://modrinth.com) itself, for your Minecraft version and loader. Only the search words, the version
+and the loader are sent there.
+
+**Pictures** you paste or add are shown in the chat, and they're in a chat you export or save too. Passwords in pictures
+aren't looked for.
+
 **Passwords and keys** don't reach online AIs. A small AI on this computer, next to fixed rules, looks
 for them in what you write, and the company gets a random stand-in; your chat looks the same. The
 root password is only given to `sudo` itself, after your yes. What it can't catch is listed at the top of

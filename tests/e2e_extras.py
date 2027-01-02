@@ -6,6 +6,7 @@ display (or QT_QPA_PLATFORM=offscreen). Give a folder to keep pictures of each s
 import http.server
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -19,9 +20,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 
 import PyQt6.QtWebEngineWidgets  # noqa: E402,F401
-from PyQt6.QtCore import Qt  # noqa: E402
+from PyQt6.QtCore import QMimeData, Qt  # noqa: E402
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
 from mcos_local_ai import (artifacts, chats, config, connections, extras, memory, ollama, pages, projects,  # noqa: E402
                            research, schedule, skills, ui, voice)
@@ -287,6 +289,39 @@ with mock.patch.multiple(voice, ready=lambda: True, warm=lambda: None, record=re
     shot("hands-free", 0.1)
     until(lambda: not w.talking.state)
 assert spoken == ["You said: And this is hands free"], spoken
+
+# a pasted picture is shown, in the box and in the chat, and the AI gets it
+w.new_chat()
+pasted = QImage(900, 260, QImage.Format.Format_RGB32)
+pasted.fill(QColor("#26352c"))
+paint = QPainter(pasted)
+paint.setPen(QColor("white"))
+paint.setFont(QFont("sans", 40))
+paint.drawText(pasted.rect(), Qt.AlignmentFlag.AlignCenter, "New recipes unlocked!")
+paint.end()
+mime = QMimeData()
+mime.setImageData(pasted)
+w.composer.box.insertFromMimeData(mime)
+shot("picture-box")
+assert not w.composer.chips.itemAt(0).widget().icon().isNull()
+write("is there a mod that disables these kind of popups?")
+until(lambda: w.worker is None)
+assert next(m for m in reversed(asked[-1]["messages"]) if m["role"] == "user").get("images"), "the AI got the picture"
+shown = w.talk.findChildren(ui.Picture)
+assert len(shown) == 1 and shown[0].width() == 480 and shown[0].height() in (138, 139), [x.size() for x in shown]
+shot("picture")
+QTest.mouseClick(shown[0], Qt.MouseButton.LeftButton)
+until(lambda: w.findChildren(QDialog))
+w.findChildren(QDialog)[0].close()
+with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(HOME + "/picture.md", "")):
+    w.export(w.chat["id"])
+    until(lambda: os.path.exists(HOME + "/picture.md"))
+until(lambda: "Your pictures are in it" in w.said)
+assert "![Pasted picture][picture-1]" in open(HOME + "/picture.md").read()
+with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(HOME + "/picture.pdf", "")):
+    w.save_as(w.chat["id"])
+if SHOTS:
+    shutil.copy(HOME + "/picture.pdf", SHOTS)
 
 # Settings
 memory.remember("Their dog is called Rex")

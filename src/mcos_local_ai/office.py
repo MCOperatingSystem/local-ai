@@ -8,11 +8,13 @@ aren't packaged for all three kinds of system.
 * .xlsx from CSV: "## Name" starts a sheet, a cell that starts with = is a formula, and a line like
   "chart: bar | Sales | A1:B6" draws a chart of those cells (first column: names, first row: series)."""
 
+import base64
 import csv
 import datetime
 import io
 import os
 import re
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
@@ -131,7 +133,8 @@ def _zip(path, main, parts, types):
     """parts: {name: xml}; types: {name: content type after "application/vnd.openxml…"}"""
     parts = {"[Content_Types].xml": HEAD + f'<Types xmlns="{PKG}/content-types"><Default Extension="rels" '
              'ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" '
-             'ContentType="application/xml"/>' + "".join(
+             'ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+             '<Default Extension="jpeg" ContentType="image/jpeg"/>' + "".join(
                  f'<Override PartName="/{n}" ContentType="{TYPES}{t}+xml"/>' for n, t in types.items())
              + "</Types>",
              "_rels/.rels": _rels([("rId1", "officeDocument", main, False)]), **parts}
@@ -140,13 +143,50 @@ def _zip(path, main, parts, types):
             z.writestr(name, text)
 
 
+# --- pictures: a paragraph that's only ![name](data:...) ---------------------------------------------------
+
+PICTURE = re.compile(r"!\[([^\]]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/=]+)\)")
+
+
+def _pixels(data):
+    """(width, height) of a PNG or JPEG, or None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    at = 2
+    while data[:2] == b"\xff\xd8" and at + 9 < len(data) and data[at] == 0xff:
+        if 0xc0 <= data[at + 1] <= 0xcf and data[at + 1] not in (0xc4, 0xc8, 0xcc):
+            h, w = struct.unpack(">HH", data[at + 5:at + 9])
+            return w, h
+        at += 2 + struct.unpack(">H", data[at + 2:at + 4])[0]
+    return None
+
+
 # --- Word ----------------------------------------------------------------------------------------------
 
 W = f'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="{OFFICE}"'
 
 
 def docx(path, md):
-    links, body, lists = [], [], [0]
+    links, body, lists, pics = [], [], [0], []
+
+    def picture(name, kind, data):
+        data = base64.b64decode(data)
+        size = _pixels(data)
+        if not size or not all(size):
+            return para(name)
+        # (at 96 pixels an inch, and not wider or higher than the page)
+        by = min(9525, 5731510 / size[0], 7000000 / size[1])
+        ext = " ".join(f'{k}="{max(1, int(n * by))}"' for k, n in zip(("cx", "cy"), size))
+        pics.append((f"media/picture{len(pics) + 1}.{kind}", data))
+        n, a, pic = len(pics), "http://schemas.openxmlformats.org/drawingml/2006/main", \
+            "http://schemas.openxmlformats.org/drawingml/2006/picture"
+        called = f'id="{n}" name="Picture {n}" descr={quoteattr(name)}'
+        return ('<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+                f'<wp:extent {ext}/><wp:docPr {called}/><a:graphic xmlns:a="{a}"><a:graphicData uri="{pic}"><pic:pic xmlns:pic="{pic}">'
+                f'<pic:nvPicPr><pic:cNvPr {called}/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdP{n}"/><a:stretch>'
+                f'<a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext {ext}/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline>'
+                "</w:drawing></w:r></w:p>")
 
     def text(t, bold=False):
         out = ""
@@ -169,6 +209,8 @@ def docx(path, md):
     for kind, v in blocks(md):
         if kind == "h":
             body.append(para(v[1], f'<w:pStyle w:val="Heading{min(v[0], 4)}"/>'))
+        elif kind == "p" and (m := PICTURE.fullmatch(v)):
+            body.append(picture(*m.groups()))
         elif kind == "p":
             body.append(para(v))
         elif kind == "quote":
@@ -240,7 +282,9 @@ def docx(path, md):
         "word/document.xml": doc, "word/styles.xml": styles, "word/numbering.xml": numbers,
         "word/_rels/document.xml.rels": _rels(
             [("rId1", "styles", "styles.xml", False), ("rId2", "numbering", "numbering.xml", False)]
-            + [(f"rIdL{i}", "hyperlink", u, True) for i, u in enumerate(links, 1)])},
+            + [(f"rIdL{i}", "hyperlink", u, True) for i, u in enumerate(links, 1)]
+            + [(f"rIdP{i}", "image", to, False) for i, (to, _) in enumerate(pics, 1)]),
+        **{f"word/{to}": data for to, data in pics}},
         {"word/document.xml": "wordprocessingml.document.main", "word/styles.xml": "wordprocessingml.styles",
          "word/numbering.xml": "wordprocessingml.numbering"})
 
@@ -594,9 +638,14 @@ def pptx(path, md):
 
 # --- PDF -----------------------------------------------------------------------------------------------------
 
+def _next(it):
+    it += 1
+    return it
+
+
 def pdf(path, md):
-    from PyQt6.QtCore import QMarginsF, QSizeF
-    from PyQt6.QtGui import QFont, QGuiApplication, QPageSize, QPdfWriter, QTextDocument
+    from PyQt6.QtCore import QMarginsF, QSizeF, Qt, QUrl
+    from PyQt6.QtGui import QFont, QGuiApplication, QImage, QPageSize, QPdfWriter, QPixmap, QTextCursor, QTextDocument
     if QGuiApplication.instance() is None:
         raise ValueError("a PDF can only be made while the window is open; make a .docx instead")
     out = QPdfWriter(path)
@@ -608,6 +657,26 @@ def pdf(path, md):
     doc.setMarkdown(md, QTextDocument.MarkdownFeature(
         QTextDocument.MarkdownFeature.MarkdownDialectGitHub.value | QTextDocument.MarkdownFeature.MarkdownNoHTML.value))
     size = out.pageLayout().paintRectPixels(96).size()
+    most, b, big = QSizeF(size) * 0.9, doc.begin(), []
+    while b.isValid():                # pictures that are bigger than the page
+        it = b.begin()
+        while not it.atEnd():
+            part, it = it.fragment(), _next(it)
+            f = part.charFormat()
+            if f.isImageFormat():
+                f = f.toImageFormat()
+                img = doc.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(f.name()))
+                if isinstance(img, (QImage, QPixmap)) and (img.width() > most.width() or img.height() > most.height()):
+                    want = QSizeF(img.size()).scaled(most, Qt.AspectRatioMode.KeepAspectRatio)
+                    f.setWidth(want.width())
+                    f.setHeight(want.height())
+                    big.append((part.position(), part.length(), f))
+        b = b.next()
+    for at, n, f in big:
+        cur = QTextCursor(doc)
+        cur.setPosition(at)
+        cur.setPosition(at + n, QTextCursor.MoveMode.KeepAnchor)
+        cur.setCharFormat(f)
     doc.setPageSize(QSizeF(size))
     doc.print(out)
 
