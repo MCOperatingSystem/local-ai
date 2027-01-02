@@ -7,6 +7,7 @@ The file leaves this computer, so:
 * a private chat is only exported when the person asks for it in that chat. The file isn't encrypted;
 * passwords and keys are taken out: the ones guard.py knows from this chat, the usual forms, and what
   the small AI on this computer finds in the person's messages. Like there, it can miss some;
+* pictures the person attached are in it as they are: nobody looks for passwords in them;
 * what came out of files that hold passwords or keys isn't in it.
 
 Everything else the AI saw is, also files it read and pages the person is signed in to."""
@@ -17,7 +18,7 @@ import json
 import re
 import time
 
-from . import guard, paths, providers, web
+from . import chats, guard, paths, providers, web
 
 FAILED = " (didn't work)"
 PATIENCE = 180                # seconds the small AI may look for passwords
@@ -53,7 +54,8 @@ def make(chat, status=lambda text: None):
     checked = find_secrets(chat, status)
     hide = lambda t: clean(chat, t)          # noqa: E731
     title = hide(chat.get("title") or "Chat")
-    return title, hide(write(chat, title)), checked
+    pictures = chats.Pictures()
+    return title, hide(write(chat, title, pictures)) + pictures.rest(), checked
 
 
 def clean(chat, text):
@@ -102,7 +104,8 @@ def _all(x):
 
 # --- writing it ---------------------------------------------------------------------------------------------
 
-def write(chat, title):
+def write(chat, title, pictures=None):
+    pictures = pictures or chats.Pictures()
     pages, body = [], []
     rows = list(chat.get("log") or [])
 
@@ -112,7 +115,7 @@ def write(chat, title):
     for i, m in enumerate(chat["messages"]):
         extras(i)
         if m["role"] == "user":
-            files = "".join(f"*Attached: {f['name']}*\n\n" + (block(f["data"]) + "\n\n" if f["kind"] == "text" else "")
+            files = "".join(pictures.add(f) + "\n\n" if f["kind"] == "image" else f"*Attached: {f['name']}*\n\n" + (block(f["data"]) + "\n\n" if f["kind"] == "text" else "")
                             for f in m.get("files") or [])
             body.append(f"## You\n\n{files}{m['text']}")
         elif m["role"] == "assistant":

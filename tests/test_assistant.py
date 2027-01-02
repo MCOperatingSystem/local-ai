@@ -2148,6 +2148,26 @@ class Machines(Base):
         self.assertEqual(code, machines.NOT_THERE)
         self.assertIn("Zork", text)
 
+    def test_an_ai_that_cant_see_says_so(self):
+        pic = {"name": "Pasted picture", "kind": "image", "mime": "image/png", "data": "UE5H"}
+        asked = {"role": "user", "text": "what's this?", "files": [pic]}
+        told = {"role": "tool", "id": "1", "name": "machine_look", "text": "a", "image": "UElD"}
+        for caps, sees in ((["completion", "vision"], True), (["completion", "tools"], False), (None, True)):
+            ollama._sees.clear()
+            with mock.patch.object(ollama, "call", return_value={"capabilities": caps}):
+                if sees:
+                    self.assertEqual(providers.seen_by("m", [asked]), [asked])
+                    continue
+                with self.assertRaises(providers.ProviderError) as e:
+                    providers.seen_by("m", [asked])
+                self.assertIn("can't look at pictures", str(e.exception))
+                # an older one doesn't block the rest of the chat
+                later = providers.seen_by("m", [asked, told, {"role": "user", "text": "thanks", "files": []}])
+                self.assertNotIn("UE", json.dumps(later))
+                self.assertIn(providers.UNSEEN, later[0]["text"])
+        self.assertEqual(asked["files"], [pic])
+        ollama._sees.clear()
+
     def test_pictures_reach_every_kind_of_ai(self):
         call = {"id": "c1", "name": "machine_look", "args": {}}
         msgs = [*ASK, {"role": "assistant", "text": "", "calls": [call, {**call, "id": "c2"}]},

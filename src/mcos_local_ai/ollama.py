@@ -416,6 +416,23 @@ PASSING_ERRORS = ("eof", "connection reset", "connection refused",
                   "timeout", "timed out", "max retries exceeded", "status code 5")
 
 
+_sees = {}                    # (runner's address, model): whether it can look at pictures
+
+
+def sees(model):
+    """Whether this AI can look at pictures. Yes when the runner doesn't say."""
+    at = (api(), model)
+    if at not in _sees:
+        try:
+            can = call("/api/show", {"model": model}).get("capabilities")
+        except (OllamaError, OSError, AttributeError):
+            return True
+        if not can:
+            return True
+        _sees[at] = "vision" in can
+    return _sees[at]
+
+
 def pull(name, progress=lambda done, total, status: None, cancelled=lambda: False, tries=5):
     """Downloads a model through Ollama (it resumes when started again)."""
     for attempt in range(1, tries + 1):

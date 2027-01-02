@@ -29,6 +29,7 @@ GITHUB = r"git|\bpr\b|pull|issue|merg|review|comment|releas|repo|check|\bci\b|br
 # chat about code, unless the newest message sounds like one of them.
 ASIDE = {"country_facts": r"countr|capital|population", "wikipedia": r"wiki|who (is|was)|history",
          "mcos_store_apps": r"store|install", "mcos_store_install": r"store|install",
+         "modrinth_search": r"modrinth|minecraft|\bmods?\b|modpack", "modrinth_project": r"modrinth|minecraft|\bmods?\b|modpack",
          "update_computer": r"updat|upgrad", "make_document": r"docx?\b|word|pdf|excel|xlsx|slides|pptx|document",
          "deep_research": r"research", "schedule_task": r"schedul|every|remind|daily|weekly|tomorrow|later",
          "scheduled_tasks": r"schedul|remind|tasks?\b", "save_skill": r"skill|always|from now on",

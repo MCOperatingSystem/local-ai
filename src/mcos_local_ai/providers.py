@@ -722,7 +722,31 @@ def warm(model, system, messages, tools, ctx):
     ollama.call("/api/chat", body, timeout=300)
 
 
+CANT_SEE = "This AI can't look at pictures. Pick another one below."
+UNSEEN = "(There was a picture here that you can't see.)"
+
+
+def seen_by(model, messages):
+    """The chat without its pictures when an own AI can't look at any. ProviderError when the newest
+    question has one: it would only guess what's in it."""
+    if not any(_images(m) or m.get("image") for m in messages) or ollama.sees(model):
+        return messages
+    asked = [m for m in messages if m["role"] == "user"]
+    if asked and _images(asked[-1]):
+        raise ProviderError(CANT_SEE)
+    out = []
+    for m in messages:
+        if _images(m) or m.get("image"):
+            m = {k: v for k, v in m.items() if k != "image"}
+            m["text"] = f"{m['text']}\n{UNSEEN}".strip()
+            if m.get("files"):
+                m["files"] = [f for f in m["files"] if f["kind"] != "image"]
+        out.append(m)
+    return out
+
+
 def _ollama(conn, model, system, messages, tools, event, cancelled, key, ctx):
+    messages = seen_by(model, messages)
     body = _ollama_body(model, system, messages, tools, ctx)
     try:
         msg, lost = _ollama_answer(body, messages, event, cancelled)
@@ -770,7 +794,7 @@ def _ollama_answer(body, messages, event, cancelled):
                                     "can't be done without seeing, tell the person to pick an AI that sees pictures.)")
             return _ollama_answer(body, messages, event, cancelled)
         elif "image" in why.lower() or "vision" in why.lower():
-            raise ProviderError("This AI can't look at pictures. Pick another one below.",
+            raise ProviderError(CANT_SEE,
                                 detail=why) from e
         else:
             raise ollama.OllamaError(why) from e
