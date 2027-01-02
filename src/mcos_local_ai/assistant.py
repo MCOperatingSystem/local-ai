@@ -535,6 +535,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                     continue
                 more = not self.company and ctx and nudges < coding.NUDGES and (
                     coding.unreadable(messages) if broken else
+                    (self.coding and self.safe and nudges < 2 and coding.gave_up(messages)) or
                     (self.coding or coding.in_machine(messages)) and coding.unfinished(messages))
                 if not more:
                     return

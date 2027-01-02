@@ -389,6 +389,22 @@ def written(said, messages):
     return None
 
 
+MAKE = re.compile(r"\b(make|create|write|build|develop)\b", re.I)
+CANT = re.compile(r"\b(?:I|we) (?:can(?:no|')?t|can’t|am (?:not able|unable)|'?m (?:not able|unable)|won't be able)\b|\b(?:not possible|impossible) (?:for me )?to\b", re.I)
+
+
+def gave_up(messages):
+    """What to tell an own AI that says it can't make a program and never tried. (A small one wrote a page about why a
+    game can't be made, with everything there that it takes.)"""
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    if any(m.get("calls") for m in messages[at:]) or not MAKE.search(messages[at].get("text") or "") or \
+            not CANT.search(messages[-1].get("text") or ""):
+        return None
+    return ("(Note from MCOS AI: you didn't try. You can do this: you have a safe computer with compilers and the internet, where you may "
+            "install anything. Begin with a simple version of what the person asked for: write the first file with safe_write now, then compile and run it. "
+            "Don't ask them for something else instead.)")
+
+
 def unfinished(messages):
     """What to tell an own AI that ended its answer too early, or None. Small ones say what they'd do next
     instead of doing it, or give up at the first failed build."""

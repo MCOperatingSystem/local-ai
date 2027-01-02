@@ -106,8 +106,8 @@ class Steps(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def go(self, *answers, run=lambda c, *more: (0, "fine")):
-        msgs, saw, answers, self.before = [said("compile it")], [], list(answers), []
+    def go(self, *answers, run=lambda c, *more: (0, "fine"), ask="compile it"):
+        msgs, saw, answers, self.before = [said(ask)], [], list(answers), []
 
         def stream(conn, model, system, messages, tools, event, cancelled, ctx):
             saw.append(messages[-1]["text"])
@@ -181,6 +181,14 @@ class Steps(unittest.TestCase):
             chat = [said("a game"), {"role": "assistant", "text": "", "calls": [{"id": "1", "name": write[0], "args": write[1]}, {"id": "2", "name": "safe_computer", "args": {"command": command}}]},
                     {"role": "tool", "id": "1", "text": ""}, {"role": "tool", "id": "2", "text": ""}]
             self.assertEqual(coding.untried(chat), not tried, command)
+
+    def test_gives_up_without_trying(self):
+        """Asked for the game, a small AI explained why it can't be made, and asked whether a clicker would do."""
+        no = "I can't create a full game like that.\n\nWould you like a simple clicker instead?"
+        msgs, saw = self.go(no, ("safe_computer", {"command": "make"}), "It's made.", ask="make a game in java")
+        self.assertIn("you didn't try", saw[1])
+        self.go(no, no, no, ask="make a game in java")       # (but not forever)
+        self.go(no, ask="how does this java code work?")
 
     def test_lost_fractions(self):
         a = assistant.Assistant(lambda r: None, auto=True)
