@@ -167,7 +167,7 @@ def problems(paths):
 CRASH = re.compile(r"^(?:Exception in thread .*|Traceback \(most recent.*|Error: (?!.*JavaFX).*|Caused by: .*)(?:\n.*){0,6}", re.M)
 GONE = re.compile(r"^.*(?:not found|No such file or directory|Permission denied|cannot execute).*", re.M)      # when it ended by itself
 # nobody types anything here, it gets no file to open, and a library may be missing here: that it ends then is no mistake
-ALONE = re.compile(r"EOFError|KeyboardInterrupt|cannot open shared object file|HeadlessException|No X11 DISPLAY|NoSuchElementException|java\.util\.Scanner|length 0\b|Connection ?Exception|UnknownHost|BindException")
+ALONE = re.compile(r"EOFError|KeyboardInterrupt|cannot open shared object file|HeadlessException|Fontconfig head is null|No X11 DISPLAY|Can't connect to X11|NoSuchElementException|java\.util\.Scanner|length 0\b|Connection ?Exception|UnknownHost|BindException")
 TIME = 9
 KEYS = """"$@" & P=$!
 if command -v xdotool >/dev/null; then
@@ -229,6 +229,27 @@ def crash(command):
     return f"it was started to try it, and it crashed:\n{m[0][:900]}\n" if m and not ALONE.search(said) else ""
 
 
+CRASHED = "~/.mcos-crashed.json"
+
+
+def crashed(change=None):
+    """{file: [when it was made, why it crashed]} of what was started in this computer, so that it's still known later."""
+    path = os.path.expanduser(CRASHED)
+    try:
+        with open(path, encoding="utf-8") as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    if change:
+        known = {p: k for p, k in {**known, **change}.items() if k[1] and os.path.exists(p)}
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(known, f)
+        except OSError:
+            pass
+    return known
+
+
 def main(argv):
     started = argv[:1] == ["--start"]
     paths = argv[started:]
@@ -240,9 +261,13 @@ def main(argv):
                 why = zipped(newest, look)
             except (OSError, subprocess.SubprocessError):
                 why = ""
+            crashed({newest: [os.stat(newest).st_mtime_ns, why]})
             if why:
                 bad[newest] = why
             break                       # (the .jar is in the package)
+    for p, (when, why) in () if started else crashed().items():
+        if p in paths and p not in bad and os.path.exists(p) and os.stat(p).st_mtime_ns == when:
+            bad[p] = why
     return bad
 
 

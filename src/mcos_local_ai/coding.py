@@ -20,7 +20,7 @@ ABOUT = re.compile(
     r"\b(app|game|program|software|mod|plugin|website|web ?page|bot|script|server|library|extension|emulator)s?\b",
     re.I | re.S)
 FILES = re.compile(r"\.(py|js|mjs|ts|tsx|jsx|java|kt|kts|c|h|cc|cpp|hpp|cs|rs|go|rb|php|lua|sh|swift|gradle|toml|"
-                   r"html|css|sql|gd|glsl)$", re.I)
+                   r"html|css|sql|gd|glsl)$|(?:^|/)(?:(?:GNU)?Makefile|CMakeLists\.txt|meson\.build|PKGBUILD)$", re.I)
 BUILDS = ("safe_computer", "build_project", "machine_command", "run_command", "make_package")
 TOOLS = ("safe_computer", "safe_computer_put", "safe_read", "safe_write", "safe_edit", "machine_command", "build_project", "make_package",
          "github_clone", "github_pull_request")

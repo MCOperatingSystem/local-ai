@@ -65,7 +65,7 @@ def version():
     return "1.0.0"
 
 
-WINDOW = ("libxtst", "libxi", "libxrender", "alsa-lib", "freetype2", "harfbuzz", "fontconfig")      # what Java needs on Arch to open one
+WINDOW = ("libxtst", "libxi", "libxrender", "alsa-lib", "freetype2", "harfbuzz", "fontconfig", "ttf-font")      # what Java needs on Arch to open one
 
 
 # --- a program that's a folder with something to start in it ------------------------------------------------

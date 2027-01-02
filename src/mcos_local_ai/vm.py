@@ -37,7 +37,7 @@ if ARM:
     INSTALL = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y"
     GITHUB_CLI = "gh"
     BUILD_TOOLS = ("build-essential git cmake ninja-build gdb python3-pip python3-venv nodejs npm ripgrep "
-                   "zip unzip wget xvfb libxtst6 libxi6 libxrender1 xdotool")
+                   "zip unzip wget xvfb libxtst6 libxi6 libxrender1 xdotool fontconfig fonts-dejavu-core")
 else:
     IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
     SUMS = IMAGE + ".SHA256"
@@ -47,7 +47,7 @@ else:
     REFRESH = "sudo pacman -Syu --noconfirm"
     INSTALL = "sudo pacman -S --noconfirm --needed"
     GITHUB_CLI = "github-cli"
-    BUILD_TOOLS = "base-devel git cmake ninja gdb python python-pip nodejs npm ripgrep zip unzip wget xorg-server-xvfb libxtst libxi libxrender xdotool"
+    BUILD_TOOLS = "base-devel git cmake ninja gdb python python-pip nodejs npm ripgrep zip unzip wget xorg-server-xvfb libxtst libxi libxrender xdotool fontconfig ttf-dejavu"
 # The start-up program (UEFI) an ARM virtual machine needs: Fedora and Arch, then Debian
 ARM_FIRMWARE = ("/usr/share/edk2/aarch64/QEMU_EFI.fd", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")
 DISK_SIZE = "30G"
@@ -502,12 +502,12 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {BUILD_TOOLS}
 pgrep -x pacman >/dev/null || sudo rm -f /var/lib/pacman/db.lck
 sudo pacman -Sy --noconfirm --needed archlinux-keyring
 sudo pacman -Su --noconfirm --needed --ignore linux {BUILD_TOOLS}
-""") + "sudo touch /var/lib/mcos-tools-2")
+""") + "sudo touch /var/lib/mcos-tools-3")
 
 
 def prepare(cancelled=lambda: False, tell=lambda text: None):
     """Installs what programs are built with, once. None when it's all there, else why not."""
-    if _quick("test -e /var/lib/mcos-tools-2 && echo yes") == "yes\n":
+    if _quick("test -e /var/lib/mcos-tools-3 && echo yes") == "yes\n":
         return None
     code, out = run(PREPARE, jobs.LIMIT, jobs.QUIET, cancelled, tell)
     return None if code == 0 else out[-600:].strip() or "no answer"

@@ -65,7 +65,11 @@ def there(copied=()):
 def broken(files):
     """{file: why} of those that can't be opened or started, in the safe computer or on this one."""
     there = [f for f in files if f.startswith(vm.WORK + "/")]
-    return {**intact.problems([f for f in files if f not in there]), **(_look(" ".join(shlex.quote(f) for f in there[-40:])) if there else {})}
+    bad = _look(" ".join(shlex.quote(f) for f in there[-40:])) if there else {}
+    here = [f for f in files if f not in there]
+    # what crashed in the safe computer does so as a copy too
+    copies = {os.path.basename(f): why for f, why in bad.items()}
+    return {**{f: copies[os.path.basename(f)] for f in here if os.path.basename(f) in copies}, **intact.problems(here), **bad}
 
 
 def made(minutes):

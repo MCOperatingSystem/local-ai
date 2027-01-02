@@ -31,6 +31,9 @@ class Intact(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.d = d.name
+        crashed = mock.patch.object(intact, "CRASHED", os.path.join(self.d, "crashed.json"))
+        crashed.start()
+        self.addCleanup(crashed.stop)
 
     def put(self, name, text):
         p = os.path.join(self.d, name)
@@ -82,7 +85,14 @@ class Intact(unittest.TestCase):
         good = self.jar("")
         self.assertEqual(intact.main(["--start", good]), {})
         self.assertIn("crashed:\nException in thread", intact.main(["--start", self.jar("Object o = null; o.hashCode();")])[good])
-        self.assertEqual(intact.main([good]), {}, "it's only started when asked to")
+        self.assertIn("crashed", intact.main([good])[good], "it's still known later, without starting it again")
+        with mock.patch.object(vm, "WORK", self.d), mock.patch.object(finished, "_look", lambda which: intact.main([good])):
+            self.assertEqual(list(finished.broken([good, "/home/me/Desktop/game.jar", "/home/me/Desktop/other.jar"])), ["/home/me/Desktop/game.jar", good])
+        older = shutil.copy2(good, os.path.join(self.d, "older.jar"))
+        self.assertIn("crashed", intact.main(["--start", older])[older])
+        self.assertEqual(intact.main(["--start", older, self.jar("")]), {}, "only the one that was started now")
+        self.assertEqual(list(intact.main([older, good])), [older])
+        self.assertEqual(intact.main([self.jar("Object o = null; o.hashCode();")]), {}, "it's only started when asked to")
         if shutil.which("xvfb-run") and shutil.which("xdotool"):
             # one that only crashes when a key is pressed
             self.assertIn("IllegalStateException", str(intact.main(["--start", self.jar("""JFrame f = new JFrame(); f.setSize(1200, 700);

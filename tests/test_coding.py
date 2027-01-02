@@ -133,6 +133,14 @@ class Steps(unittest.TestCase):
         self.assertFalse(any("Note from MCOS AI" in m["text"] for m in msgs))     # not in the chat
         self.assertEqual(msgs[-1]["text"], "It builds now.")
 
+    def test_changed_makefile_is_run_too(self):
+        """A small AI changed only the Makefile and said that the test passes. It never ran it."""
+        with mock.patch.object(vm, "read_file", lambda *a: "cc a.c"), mock.patch.object(vm, "write_file", lambda *a: (0, "")), \
+                mock.patch.object(vm, "mistakes", lambda p: ""), mock.patch.object(assistant.Assistant, "bring", lambda *a: ""):
+            _, saw = self.go(("safe_edit", {"path": "/home/ai/work/calc/Makefile", "old": "cc", "new": "cc -Wall"}), "I built it and it passes.",
+                             ("safe_computer", {"command": "make"}), "It builds now.")
+        self.assertIn("after you last ran it", saw[2])
+
     def test_two_things_in_turns_are_getting_nowhere_too(self):
         with self.assertRaisesRegex(assistant.providers.ProviderError, "without getting any further"):
             self.go(*[("safe_computer", {"command": c}) for _ in range(9) for c in ("one", "two")])
