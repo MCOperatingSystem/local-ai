@@ -113,8 +113,8 @@ TOOLS = [
     _tool("find_files", "Find files by name in a folder and the folders inside it.",
           ["folder", "name"], folder=("string", "Where to look, e.g. ~"),
           name=("string", "Part of the name, or a pattern like *.pdf")),
-    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint, a "
-          "picture or a .zip (shows what's in it; files in it have paths like ~/a.zip/folder/b.txt).", ["path"],
+    _tool("read_file", "Read a file on the person's computer: text, PDF, Word, Excel, PowerPoint, .zip or a "
+          "picture.", ["path"],
           path=("string", "File"), page=("integer", "Part of a long file, from 1")),
     _tool("write_file", "Create a file, or replace a whole file.", ["path", "content"],
           path=("string", "File"), content=("string", "Everything the file should hold")),
