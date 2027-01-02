@@ -165,6 +165,29 @@ class Steps(unittest.TestCase):
             self.assertIn("ran cd /home/ai/work/calc && make", a.run("run_command", {
                 "command": "cd /home/ai/work/calc && make", "why": "x"})[0])
 
+    def test_a_game_nobody_played(self):
+        """The coder's game compiled, and its first jump never ended."""
+        write = ("safe_write", {"path": "src/Game.java", "content": "import javax.swing.*;\npublic class Game {}"})
+        build = ("safe_computer", {"command": "cd src && javac Game.java && ls -l Game.class"})
+        test = ("safe_computer", {"command": "javac GameTest.java && java GameTest"})
+        with mock.patch.object(vm, "write_file", lambda *a: (0, "")), mock.patch.object(vm, "mistakes", lambda p: ""), mock.patch.object(vm, "exists", lambda p: True):
+            _, saw = self.go(write, build, "It's ready.", ("safe_computer", {"command": "javac GameTest.java"}), "It's ready.", test, "It's ready.")
+            self.assertIn("only know that it builds", saw[3])
+            self.assertIn("only know that it builds", saw[5], "compiling a test isn't running it")
+            self.go(write, test, "It's ready.")
+            self.go(("safe_write", {**write[1], "content": "class Game {}"}), build, "It's ready.")      # (no window)
+        for command, tried in (("python3 test_game.py", True), ("./gradlew test", True), ("test -f latest.jar", False), ("ls GameTest.java", False),
+                               ("cd testing-repo && java Game", False), ("python3 -m pytest", True)):
+            chat = [said("a game"), {"role": "assistant", "text": "", "calls": [{"id": "1", "name": write[0], "args": write[1]}, {"id": "2", "name": "safe_computer", "args": {"command": command}}]},
+                    {"role": "tool", "id": "1", "text": ""}, {"role": "tool", "id": "2", "text": ""}]
+            self.assertEqual(coding.untried(chat), not tried, command)
+
+    def test_lost_fractions(self):
+        a = assistant.Assistant(lambda r: None, auto=True)
+        a.safe = True
+        with mock.patch.object(a, "start_safe", lambda: None), mock.patch.object(vm, "run", lambda c, *m: (0, "A.java:2: warning: [lossy-conversions] x")):
+            self.assertIn("Make the variable a double", a.do_safe_computer({"command": "make"})[0])
+
     def test_code_in_a_message(self):
         """A small AI wrote the right code and "Let me run it" four times, and never called a tool."""
         chat = [said("Fix calc"), {"role": "assistant", "text": "", "calls": [{"id": "1", "name": "safe_read", "args": {"path": "calc/calc.c"}}]},

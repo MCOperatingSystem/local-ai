@@ -1201,6 +1201,8 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
         if code and self.at_work and self.at_work not in command:
             note += (f"\n(This ran in {vm.WORK}, but the project is in {vm.WORK}/{self.at_work}. If it was for the project, start "
                      f"the command with: cd {vm.WORK}/{self.at_work} && )")
+        if "[lossy-conversions]" in out:
+            note += "\n" + coding.LOSSY
         # a package that nobody can open is found now, while the AI still knows how it made it
         bad = finished.made(int((time.monotonic() - began) / 60) + 1) if not code and finished.FILE.search(command + out) else {}
         if bad:

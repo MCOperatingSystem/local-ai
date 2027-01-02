@@ -37,7 +37,7 @@ if ARM:
     INSTALL = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y"
     GITHUB_CLI = "gh"
     BUILD_TOOLS = ("build-essential git cmake ninja-build gdb python3-pip python3-venv nodejs npm ripgrep "
-                   "zip unzip wget xvfb libxtst6 libxi6 libxrender1")
+                   "zip unzip wget xvfb libxtst6 libxi6 libxrender1 xdotool")
 else:
     IMAGE = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
     SUMS = IMAGE + ".SHA256"
@@ -47,7 +47,7 @@ else:
     REFRESH = "sudo pacman -Syu --noconfirm"
     INSTALL = "sudo pacman -S --noconfirm --needed"
     GITHUB_CLI = "github-cli"
-    BUILD_TOOLS = "base-devel git cmake ninja gdb python python-pip nodejs npm ripgrep zip unzip wget xorg-server-xvfb libxtst libxi libxrender"
+    BUILD_TOOLS = "base-devel git cmake ninja gdb python python-pip nodejs npm ripgrep zip unzip wget xorg-server-xvfb libxtst libxi libxrender xdotool"
 # The start-up program (UEFI) an ARM virtual machine needs: Fedora and Arch, then Debian
 ARM_FIRMWARE = ("/usr/share/edk2/aarch64/QEMU_EFI.fd", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")
 DISK_SIZE = "30G"
@@ -407,7 +407,7 @@ def wait_ready(timeout, progress=lambda s: None):
 # leaves running in the background (a server to try out) doesn't keep us waiting.
 JOB = """. /etc/profile >/dev/null 2>&1
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" PIP_BREAK_SYSTEM_PACKAGES=1 DEBIAN_FRONTEND=noninteractive
-cd {work} 2>/dev/null
+{java}cd {work} 2>/dev/null
 L=$(mktemp -p /var/tmp) || exit 1
 setsid bash -c {command} </dev/null >"$L" 2>&1 &
 P=$!
@@ -418,6 +418,13 @@ wait $P; C=$?
 wait $T
 rm -f "$L"
 exit $C"""
+
+
+# javac says nothing when "speed += 0.6" loses its fraction in an int: a game's jump never ended that way. Only
+# newer ones know the option, and older ones fail with it.
+LOSSY = """J=$(readlink -f "$(command -v javac)") && grep -qE '^JAVA_VERSION="(2[1-9]|[3-9][0-9])' "${J%/bin/javac}/release" 2>/dev/null &&
+  export JDK_JAVAC_OPTIONS=-Xlint:lossy-conversions
+"""
 
 
 def _quick(script, most=15):
@@ -457,7 +464,7 @@ def run(command, timeout=300, quiet=None, cancelled=lambda: False, tell=lambda t
     """Runs a shell command in the AI's computer (in its work folder). Returns (code, output).
     tell(text) gets the output while it runs. quiet: seconds without any sign of life after which
     it's ended. stopped(reason): it was ended, see jobs.follow."""
-    script = JOB.format(work=WORK, command=_q(command))
+    script = JOB.format(work=WORK, command=_q(command), java=LOSSY if re.search(r"(?<![\w/])javac\b", command) and "jvm" not in command else "")
     if not osdep.LINUX:
         vm_network.ensure(ssh_cmd)
     quiet = quiet or timeout + 1

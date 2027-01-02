@@ -1,0 +1,44 @@
+# Two real AIs are asked for the dinosaur game as an Arch program, the request that once ended in a corrupted file.
+# Takes hours without a graphics card, so it only runs when what coders are told or checked for changes, or by hand.
+# Their chats, files and pictures of the game are in the run's artifacts.
+name: A real AI makes a game
+
+on:
+  pull_request:
+    paths: ["src/mcos_local_ai/coding.py", "src/mcos_local_ai/intact.py", "src/mcos_local_ai/finished.py", "tests/e2e_game.py", ".github/workflows/game.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  game:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: qwen3.5-9b, model: "hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M"}
+          - {name: qwen3-4b, model: "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"}
+    name: game (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools and KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils xorriso passt openssh-client bubblewrap
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          pip install -q numpy
+      - run: python3 -u tests/e2e_game.py "${{ matrix.model }}" results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-${{ matrix.name }}
+          path: results

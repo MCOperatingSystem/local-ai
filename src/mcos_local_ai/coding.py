@@ -78,6 +78,8 @@ If the same fix failed twice, do something different: read more of the code, or 
 - Don't guess how a library works: look at its files or its documentation on the web.
 - It's done when it builds without errors and you ran it or its tests and saw the right result. Never say that \
 something works when you didn't see it work.
+- In a game or a program with a window, put the rules (moving, jumping, hitting, points) in a class without a window, \
+with one function for one step. Test them with a small program that plays a few hundred steps.
 - Don't stop to ask what you can find out or decide yourself."""
 
 
@@ -232,6 +234,31 @@ def in_machine(messages):
 def in_safe(messages):
     """Whether the AI works in its safe computer."""
     return any(c["name"].startswith("safe_") for m in messages for c in m.get("calls") or [])
+
+
+LOSSY = ("(Note from MCOS AI: where it says [lossy-conversions], the fraction is cut off every time, because the variable is an int or a long. "
+         "In a game that makes things stop or never come down, like a speed that gets += 0.6 and stays 0. Make the variable a double.)")
+# a program somebody looks at and plays or works with
+WINDOW = re.compile(r"\b(javax\.swing|java\.awt|javafx|lwjgl|libgdx|badlogic|pygame|tkinter|PyQt\d|PySide\d|raylib|SDL2?|SFML|arcade|pyglet|macroquad|ebiten|love\.graphics)\b")
+TRIED = re.compile(r"xdotool|pytest|unittest|[a-z]Tests?\b|\bTest\w+|\btest_\w+|\w_test\b|\b(?:make|npm|mvn|gradlew?|cargo|go|dotnet)\s(?:[^\n]*\s)?test\b")
+NO_TRY = re.compile(r"\s*(?:sudo\s+)?(?:javac|cat|ls|rm|mkdir|cp|mv|echo|cd|rg|grep|find|test|sed|head|tail|git|\[)\s")
+
+
+def untried(messages):
+    """Whether it made a program with a window in this answer and never tried what the program does: that it builds and
+    starts says nothing about its rules. (A coder handed over a game whose first jump never ended.)"""
+    done = {m["id"]: not m.get("error") for m in messages if m["role"] == "tool"}
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    window = tried = False
+    for c in (c for m in messages[at:] for c in m.get("calls") or [] if done.get(c["id"])):
+        if c["name"] in ("safe_write", "write_file") and FILES.search(str(c["args"].get("path") or "")):
+            if WINDOW.search(str(c["args"].get("content") or "")):
+                window, tried = True, False           # written anew: what was tried is gone
+        elif c["name"] in BUILDS:
+            tried = tried or any(TRIED.search(part) and not NO_TRY.match(part) for part in re.split(r"&&|\|\||[;|\n]", str(c["args"].get("command") or "")))
+        elif c["name"] == "machine_use":
+            tried = True
+    return window and not tried
 
 
 def unbuilt(messages):
@@ -392,4 +419,9 @@ def unfinished(messages):
     if unbuilt(messages[:-1]):
         return ("(Note from MCOS AI: you changed the program after you last ran it. Build and run it now with your "
                 "tools, and look at what it really prints. Then answer.)")
+    if untried(messages[:-1]):
+        return ("(Note from MCOS AI: so far you only know that it builds, not that it does the right thing. Write a small test program now, with "
+                "Test in its name, that works without a window and plays the program step by step, a few hundred steps: what does each key do, does a jump come "
+                "down again, does a collision end the game, does a new round start fresh? Let it stop with an error when something is "
+                "wrong. Run it, fix what it finds in the program, and make the finished files again when something changed.)")
     return None

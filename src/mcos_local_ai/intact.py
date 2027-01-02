@@ -165,7 +165,14 @@ def problems(paths):
 CRASH = re.compile(r"^(?:Exception in thread .*|Error: (?!.*JavaFX).*|Caused by: .*)(?:\n.*){0,6}", re.M)
 # nobody types anything here, it gets no file to open, and a library may be missing here: that it ends then is no mistake
 ALONE = re.compile(r"cannot open shared object file|HeadlessException|No X11 DISPLAY|NoSuchElementException|java\.util\.Scanner|length 0\b|Connection ?Exception|UnknownHost|BindException")
-TIME = 7
+TIME = 9
+KEYS = """"$@" & P=$!
+if command -v xdotool >/dev/null; then
+  sleep 3
+  xdotool mousemove 640 400 click 1 key space
+  for K in Return Up space Down Left Right space; do sleep 0.3; xdotool key $K; done
+fi
+wait $P"""
 
 
 def start(path):
@@ -175,7 +182,8 @@ def start(path):
             return ""
     if not shutil.which("java"):
         return ""
-    screen = ["xvfb-run", "-a"] if shutil.which("xvfb-run") else []
+    # with a screen of its own it also gets a click and some keys: many mistakes only show then
+    screen = ["xvfb-run", "-a", "sh", "-c", KEYS, "sh"] if shutil.which("xvfb-run") else []
     with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryDirectory() as d:
         p = subprocess.Popen([*screen, "java", "-jar", os.path.abspath(path)], cwd=d, stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, start_new_session=True)

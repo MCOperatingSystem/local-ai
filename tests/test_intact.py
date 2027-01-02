@@ -83,6 +83,11 @@ class Intact(unittest.TestCase):
         self.assertEqual(intact.main(["--start", good]), {})
         self.assertIn("crashed:\nException in thread", intact.main(["--start", self.jar("Object o = null; o.hashCode();")])[good])
         self.assertEqual(intact.main([good]), {}, "it's only started when asked to")
+        if shutil.which("xvfb-run") and shutil.which("xdotool"):
+            # one that only crashes when a key is pressed
+            self.assertIn("IllegalStateException", str(intact.main(["--start", self.jar("""JFrame f = new JFrame(); f.setSize(1200, 700);
+                f.addKeyListener(new java.awt.event.KeyAdapter() { public void keyPressed(java.awt.event.KeyEvent e) { throw new IllegalStateException(); } });
+                f.setVisible(true);""")])))
         # a program that only wants something typed in, or a word behind it, isn't broken
         self.assertEqual(intact.main(["--start", self.jar("new java.util.Scanner(System.in).nextLine();")]), {})
         self.assertEqual(intact.main(["--start", self.jar("System.out.println(a[0]);")]), {})
