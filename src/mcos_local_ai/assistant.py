@@ -91,7 +91,8 @@ LONG = ("You get the answer when it's done. It's stopped when nothing moves for 
         "your own programs with `timeout 20 ...`, and start a server with & behind it.")
 MINUTES = ("integer", f"Only for long builds: how long it may take, up to {jobs.LONGEST // 60}")
 TOOLS = [
-    _tool("web_search", "Search the web in your browser. Returns titles, links and short texts. Use it for "
+    _tool("web_search", "Search the web in your browser. Returns titles and links, and what the first few pages say "
+          "about it. Read more of them, or other results, with open_page. Use it for "
           "anything that may have changed or that you aren't sure about.", ["query"],
           query=("string", "What to search for"),
           un=("boolean", "Also look for United Nations documents. Only for what the UN works on: countries and their "
@@ -152,8 +153,8 @@ STORE_TOOLS = [
           "happened.", []),
 ]
 BROWSER_TOOLS = [
-    _tool("browser_open", "Open a website in your browser window, which the person sees "
-          "too. Use it instead of open_page when a site needs clicking, typing or the "
+    _tool("browser_open", "Open a website in your browser. The person can watch it with "
+          "the button \"Open browser\". Use it instead of open_page when a site needs clicking, typing or the "
           "person's sign-in. Returns the page's text and its numbered links, buttons and "
           "boxes.", ["url"], url=("string", "The address")),
     _tool("browser_read", "Read the page that's open in the browser again, with its numbered "
@@ -250,8 +251,8 @@ def system_prompt(browser, today=None):
             osdep.system_name()
     except OSError:
         system = "Linux"
-    beside = (" You have a browser of your own (MC-Browser) in its own window, where the person sees "
-              "everything you do. Use browser_open and the other browser tools for sites that need "
+    beside = (" You have a browser of your own (MC-Browser). Its window is out of the person's way; "
+              "with the button \"Open browser\" under the chat they can watch everything you do in it. Use browser_open and the other browser tools for sites that need "
               "clicking or a sign-in." if browser else "")
     if vm.possible():
         beside += (" You also have a safe computer of your own (safe_computer), where you can "
@@ -286,7 +287,8 @@ unless that's exactly what they asked for.
 - The app keeps the person's own web browsers closed to every AI. You have your own browser with \
 its own cookies: use that for websites, or give the person the link. If they still want you to \
 try theirs, try it with the tool and say what the tool answered.
-- Never type passwords or card numbers. The person does that in the browser themselves.
+- Never type passwords or card numbers. The person does that themselves, after pressing "Open \
+browser" under the chat.
 - Say honestly when something failed or when you aren't sure.
 - You only work until your answer ends: nothing goes on after it. So never say that something is \
 still running or being built, or that you'll be back with it. Use your tools until it's done, or \
@@ -564,7 +566,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
                 res = {"role": "tool", "id": call["id"], "name": call["name"], "text": text,
                        "error": bad, **({"image": pic} if pic else {}), **({"artifact": made} if made else {}),
                        **({} if self.company or call["name"] in PUBLIC else {"home": True}),
-                       **({"window": True} if web.through and call["name"] == "open_page" else {})}
+                       **({"window": True} if web.through and call["name"] in ("open_page", "web_search") else {})}
                 if call["name"].startswith("machine_") and self.machine and call["name"] != "machine_list":
                     res["machine"] = self.machine.info["id"]
                     if call["name"] == "machine_new" and self.machine.info["id"] in self.made:
@@ -890,7 +892,14 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return ("The MCOS Store isn't a website, it's an app on this computer. Get an app from it "
                     "with mcos_store_install.\n" + store.listing())
         res = web.search(str(a["query"]), **({"un": True} if a.get("un") is True else {}))
-        return "\n\n".join(f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1))
+        self.status("Reading what it found")
+        read = web.read_results(res, str(a["query"]), 2500 if self.company else 1500, self.cancelled)
+        if self.cancelled():
+            raise providers.Cancelled()
+        return "\n\n".join([f"{i}. {t}\n{u}\n{s}" for i, (t, u, s) in enumerate(res, 1)] + [
+            f"From {u}:\n{t}" for u, t in read] + ([
+                "(That's only a part of these pages. If the answer isn't in it, read on with open_page.)"] if read else [
+                "(None of these pages could be read by itself. Open the ones that fit with open_page before you answer.)"]))
 
     def do_wikipedia(self, a):
         return knowledge.wikipedia(str(a["query"]), int(a.get("page") or 1))
@@ -1649,7 +1658,7 @@ class Assistant(extras.Extras, github_tools.GitHubTools, builds.BuildTools):
             return self.page_now()
         if item.get("secret"):
             return ("That box is for a password or card. Only the person fills it in: ask them "
-                    "to do it in your browser window (\"MCOS AI's browser\")."), True
+                    "to press the button \"Open browser\" under the chat and do it there."), True
         if item["kind"] != "box":
             return "That isn't a box to type in.", True
         send = a.get("send") is True

@@ -28,6 +28,9 @@ assert "docs.python.org" in out, out
 page = web.run("open_page", {"url": "https://docs.python.org/3/library/json.html"})
 print(page[:600])
 assert "json.dumps" in page and "<div" not in page, page[:600]
+read = web.read_results(web.search("python json module documentation"), "python json dumps", 1500)
+print([(u, len(t)) for u, t in read])
+assert read and all(200 < len(t) < 1700 for _, t in read), read
 for i in range(4):                        # (a search engine sometimes refuses the second of two quick searches)
     found = web.search("number of refugees worldwide", un=True)
     print([u for _, u, _ in found], flush=True)
