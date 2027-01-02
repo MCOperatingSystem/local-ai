@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: write
+  actions: write      # (the release starts mac.yml)
 
 concurrency:
   group: build-${{ github.ref }}
@@ -260,11 +261,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {system: linux, on: ubuntu-latest}
-          - {system: windows, on: windows-latest}
-          - {system: mac, on: macos-latest}
-    runs-on: ${{ matrix.on }}
+        # (not on a Mac for a release: waiting for one would hold up the next release)
+        system: ${{ fromJSON(github.event_name == 'push' && '["linux", "windows"]' || '["linux", "windows", "mac"]') }}
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-latest' || matrix.system == 'windows' && 'windows-latest' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -431,45 +430,13 @@ jobs:
 
   # The Mac version. Nobody tests it on a real Mac, and its file name, first start and the release say so.
   mac:
+    # (for a release it's started by the release, see mac.yml)
+    if: github.event_name != 'push'
     needs: version
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {chip: apple-silicon, runner: macos-15}
-          - {chip: intel, runner: macos-15-intel}
-    env:
-      PYTHONUTF8: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Test on Mac
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          python -m pip install --disable-pip-version-check -q PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib pyobjc-framework-Cocoa
-          python -m unittest discover -s tests -v
-      - name: A real small AI model
-        if: github.event_name != 'push'
-        run: python tests/e2e_ollama.py
-      - run: echo "${{ needs.version.outputs.version }}" > data/version
-      - uses: Kinggregv2/MCOS-store/mac-kit@main
-        with:
-          name: MCOS AI
-          slug: mcos-local-ai
-          version: ${{ needs.version.outputs.version }}
-          pip: PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib pyobjc-framework-Cocoa
-      - name: Talk to the built app
-        if: github.event_name != 'push'
-        run: python tests/e2e_voice.py "dist/MCOS AI.app/Contents/MacOS/MCOS AI"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mcos-local-ai-mac-${{ matrix.chip }}
-          path: out/*.dmg
+    uses: ./.github/workflows/mac.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      ref: ${{ github.sha }}
 
   # The safe computer on Windows and Mac, booted for real (these machines are slow at it)
   vm-elsewhere:
@@ -549,18 +516,16 @@ jobs:
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" phone-screenshots
 
   release:
-    # (GitHub sometimes has no Mac free for hours and gives up: the rest is released without it then)
     if: >-
       ${{ github.event_name == 'push' &&
       !cancelled() &&
-      needs.mac.result != 'failure' &&
       needs.version.result == 'success' &&
       needs.rpm.result == 'success' &&
       needs.arch.result == 'success' &&
       needs.deb.result == 'success' &&
       needs.android.result == 'success' &&
       needs.windows.result == 'success' }}
-    needs: [version, rpm, arch, deb, android, windows, mac]
+    needs: [version, rpm, arch, deb, android, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -582,3 +547,5 @@ jobs:
             gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "Local AI $tag" --generate-notes --latest --notes "$NOTE"
           fi
+          gh workflow run mac.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f version="${tag#v}" -f ref="$GITHUB_SHA" -f release=true

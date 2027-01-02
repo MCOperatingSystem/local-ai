@@ -1,0 +1,67 @@
+# The Mac app. Pull requests build it as a part of build.yml. For a release it's built on its own, and added to the
+# release when it's ready: GitHub sometimes has no Mac free for hours, and nothing else should wait for that.
+
+name: Mac
+
+on:
+  workflow_call:
+    inputs:
+      version: {type: string, required: true}
+      ref: {type: string, required: true}
+      release: {type: boolean, default: false}
+  workflow_dispatch:
+    inputs:
+      version: {type: string, required: true}
+      ref: {type: string, required: true}
+      release: {type: boolean, default: false}
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {chip: apple-silicon, runner: macos-15}
+          - {chip: intel, runner: macos-15-intel}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test on Mac
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --disable-pip-version-check -q PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib pyobjc-framework-Cocoa
+          python -m unittest discover -s tests -v
+      - name: A real small AI model
+        if: ${{ !inputs.release }}
+        run: python tests/e2e_ollama.py
+      - run: echo "${{ inputs.version }}" > data/version
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
+        with:
+          name: MCOS AI
+          slug: mcos-local-ai
+          version: ${{ inputs.version }}
+          pip: PyQt6 PyQt6-WebEngine cryptography numpy psutil pycdlib pyobjc-framework-Cocoa
+      - name: Talk to the built app
+        if: ${{ !inputs.release }}
+        run: python tests/e2e_voice.py "dist/MCOS AI.app/Contents/MacOS/MCOS AI"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcos-local-ai-mac-${{ matrix.chip }}
+          path: out/*.dmg
+      - name: Add it to the release
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${{ inputs.version }}" out/*.dmg --repo "$GITHUB_REPOSITORY" --clobber
