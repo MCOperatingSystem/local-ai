@@ -75,7 +75,7 @@ def main(target):
         if shutil.which("docker"):
             # pacman itself takes it, and the program is where it should be
             subprocess.run(["docker", "run", "--rm", "-v", f"{os.path.abspath('made')}:/made:ro", "archlinux", "sh", "-c",
-                            "pacman -U --noconfirm /made/*.pkg.tar.zst && test -x /usr/bin/tiny-game && pacman -Qk tiny-game"], check=True)
+                            "pacman -Syu --noconfirm && pacman -U --noconfirm /made/*.pkg.tar.zst && test -x /usr/bin/tiny-game && pacman -Qk tiny-game"], check=True)
         subprocess.run(["sudo", "apt-get", "install", "-y", "-q", *(os.path.abspath(p) for p in glob.glob("made/*.deb"))], check=True)
         start("/usr/bin/tiny-game")
     # another language, with the packages made by packer.py itself
